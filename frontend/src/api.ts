@@ -280,6 +280,7 @@ export interface AccountSummary {
   stop_mode_pct?: boolean;
   realized_today?: number;
   floating_at_start?: number;
+  closed_at_midnight?: number;
   today?: number;
   today_pct?: number | null;
   start_equity?: number;

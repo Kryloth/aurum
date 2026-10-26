@@ -463,7 +463,7 @@ class MT5Feed:
             raise RuntimeError("That order is already closed.")
 
     def account_summary(self, day_start_utc: int) -> dict:
-        """Balance, equity, and how much the account made since `day_start_utc`, leaving out deposits and withdrawals."""
+        """Balance, equity, and closed-trade profit since `day_start_utc`. Floating profit is reported separately."""
         with self.lock:
             if not self.connected and not self.connect():
                 return {"connected": False}
@@ -476,7 +476,9 @@ class MT5Feed:
             trade_types = (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL)
             realized = 0.0
             moved_cash = 0.0
-            carried: list[tuple[int, str, float, float]] = []
+            # Unrealized result at midnight, split so a trade closed today is not reported as still open.
+            carried_closed: list[tuple[int, str, float, float]] = []
+            carried_open: list[tuple[int, str, float, float]] = []
             for d in deals:
                 cost = float(d.profit) + float(d.commission) + float(d.swap) + float(getattr(d, "fee", 0.0))
                 if d.type not in trade_types:
@@ -487,25 +489,33 @@ class MT5Feed:
                     opened = mt5.history_deals_get(position=d.position_id) or ()
                     entry = next((e for e in opened if e.entry == mt5.DEAL_ENTRY_IN), None)
                     if entry is not None and int(entry.time) - off < day_start_utc:
-                        carried.append((int(entry.type), d.symbol, float(d.volume), float(entry.price)))
+                        carried_closed.append((int(entry.type), d.symbol, float(d.volume), float(entry.price)))
             for p in mt5.positions_get() or ():
                 if int(p.time) - off < day_start_utc:
-                    carried.append((int(p.type), p.symbol, float(p.volume), float(p.price_open)))
-            at_midnight = 0.0
+                    carried_open.append((int(p.type), p.symbol, float(p.volume), float(p.price_open)))
             closes: dict[str, float | None] = {}
-            for kind, symbol, volume, opened_at in carried:
-                if symbol not in closes:
-                    bars = mt5.copy_rates_from(symbol, mt5.TIMEFRAME_M1, _srv_dt(day_start_utc + off - 1), 1)
-                    closes[symbol] = float(bars[-1]["close"]) if bars is not None and len(bars) else None
-                mark = closes[symbol]
-                if mark is None:
-                    continue
-                action = mt5.ORDER_TYPE_SELL if kind == mt5.DEAL_TYPE_SELL else mt5.ORDER_TYPE_BUY
-                value = mt5.order_calc_profit(action, symbol, volume, opened_at, mark)
-                if value is not None:
-                    at_midnight += float(value)
+
+            def mark(carried: list[tuple[int, str, float, float]]) -> float:
+                total = 0.0
+                for kind, symbol, volume, opened_at in carried:
+                    if symbol not in closes:
+                        bars = mt5.copy_rates_from(symbol, mt5.TIMEFRAME_M1, _srv_dt(day_start_utc + off - 1), 1)
+                        closes[symbol] = float(bars[-1]["close"]) if bars is not None and len(bars) else None
+                    price = closes[symbol]
+                    if price is None:
+                        continue
+                    action = mt5.ORDER_TYPE_SELL if kind == mt5.DEAL_TYPE_SELL else mt5.ORDER_TYPE_BUY
+                    value = mt5.order_calc_profit(action, symbol, volume, opened_at, price)
+                    if value is not None:
+                        total += float(value)
+                return total
+
+            at_closed = mark(carried_closed)
+            at_open = mark(carried_open)
+            at_midnight = at_closed + at_open
             floating = float(info.profit)
-        today = realized + floating - at_midnight
+        # Today is closed trades only. Floating stays available for the detail view.
+        today = realized
         start_equity = float(info.balance) - realized - moved_cash + at_midnight
         return {
             "connected": True,
@@ -521,6 +531,7 @@ class MT5Feed:
             "stop_mode_pct": int(info.margin_so_mode) == mt5.ACCOUNT_STOPOUT_MODE_PERCENT,
             "realized_today": round(realized, 2),
             "floating_at_start": round(at_midnight, 2),
+            "closed_at_midnight": round(at_closed, 2),
             "today": round(today, 2),
             "today_pct": round(100 * today / start_equity, 2) if start_equity > 0 else None,
             "start_equity": round(start_equity, 2),

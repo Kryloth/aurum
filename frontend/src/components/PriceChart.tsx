@@ -800,7 +800,11 @@ function tickMark(time: Time, type: TickMarkType): string {
   }
 }
 
+// Weekday cash hours in each city's local time. Sydney is the Pacific session, Tokyo the Asian session.
+// Sydney shares a label row with London, and Tokyo with New York: those pairs do not overlap.
 const SESSIONS = [
+  { tz: "Australia/Sydney", name: "Sydney", startH: 8, endH: 17, rgb: "45, 212, 191", row: 0 },
+  { tz: "Asia/Tokyo", name: "Tokyo", startH: 9, endH: 18, rgb: "251, 146, 60", row: 1 },
   { tz: "Europe/London", name: "London", startH: 8, endH: 17, rgb: "200, 16, 46", row: 0 },
   { tz: "America/New_York", name: "New York", startH: 8, endH: 17, rgb: "59, 130, 246", row: 1 },
 ];
@@ -857,7 +861,60 @@ function sessionBands(from: number, to: number): SessionBand[] {
   return bands;
 }
 
-// Weekday cash-market hours, behind the candles. London 08:00–17:00, New York 08:00–17:00.
+type SessionSpan = { band: SessionBand; left: number; right: number };
+
+// Split the visible sessions into slices that each have one constant set of open markets.
+function sessionSlices(spans: SessionSpan[]): { left: number; right: number; bands: SessionBand[] }[] {
+  const xs = [...new Set(spans.flatMap((s) => [s.left, s.right]))].sort((a, b) => a - b);
+  const slices: { left: number; right: number; bands: SessionBand[] }[] = [];
+  for (let i = 0; i < xs.length - 1; i++) {
+    const left = xs[i];
+    const right = xs[i + 1];
+    if (right <= left) continue;
+    const mid = (left + right) / 2;
+    const bands = spans.filter((s) => s.left <= mid && mid < s.right).map((s) => s.band).sort((a, b) => a.row - b.row);
+    if (!bands.length) continue;
+    const prev = slices.at(-1);
+    if (prev && prev.right === left && prev.bands.length === bands.length && prev.bands.every((b, j) => b.name === bands[j].name)) {
+      prev.right = right;
+    } else {
+      slices.push({ left, right, bands });
+    }
+  }
+  return slices;
+}
+
+const stripeTiles = new Map<string, HTMLCanvasElement>();
+
+function stripeTile(colors: string[], hr: number): HTMLCanvasElement | null {
+  const w = Math.max(4, Math.round(6 * hr));
+  const key = `${w}:${colors.join("|")}`;
+  const cached = stripeTiles.get(key);
+  if (cached) return cached;
+  const n = colors.length;
+  const tile = document.createElement("canvas");
+  tile.width = w * n;
+  tile.height = w * n;
+  const tc = tile.getContext("2d");
+  if (!tc) return null;
+  for (let i = 0; i < n; i++) {
+    tc.fillStyle = `rgba(${colors[i]}, ${SESSION_STRIPE})`;
+    for (const k of [-n, 0, n]) {
+      const o = (k + i) * w;
+      tc.beginPath();
+      tc.moveTo(o, n * w);
+      tc.lineTo(o + w, n * w);
+      tc.lineTo(o + w + n * w, 0);
+      tc.lineTo(o + n * w, 0);
+      tc.closePath();
+      tc.fill();
+    }
+  }
+  stripeTiles.set(key, tile);
+  return tile;
+}
+
+// Weekday cash-market hours, behind the candles.
 class SessionShade implements ISeriesPrimitive<Time> {
   private chart: IChartApiBase<Time> | null = null;
   private requestUpdate: (() => void) | null = null;
@@ -894,53 +951,17 @@ class SessionShade implements ISeriesPrimitive<Time> {
             ctx.fillStyle = style;
             ctx.fillRect(a, 0, b - a, bitmapSize.height);
           };
-          const overlaps: { left: number; right: number }[] = [];
-          for (const s of spans) {
-            for (const o of spans) {
-              if (o.band.row <= s.band.row) continue;
-              const l = Math.max(s.left, o.left);
-              const r = Math.min(s.right, o.right);
-              if (r > l) overlaps.push({ left: l, right: r });
+          for (const slice of sessionSlices(spans)) {
+            if (slice.bands.length === 1) {
+              fill(slice.left, slice.right, `rgba(${slice.bands[0].rgb}, ${SESSION_FILL})`);
+              continue;
             }
-          }
-          for (const s of spans) {
-            let at = s.left;
-            const cuts = overlaps.filter((o) => o.right > s.left && o.left < s.right).sort((a, b) => a.left - b.left);
-            for (const cut of cuts) {
-              fill(at, cut.left, `rgba(${s.band.rgb}, ${SESSION_FILL})`);
-              at = Math.max(at, cut.right);
-            }
-            fill(at, s.right, `rgba(${s.band.rgb}, ${SESSION_FILL})`);
-          }
-          if (!overlaps.length) return;
-          const [first, second] = SESSIONS;
-          const w = Math.max(4, Math.round(6 * hr));
-          const tile = document.createElement("canvas");
-          tile.width = w * 2;
-          tile.height = w * 2;
-          const tc = tile.getContext("2d");
-          if (!tc) return;
-          // Diagonal stripes that tile seamlessly: two bands per tile, alternating colors.
-          const stripe = (rgb: string, offset: number) => {
-            tc.fillStyle = `rgba(${rgb}, ${SESSION_STRIPE})`;
-            for (const k of [-2, 0, 2]) {
-              const o = (k + offset) * w;
-              tc.beginPath();
-              tc.moveTo(o, 2 * w);
-              tc.lineTo(o + w, 2 * w);
-              tc.lineTo(o + 3 * w, 0);
-              tc.lineTo(o + 2 * w, 0);
-              tc.closePath();
-              tc.fill();
-            }
-          };
-          stripe(first.rgb, 0);
-          stripe(second.rgb, 1);
-          const pattern = ctx.createPattern(tile, "repeat");
-          if (!pattern) return;
-          for (const o of overlaps) {
-            pattern.setTransform(new DOMMatrix().translateSelf(Math.round(o.left * hr), 0));
-            fill(o.left, o.right, pattern);
+            const tile = stripeTile(slice.bands.map((b) => b.rgb), hr);
+            if (!tile) continue;
+            const pattern = ctx.createPattern(tile, "repeat");
+            if (!pattern) continue;
+            pattern.setTransform(new DOMMatrix().translateSelf(Math.round(slice.left * hr), 0));
+            fill(slice.left, slice.right, pattern);
           }
         });
       },
@@ -1194,6 +1215,32 @@ function signedMoney(n: number) {
   return n >= 0 ? `+${money(n)}` : `-${money(Math.abs(n))}`;
 }
 
+// Selected order's own levels. Distinct from the shared cyan TP line.
+const POTENTIAL_COLOR = "#f5c451";
+
+function dollarStep(span: number): number {
+  for (const step of [1, 2, 5, 10, 20, 50, 100, 200, 500]) {
+    if (Math.ceil(span / step) <= 8) return step;
+  }
+  return 500;
+}
+
+// Whole-dollar prices on the profit side of the entry, inside the visible range.
+function potentialPrices(entry: number, sell: boolean, lo: number, hi: number): number[] {
+  const sideLo = sell ? lo : entry;
+  const sideHi = sell ? entry : hi;
+  const span = sideHi - sideLo;
+  if (span <= 0.05) return [];
+  const step = dollarStep(span);
+  const out: number[] = [];
+  if (sell) {
+    for (let p = Math.floor((entry - 1e-6) / step) * step; p >= sideLo - 1e-6 && out.length < 8; p -= step) out.push(p);
+  } else {
+    for (let p = Math.ceil((entry + 1e-6) / step) * step; p <= sideHi + 1e-6 && out.length < 8; p += step) out.push(p);
+  }
+  return out;
+}
+
 // Account profit for a move from one gold price to another. A target calibrates it; otherwise 0.1 lot is $10 per $1.
 function moveProfit(trade: AccountTrade, from: number, to: number): number {
   const points = trade.side.startsWith("sell") ? from - to : to - from;
@@ -1374,6 +1421,7 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
   const layoutRef = useRef<() => void>(() => {});
   const lastBarRef = useRef<Candle | null>(null);
   const orderLinesRef = useRef<Map<string, IPriceLine>>(new Map());
+  const syncLinesRef = useRef<() => void>(() => {});
   const askLineRef = useRef<IPriceLine | null>(null);
   // Candles the chart has actually drawn, including bars that formed after the page loaded.
   const plottedRef = useRef<Candle[]>([]);
@@ -1449,7 +1497,10 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
     let frame = 0;
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => layoutRef.current());
+      frame = requestAnimationFrame(() => {
+        layoutRef.current();
+        syncLinesRef.current();
+      });
       const vr = chart.timeScale().getVisibleRange();
       if (vr) callbacks.current.onVisibleRangeChange(vr.from as number, vr.to as number);
       if (range && range.from < 20) callbacks.current.onNeedOlder();
@@ -1494,8 +1545,9 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
     };
   }, [yday]);
 
-  useEffect(() => {
+  syncLinesRef.current = () => {
     const series = candleRef.current;
+    const chart = chartRef.current;
     if (!series) return;
     const wanted = new Map<string, { price: number; color: string; lineStyle: LineStyle; title: string }>();
     const tpCount = new Map<string, number>();
@@ -1534,6 +1586,24 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
     for (const [price, n] of slCount) {
       wanted.set(`sl:${price}`, { price: Number(price), color: "#fdba74", lineStyle: LineStyle.Dotted, title: n > 1 ? `SL ×${n}` : "SL" });
     }
+    if (orderFocus && !closedFocus && chart) {
+      const height = chart.paneSize(0).height;
+      const top = height > 0 ? series.coordinateToPrice(0) : null;
+      const bottom = height > 0 ? series.coordinateToPrice(height) : null;
+      if (top != null && bottom != null) {
+        const sell = orderFocus.side.startsWith("sell");
+        const taken = [...wanted.values()].map((o) => o.price);
+        for (const price of potentialPrices(orderFocus.price, sell, Math.min(top, bottom), Math.max(top, bottom))) {
+          if (taken.some((q) => Math.abs(q - price) < 0.05)) continue;
+          wanted.set(`pot:${price.toFixed(2)}`, {
+            price,
+            color: POTENTIAL_COLOR,
+            lineStyle: LineStyle.Dotted,
+            title: signedMoney(moveProfit(orderFocus, orderFocus.price, price)),
+          });
+        }
+      }
+    }
     if (closedFocus) {
       const sell = closedFocus.side.startsWith("sell");
       wanted.set("hx:open", {
@@ -1556,12 +1626,26 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
       lines.delete(key);
     }
     for (const [key, opt] of wanted) {
-      const focused = key.startsWith("hx:") || (orderFocus != null && (key === `e:${orderFocus.kind}:${orderFocus.ticket}` || key === `tp:${orderFocus.tp.toFixed(3)}`));
-      const options = { ...opt, lineWidth: (focused ? 2 : 1) as 1 | 2, axisLabelVisible: true };
+      const focusedEntry = orderFocus != null && key === `e:${orderFocus.kind}:${orderFocus.ticket}`;
+      const focusedTp = orderFocus != null && orderFocus.tp > 0 && key === `tp:${orderFocus.tp.toFixed(3)}`;
+      const focused = key.startsWith("hx:") || focusedEntry || focusedTp;
+      const gain = focusedTp
+        ? orderFocus.potential ?? moveProfit(orderFocus, orderFocus.price, orderFocus.tp)
+        : null;
+      const options = {
+        ...opt,
+        ...(focusedTp ? { color: POTENTIAL_COLOR, title: `TP ${signedMoney(gain ?? 0)}` } : {}),
+        lineWidth: (focused ? 2 : 1) as 1 | 2,
+        axisLabelVisible: true,
+      };
       const existing = lines.get(key);
       if (existing) existing.applyOptions(options);
       else lines.set(key, series.createPriceLine(options));
     }
+  };
+
+  useEffect(() => {
+    syncLinesRef.current();
   }, [trades, orderFocus, closedFocus]);
 
   useEffect(() => {

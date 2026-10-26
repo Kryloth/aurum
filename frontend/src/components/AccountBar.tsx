@@ -18,6 +18,25 @@ function tone(v: number | undefined | null) {
   return v == null || v === 0 ? "" : v > 0 ? "tone-up" : "tone-down";
 }
 
+function moneySpan(v: number, currency?: string) {
+  return <span className={tone(v)}>{signedCash(v, currency)}</span>;
+}
+
+function todayRows(acct: AccountSummary, cur: string | undefined): [string, React.ReactNode][] {
+  const rows: [string, React.ReactNode][] = [
+    ["Closed trades", moneySpan(acct.realized_today ?? acct.today ?? 0, cur)],
+    ["Floating now", moneySpan(acct.floating ?? 0, cur)],
+    ["Floating at midnight", moneySpan(acct.floating_at_start ?? 0, cur)],
+  ];
+  if (acct.start_equity != null) rows.push(["Account at midnight", cash(acct.start_equity, cur)]);
+  if ((acct.moved_cash_today ?? 0) !== 0) rows.push(["Deposits / withdrawals", signedCash(acct.moved_cash_today, cur)]);
+  return rows;
+}
+
+function todayNote() {
+  return "Today is the result of trades closed since local midnight, the same number as History. Floating is what open trades are worth, now and at midnight, and it is not included. The percent is against the account value at midnight.";
+}
+
 export function useAccount(dayStart: number) {
   const [acct, setAcct] = useState<AccountSummary | null>(null);
   useEffect(() => {
@@ -145,17 +164,8 @@ export default function AccountBar({ acct, book, onShowOrders }: { acct: Account
         </>}
       >
         <h5>Today since midnight</h5>
-        <Rows rows={[
-          ["Closed trades", <span className={tone(acct.realized_today)}>{signedCash(acct.realized_today, cur)}</span>],
-          ["Open trades since midnight", <span className={tone((acct.floating ?? 0) - (acct.floating_at_start ?? 0))}>{signedCash((acct.floating ?? 0) - (acct.floating_at_start ?? 0), cur)}</span>],
-          ["Total today", <span className={tone(acct.today)}>{signedCash(acct.today, cur)}</span>],
-          ["Account at midnight", cash(acct.start_equity, cur)],
-          ...((acct.moved_cash_today ?? 0) !== 0 ? [["Deposits / withdrawals", signedCash(acct.moved_cash_today, cur)] as [string, string]] : []),
-        ]} />
-        <p className="pop-note">
-          How much the account value changed since your local midnight. Closed trades count in full. Trades still open count only the part they moved today.
-          Deposits and withdrawals stay out. The percent is against the account value at midnight.
-        </p>
+        <Rows rows={todayRows(acct, cur)} />
+        <p className="pop-note">{todayNote()}</p>
         <p className="pop-tip"><b>Tip</b> Set a daily loss limit, for example 2% to 3%. When Today reaches it, stop for the day.</p>
       </Pop>
       <Pop

@@ -499,9 +499,12 @@ export default function App() {
           <span><i className="c-down" /> price went down</span>
           <span><i className="m-big" /> big news</span>
           <span><i className="m-med" /> medium news</span>
-          <span><i className="s-lon" /> London</span>
-          <span><i className="s-ny" /> New York</span>
-          <span><i className="s-both" /> both open</span>
+          <span title="Pacific session, 08:00–17:00 Sydney time"><i className="s-syd" /> Sydney</span>
+          <span title="Asian session, 09:00–18:00 Tokyo time"><i className="s-tyo" /> Tokyo</span>
+          <span title="08:00–17:00 London time"><i className="s-lon" /> London</span>
+          <span title="08:00–17:00 New York time"><i className="s-ny" /> New York</span>
+          <span title="Two sessions open at once"><i className="s-overlap" /> overlap</span>
+          <span title="Profit for the selected order if price hits this level"><i className="tp-pot" /> potential</span>
           <span><i className="o-line" /> your order</span>
           <span><i className="ask-line" /> buy price (ask)</span>
           <span className="muted">Click a marked candle to see what happened</span>

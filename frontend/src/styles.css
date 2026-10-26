@@ -72,11 +72,13 @@ main { flex: 1; display: grid; grid-template-columns: 1fr 420px; min-height: 0; 
 .legend .c-down { background: #ef4444; }
 .legend .m-big { background: #a855f7; border-radius: 50%; }
 .legend .m-med { background: #facc15; border-radius: 50%; }
+.legend .s-syd { width: 14px; background: rgb(45, 212, 191); }
+.legend .s-tyo { width: 14px; background: rgb(251, 146, 60); }
 .legend .s-lon { width: 14px; background: rgb(200, 16, 46); }
 .legend .s-ny { width: 14px; background: rgb(59, 130, 246); }
-.legend .s-both {
+.legend .s-overlap {
   width: 14px;
-  background: repeating-linear-gradient(-45deg, rgb(200, 16, 46) 0 3px, rgb(59, 130, 246) 3px 6px);
+  background: repeating-linear-gradient(-45deg, #e5e7eb 0 3px, #4b5563 3px 6px);
 }
 .flow, .acct { display: flex; align-items: center; gap: 4px; font-size: 11px; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
 .acct { padding: 0 8px; border-left: 1px solid #252b38; border-right: 1px solid #252b38; }
@@ -116,6 +118,7 @@ main { flex: 1; display: grid; grid-template-columns: 1fr 420px; min-height: 0; 
 .pace { font-style: normal; color: #9aa3b2; padding: 0 6px; border-radius: 999px; background: #1a2130; min-width: 9ch; text-align: center; }
 .pace.busy { color: #fbbf24; background: #2a2210; }
 .pace.quiet { color: #6b7280; }
+.legend .tp-pot { width: 14px; height: 0; border-top: 2px dotted #f5c451; background: none; vertical-align: 2px; }
 .legend .ask-line { width: 14px; height: 0; border-top: 2px dotted #34d399; background: none; vertical-align: 2px; }
 .legend .o-line { width: 14px; height: 2px; background: #fb7185; }
 
