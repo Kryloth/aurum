@@ -1069,17 +1069,24 @@ class MT5Feed:
 
     def _serve_ticks(self) -> None:
         """Accept the line `symbol|time_msc|bid|ask` from the MetaTrader service."""
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         # On Windows SO_REUSEADDR lets a second process bind the same port and take the ticks.
-        # Exclusive use makes a second copy of the app fail to bind instead.
+        # Exclusive use makes a second copy of the app fail to bind instead. Right after a restart the
+        # old connections can still hold the port, so the bind is retried until it is free.
         exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
-        srv.setsockopt(socket.SOL_SOCKET, exclusive if exclusive is not None else socket.SO_REUSEADDR, 1)
-        try:
-            srv.bind(("127.0.0.1", TICK_PUSH_PORT))
-        except OSError as exc:
-            log.warning("Tick push port %s is already in use: %s", TICK_PUSH_PORT, exc)
-            srv.close()
-            return
+        warned = False
+        while True:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, exclusive if exclusive is not None else socket.SO_REUSEADDR, 1)
+            try:
+                srv.bind(("127.0.0.1", TICK_PUSH_PORT))
+                break
+            except OSError as exc:
+                srv.close()
+                if not warned:
+                    log.warning("Tick push port %s is in use, retrying every 5 s: %s", TICK_PUSH_PORT, exc)
+                    warned = True
+                if self._tick_stop.wait(5):
+                    return
         srv.listen(2)
         srv.settimeout(1.0)
         log.info("Listening for MetaTrader ticks on 127.0.0.1:%s", TICK_PUSH_PORT)

@@ -55,15 +55,19 @@ if errorlevel 1 (
     )
   )
   rem Build the page when there is none yet, or when its source changed after the last build.
-  powershell -NoProfile -Command "$built='dist\index.html'; if (-not (Test-Path $built)) { exit 1 }; $at=(Get-Item $built).LastWriteTimeUtc; $newer=Get-ChildItem src,index.html,package.json,package-lock.json,vite.config.ts -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $at } | Select-Object -First 1; if ($newer) { exit 1 } else { exit 0 }"
+  powershell -NoProfile -Command "$built='dist\index.html'; if (-not (Test-Path $built)) { exit 1 }; $at=(Get-Item $built).LastWriteTimeUtc; $newer=Get-ChildItem src,index.html,package.json,package-lock.json,vite.config.ts,tsconfig.json -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $at } | Select-Object -First 1; if ($newer) { exit 1 } else { exit 0 }"
   if errorlevel 1 (
     echo Building the page. This can take a minute.
     call npm run build
     if errorlevel 1 (
-      echo Building the page failed.
-      popd
-      pause
-      exit /b 1
+      if exist "dist\index.html" (
+        echo Building the page failed. Starting with the page from the last build.
+      ) else (
+        echo Building the page failed.
+        popd
+        pause
+        exit /b 1
+      )
     )
   )
   popd

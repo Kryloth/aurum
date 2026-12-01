@@ -181,7 +181,7 @@ export default function App() {
   const upcoming = usePoll(() => api.upcoming(168, 2), MINUTE_MS) ?? NO_EVENTS;
   const snapshot = usePoll(api.snapshot, MINUTE_MS);
   const outlook4h = usePoll(() => api.outlook(4), MINUTE_MS);
-  const mcp = usePoll(() => api.status().then((s) => s.mcp), STATUS_MS);
+  const mcp = usePoll(() => api.status().then((s) => s.mcp).catch(() => null), STATUS_MS);
   const anchors = usePoll(async () => {
     const { dayStart, weekStart } = periodBounds();
     const bars = await api.candles("H1", { from: weekStart, limit: 400 });
@@ -258,6 +258,11 @@ export default function App() {
     setClosedTrade(trade);
   }, []);
 
+  const spanOpen = !span || !anchors ? null
+    : span.key === periods.todayKey ? anchors.todayOpen
+    : span.key === periods.weekKey ? anchors.weekOpen
+    : null;
+
   const chartTrades = useMemo(
     () => (book?.connected ? [...book.positions, ...book.orders].filter((t) => t.symbol === book.symbol) : []),
     [book],
@@ -292,6 +297,7 @@ export default function App() {
               events={events}
               focus={focus}
               span={span}
+              spanOpen={spanOpen}
               highlight={highlightBar}
               yday={yday}
               trades={chartTrades}

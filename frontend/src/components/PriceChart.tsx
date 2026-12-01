@@ -17,6 +17,8 @@ interface Props {
   events: ChartEvent[];
   focus: { time: number; nonce: number } | null;
   span: ChartSpan | null;
+  /** For Today and This week: the opening price the top bar's change is measured from. The shading colour follows the same sum. */
+  spanOpen: number | null;
   highlight: number | null;
   yday: { high: number; low: number } | null;
   trades: AccountTrade[];
@@ -27,7 +29,7 @@ interface Props {
   onNeedOlder: () => void;
 }
 
-function PriceChart({ tf, candles, events, focus, span, highlight, yday, trades, orderFocus, closedFocus, onBarClick, onVisibleRangeChange, onNeedOlder }: Props) {
+function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yday, trades, orderFocus, closedFocus, onBarClick, onVisibleRangeChange, onNeedOlder }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -565,8 +567,9 @@ function PriceChart({ tf, candles, events, focus, span, highlight, yday, trades,
     const shade = shadeRef.current;
     if (!shade) return;
     const step = TF_SECONDS[tf];
-    const fit = span ? fitDay(candles, span, step, tickSource.current()) : null;
-    const shown = span && span.today && fit ? { ...span, up: fit.endPrice >= fit.startPrice } : span;
+    const tick = tickSource.current();
+    const fit = span ? fitDay(candles, span, step, tick) : null;
+    const shown = span && spanOpen != null && tick ? { ...span, up: tick.bid >= spanOpen } : span;
     shade.setSpan(shown, candles.map((c) => c.time), step, fit);
   };
 

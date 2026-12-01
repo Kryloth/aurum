@@ -38,9 +38,12 @@ export function useCandles(tf: Timeframe) {
   const busyOlder = useRef(false);
   const exhausted = useRef(false);
   const asked = useRef(new Set<string>());
+  // Bumped on every timeframe change. A reply carrying an older number is for candles no longer shown.
+  const generation = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
+    generation.current += 1;
     exhausted.current = false;
     asked.current.clear();
     setCandles([]);
@@ -54,8 +57,10 @@ export function useCandles(tf: Timeframe) {
     const cur = candlesRef.current;
     if (busyOlder.current || exhausted.current || !cur.length) return;
     busyOlder.current = true;
+    const gen = generation.current;
     api.candles(tf, { to: cur[0].time - 1, limit: OLDER_LOAD })
       .then((older) => {
+        if (gen !== generation.current) return;
         if (!older.length) exhausted.current = true;
         else setCandles((now) => mergeCandles(now, older));
       })
@@ -73,8 +78,9 @@ export function useCandles(tf: Timeframe) {
     if (asked.current.has(key)) return;
     asked.current.add(key);
     const need = Math.ceil((to - from) / step) + 10;
+    const gen = generation.current;
     api.candles(tf, { from, to: to - 1, limit: Math.min(MAX_LOAD, Math.max(need, 50)) })
-      .then((extra) => { if (extra.length) setCandles((now) => mergeCandles(now, extra)); })
+      .then((extra) => { if (gen === generation.current && extra.length) setCandles((now) => mergeCandles(now, extra)); })
       .catch(() => {});
   }, [tf]);
 
