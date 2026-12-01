@@ -1,5 +1,5 @@
 import { type IChartApiBase, type IPrimitivePaneRenderer, type IPrimitivePaneView, type ISeriesApi, type ISeriesPrimitive, type Logical, type PrimitiveHoveredItem, type SeriesAttachedParameter, type SeriesType, type Time } from "lightweight-charts";
-import { type CalendarEvent, type Candle, money } from "../../api";
+import { type ChartEvent, type Candle, money } from "../../api";
 import { FONT, shortName } from "./news";
 import { MARK_COLOR, logicalOf } from "./waves";
 
@@ -28,7 +28,7 @@ type SpikeMark = {
 };
 
 // The newest candle, when its range is at least twice a normal one. Names the nearest report, or says none was due.
-export function explainMove(bars: Candle[], step: number, events: CalendarEvent[]): SpikeMark | null {
+export function explainMove(bars: Candle[], step: number, events: ChartEvent[]): SpikeMark | null {
   if (bars.length < 12) return null;
   const base = bars.slice(Math.max(0, bars.length - 43), -1);
   const med = medianOf(base.map((c) => c.high - c.low));
@@ -48,7 +48,7 @@ export function explainMove(bars: Candle[], step: number, events: CalendarEvent[
   const hits = events
     .filter((e) => e.importance >= 2 && e.time_utc <= end && end - e.time_utc <= NEWS_WINDOW_S)
     .sort((a, b) => Math.abs(a.time_utc - end) - Math.abs(b.time_utc - end) || b.importance - a.importance);
-  const names: CalendarEvent[] = [];
+  const names: ChartEvent[] = [];
   const seen = new Set<string>();
   for (const e of hits) {
     const key = e.plain_name || e.name;

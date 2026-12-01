@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { api, money, type ChartSpan, type DayDigest } from "../api";
 
 interface Props {
@@ -88,7 +88,7 @@ function Day({ d, activeDay, activeIds, onFocusTime, onSelectDay, onSelectReleas
   );
 }
 
-export default function DigestPanel({ activeDay, activeIds, onFocusTime, onSelectDay, onSelectRelease, refreshKey }: Props) {
+function DigestPanel({ activeDay, activeIds, onFocusTime, onSelectDay, onSelectRelease, refreshKey }: Props) {
   const [days, setDays] = useState<DayDigest[] | null>(null);
   useEffect(() => {
     api.digest(7).then(setDays).catch(() => setDays([]));
@@ -104,3 +104,5 @@ export default function DigestPanel({ activeDay, activeIds, onFocusTime, onSelec
     </div>
   );
 }
+
+export default memo(DigestPanel);

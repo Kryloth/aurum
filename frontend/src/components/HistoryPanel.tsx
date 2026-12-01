@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { api, fmtNum, fmtTime, money, placedTitle, type ClosedTrade, type TradeHistory } from "../api";
 
 const RANGES = [
@@ -63,7 +63,7 @@ function groups(trades: ClosedTrade[]) {
   return out;
 }
 
-export default function HistoryPanel({ dayStart, selected, onPick }: { dayStart: number; selected: number | null; onPick: (trade: ClosedTrade | null) => void }) {
+function HistoryPanel({ dayStart, selected, onPick }: { dayStart: number; selected: number | null; onPick: (trade: ClosedTrade | null) => void }) {
   const [range, setRange] = useState<(typeof RANGES)[number]["id"]>("today");
   const [data, setData] = useState<TradeHistory | null>(null);
   const [failed, setFailed] = useState(false);
@@ -154,3 +154,5 @@ export default function HistoryPanel({ dayStart, selected, onPick }: { dayStart:
     </div>
   );
 }
+
+export default memo(HistoryPanel);

@@ -1,6 +1,7 @@
 import { CandlestickSeries, ColorType, HistogramSeries, type IChartApi, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, LineSeries, LineStyle, type Logical, type SeriesMarker, type Time, type UTCTimestamp, createChart, createSeriesMarkers } from "lightweight-charts";
-import { useEffect, useRef } from "react";
-import { type AccountTrade, type CalendarEvent, type Candle, type ChartSpan, type ClosedTrade, IMPORTANCE_COLOR, TF_SECONDS, type Tick, type Timeframe } from "../api";
+import { memo, useEffect, useRef } from "react";
+import { type AccountTrade, type Candle, type ChartEvent, type ChartSpan, type ClosedTrade, IMPORTANCE_COLOR, TF_SECONDS, type Tick, type Timeframe } from "../api";
+import { tickSource } from "../live";
 import { DayShade } from "./chart/dayShade";
 import { NewsHighlight } from "./chart/highlight";
 import { type Column, type DropLine, FLOOR_PX, FUTURE_LABEL_COLOR, FUTURE_MAX_BARS, FUTURE_SPAN_S, type FutureColumn, GROUND_PX, LABEL_COLOR, NewsDropLines, type NewsLabel, SCALE_BOTTOM, SCALE_TOP, SUBFLOOR_PX, type Stack, dueLabel, futurePoints, shortName, stackOf } from "./chart/news";
@@ -13,8 +14,7 @@ import { fitDay, hourMove, logicalOf } from "./chart/waves";
 interface Props {
   tf: Timeframe;
   candles: Candle[];
-  events: CalendarEvent[];
-  tick: Tick | null;
+  events: ChartEvent[];
   focus: { time: number; nonce: number } | null;
   span: ChartSpan | null;
   highlight: number | null;
@@ -27,7 +27,7 @@ interface Props {
   onNeedOlder: () => void;
 }
 
-export default function PriceChart({ tf, candles, events, tick, focus, span, highlight, yday, trades, orderFocus, closedFocus, onBarClick, onVisibleRangeChange, onNeedOlder }: Props) {
+function PriceChart({ tf, candles, events, focus, span, highlight, yday, trades, orderFocus, closedFocus, onBarClick, onVisibleRangeChange, onNeedOlder }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -474,8 +474,8 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
     const last = times[times.length - 1];
     const horizon = last + Math.min(FUTURE_MAX_BARS, Math.ceil(FUTURE_SPAN_S / step)) * step;
 
-    const columns = new Map<number, CalendarEvent[]>();
-    const upcoming = new Map<number, CalendarEvent[]>();
+    const columns = new Map<number, ChartEvent[]>();
+    const upcoming = new Map<number, ChartEvent[]>();
     for (const e of events) {
       if (e.importance < 2) continue;
       const bar = Math.floor(e.time_utc / step) * step;
@@ -507,9 +507,22 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
     refreshSpikeRef.current();
   }, [events, candles, tf]);
 
-  useEffect(() => {
+  // Called for every tick (at most once a frame). Updates the forming candle, the ask line and today's shading in place.
+  const onTickRef = useRef<(tick: Tick) => void>(() => {});
+  onTickRef.current = (tick) => {
+    applyShadeRef.current();
+    const series = candleRef.current;
+    if (series) {
+      if (askLineRef.current) askLineRef.current.applyOptions({ price: tick.ask });
+      else {
+        askLineRef.current = series.createPriceLine({
+          price: tick.ask, color: "#34d399", lineWidth: 1, lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true, title: "Buy (ask)",
+        });
+      }
+    }
     const bar = lastBarRef.current;
-    if (!tick || !bar || !candleRef.current) return;
+    if (!bar || !candleRef.current) return;
     const step = TF_SECONDS[tf];
     const barTime = Math.floor(tick.time_utc / step) * step;
     const price = tick.bid;
@@ -534,32 +547,35 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
     candleRef.current.update({ time: next.time as UTCTimestamp, open: next.open, high: next.high, low: next.low, close: next.close });
     orderZoneRef.current?.setLive(next.time, next.close);
     refreshSpikeRef.current();
-  }, [tick, tf]);
+  };
 
-  useEffect(() => {
-    const series = candleRef.current;
-    if (!series || !tick) return;
-    if (askLineRef.current) askLineRef.current.applyOptions({ price: tick.ask });
-    else {
-      askLineRef.current = series.createPriceLine({
-        price: tick.ask, color: "#34d399", lineWidth: 1, lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true, title: "Buy (ask)",
-      });
-    }
-  }, [tick]);
+  useEffect(() => tickSource.subscribe(() => {
+    const tick = tickSource.current();
+    if (tick) onTickRef.current(tick);
+  }), []);
 
   useEffect(() => () => {
     if (askLineRef.current) candleRef.current?.removePriceLine(askLineRef.current);
     askLineRef.current = null;
   }, []);
 
-  useEffect(() => {
-    const chart = chartRef.current;
+  // Today's and this week's shading follow the live price, so its colour comes from the fit, not the click.
+  const applyShadeRef = useRef(() => {});
+  applyShadeRef.current = () => {
     const shade = shadeRef.current;
     if (!shade) return;
     const step = TF_SECONDS[tf];
+    const fit = span ? fitDay(candles, span, step, tickSource.current()) : null;
+    const shown = span && span.today && fit ? { ...span, up: fit.endPrice >= fit.startPrice } : span;
+    shade.setSpan(shown, candles.map((c) => c.time), step, fit);
+  };
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    applyShadeRef.current();
+    if (!shadeRef.current) return;
+    const step = TF_SECONDS[tf];
     const times = candles.map((c) => c.time);
-    shade.setSpan(span, times, step, span ? fitDay(candles, span, step, tick) : null);
     if (!span) {
       fittedSpan.current = "";
       return;
@@ -575,7 +591,7 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
       from: logicalOf(times, span.start - pad, step) as Logical,
       to: logicalOf(times, span.end + pad, step) as Logical,
     });
-  }, [span, candles, tf, tick]);
+  }, [span, candles, tf]);
 
   useEffect(() => {
     highlightTimeRef.current = highlight;
@@ -609,3 +625,5 @@ export default function PriceChart({ tf, candles, events, tick, focus, span, hig
 
   return <div className="chart" ref={containerRef} />;
 }
+
+export default memo(PriceChart);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { fmtTime, IMPORTANCE_COLOR, type CalendarEvent } from "../api";
 
 function countdown(secs: number): string {
@@ -12,7 +12,7 @@ function countdown(secs: number): string {
   return `in ${m}m ${s.toString().padStart(2, "0")}s`;
 }
 
-export default function UpcomingPanel({ events, onSelect }: { events: CalendarEvent[]; onSelect: (e: CalendarEvent) => void }) {
+function UpcomingPanel({ events, onSelect }: { events: CalendarEvent[]; onSelect: (e: CalendarEvent) => void }) {
   const [now, setNow] = useState(Date.now() / 1000);
   const [bigOnly, setBigOnly] = useState(false);
   useEffect(() => {
@@ -50,3 +50,5 @@ export default function UpcomingPanel({ events, onSelect }: { events: CalendarEv
     </div>
   );
 }
+
+export default memo(UpcomingPanel);

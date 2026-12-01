@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   api, fmtNum, fmtTime,
   type CalendarEvent, type Dist, type DistBlock, type EventStats,
@@ -303,7 +303,7 @@ function countdown(seconds: number): string {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
-export default function EventDetail({ valueIds, onClose }: { valueIds: number[]; onClose: () => void }) {
+function EventDetail({ valueIds, onClose }: { valueIds: number[]; onClose: () => void }) {
   const byId = useExplained(valueIds);
 
   const loaded = valueIds
@@ -368,3 +368,5 @@ export default function EventDetail({ valueIds, onClose }: { valueIds: number[];
     </section>
   );
 }
+
+export default memo(EventDetail);

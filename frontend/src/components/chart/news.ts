@@ -1,7 +1,7 @@
 import { type IChartApiBase, type IPrimitivePaneRenderer, type IPrimitivePaneView, type ISeriesApi, type ISeriesPrimitive, LineStyle, type SeriesAttachedParameter, type SeriesType, type Time, type UTCTimestamp } from "lightweight-charts";
-import { type CalendarEvent } from "../../api";
+import { type ChartEvent } from "../../api";
 
-export const shortName = (e: CalendarEvent) => {
+export const shortName = (e: ChartEvent) => {
   const name = (e.plain_name || e.name).replace(/\s*\(.*\)/, "");
   return name.length > 22 ? `${name.slice(0, 20)}..` : name;
 };
@@ -32,7 +32,7 @@ export function futurePoints(after: number, step: number, marks: Set<number>, pr
 }
 export const FONT = `-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif`;
 
-export type Stack = { shown: CalendarEvent[]; total: number };
+export type Stack = { shown: ChartEvent[]; total: number };
 export type Column = Stack & { idx: number };
 export type FutureColumn = Stack & { time: number };
 // bottom === null marks a scheduled release: its stem runs to the bottom of the pane.
@@ -180,8 +180,8 @@ export class NewsDropLines implements ISeriesPrimitive<Time> {
 }
 
 // Same plain name released together (e.g. CPI m/m and CPI y/y) is one item in the stack.
-export function stackOf(evs: CalendarEvent[]): Stack {
-  const byName = new Map<string, CalendarEvent>();
+export function stackOf(evs: ChartEvent[]): Stack {
+  const byName = new Map<string, ChartEvent>();
   for (const e of [...evs].sort((a, b) => b.importance - a.importance)) {
     const key = e.plain_name || e.name;
     if (!byName.has(key)) byName.set(key, e);

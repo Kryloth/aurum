@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { api, fmtNum, fmtTime, type MarketFlow as Flow } from "../api";
 import Pop, { Rows } from "./Pop";
 
@@ -36,7 +36,7 @@ function crowdRead(long: number) {
   return "The crowd is split. This says little about direction right now.";
 }
 
-export default function MarketFlow() {
+function MarketFlow() {
   const [flow, setFlow] = useState<Flow | null>(null);
 
   useEffect(() => {
@@ -98,3 +98,5 @@ export default function MarketFlow() {
     </div>
   );
 }
+
+export default memo(MarketFlow);

@@ -45,6 +45,12 @@ export interface CalendarEvent {
   history?: EventHistory;
 }
 
+/** The part of a release the chart and news list draw. /api/events?lean=true returns only these fields. */
+export type ChartEvent = Pick<
+  CalendarEvent,
+  "value_id" | "event_id" | "time_utc" | "importance" | "name" | "plain_name" | "result_label" | "actual_text" | "forecast_text" | "ret_1h"
+>;
+
 export interface EventHistory {
   typical_move_1h: number | null;
   samples: number;
@@ -313,7 +319,7 @@ export const api = {
     return get<{ candles: Candle[] }>(`/api/candles?${p}`).then((r) => r.candles);
   },
   events: (from: number, to: number, minImportance = 1) =>
-    get<CalendarEvent[]>(`/api/events?from=${from}&to=${to}&min_importance=${minImportance}`),
+    get<ChartEvent[]>(`/api/events?from=${from}&to=${to}&min_importance=${minImportance}&lean=true`),
   headlines: (from: number, to: number, limit = 500) =>
     get<Headline[]>(`/api/headlines?from=${from}&to=${to}&limit=${limit}`),
   upcoming: (hours = 168, minImportance = 2) =>

@@ -1,15 +1,15 @@
-import { useMemo, useState } from "react";
-import { fmtNum, fmtTime, IMPORTANCE_COLOR, type CalendarEvent, type Headline } from "../api";
+import { memo, useMemo, useState } from "react";
+import { fmtNum, fmtTime, IMPORTANCE_COLOR, type ChartEvent, type Headline } from "../api";
 
 type Item =
-  | { kind: "event"; time: number; event: CalendarEvent }
+  | { kind: "event"; time: number; event: ChartEvent }
   | { kind: "headline"; time: number; headline: Headline };
 
 interface Props {
-  events: CalendarEvent[];
+  events: ChartEvent[];
   headlines: Headline[];
   visibleRange: { from: number; to: number } | null;
-  onSelectEvent: (e: CalendarEvent) => void;
+  onSelectEvent: (e: ChartEvent) => void;
   onFocusTime: (t: number) => void;
 }
 
@@ -24,7 +24,7 @@ const RESULT_CLASS: Record<string, string> = {
   "as expected": "res-eq",
 };
 
-export default function NewsPanel({ events, headlines, visibleRange, onSelectEvent, onFocusTime }: Props) {
+function NewsPanel({ events, headlines, visibleRange, onSelectEvent, onFocusTime }: Props) {
   const [kind, setKind] = useState<"all" | "event" | "headline">("all");
   const [minImp, setMinImp] = useState(2);
   const [syncRange, setSyncRange] = useState(true);
@@ -102,3 +102,5 @@ export default function NewsPanel({ events, headlines, visibleRange, onSelectEve
     </div>
   );
 }
+
+export default memo(NewsPanel);

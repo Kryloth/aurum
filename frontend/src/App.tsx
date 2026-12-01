@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  api, fmtTime, money, TF_SECONDS,
-  type CalendarEvent, type Candle, type ChartSpan, type ClosedTrade, type Headline, type McpLink, type Outlook, type Snapshot, type Tick, type Timeframe,
+  api, money, TF_SECONDS,
+  type AccountBook, type AccountSummary, type CalendarEvent, type Headline, type Candle, type ChartEvent, type ChartSpan, type ClosedTrade, type Tick, type Timeframe,
 } from "./api";
+import { usePoll, useCandles, useEvents } from "./data";
+import { reloadDesk, useDesk, useTick } from "./live";
 import PriceChart from "./components/PriceChart";
 import NewsPanel from "./components/NewsPanel";
 import UpcomingPanel from "./components/UpcomingPanel";
@@ -11,17 +13,7 @@ import OutlookPanel from "./components/OutlookPanel";
 import DigestPanel from "./components/DigestPanel";
 import OrdersPanel from "./components/OrdersPanel";
 import HistoryPanel from "./components/HistoryPanel";
-import MarketFlow from "./components/MarketFlow";
-import AccountBar, { useDesk } from "./components/AccountBar";
-import SpreadPop from "./components/SpreadPop";
-
-const TIMEFRAMES: { tf: Timeframe; label: string }[] = [
-  { tf: "M1", label: "1m" }, { tf: "M5", label: "5m" }, { tf: "M15", label: "15m" }, { tf: "M30", label: "30m" },
-  { tf: "H1", label: "1h" }, { tf: "H4", label: "4h" }, { tf: "D1", label: "1D" },
-];
-const TF_WORDS: Record<Timeframe, string> = {
-  M1: "1 minute", M5: "5 minutes", M15: "15 minutes", M30: "30 minutes", H1: "1 hour", H4: "4 hours", D1: "1 day",
-};
+import TopBar, { TIMEFRAMES, type Periods } from "./components/TopBar";
 
 function localDateKey(d: Date) {
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -29,7 +21,7 @@ function localDateKey(d: Date) {
   return `${d.getFullYear()}-${m}-${day}`;
 }
 
-function periodBounds(now = Date.now()) {
+function periodBounds(now = Date.now()): Periods {
   const day = new Date(now);
   day.setHours(0, 0, 0, 0);
   const week = new Date(day);
@@ -46,44 +38,6 @@ function openAt(bars: Candle[], boundary: number) {
   return bars.find((b) => b.time >= boundary)?.open ?? null;
 }
 
-function McpButton({ link }: { link: McpLink | null }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
-  const connected = link?.connected === true;
-  return (
-    <div className="ind" ref={ref}>
-      <button
-        type="button"
-        className={connected ? "on" : ""}
-        onClick={() => setOpen((v) => !v)}
-        title={connected ? "The AI data connection is live" : "The AI data connection is not running"}
-      >
-        <span className={`live ${connected ? "on" : ""}`} />
-        MCP
-      </button>
-      {open && (
-        <div className="ind-menu">
-          <p><b>{connected ? "Connected" : "Not connected"}</b></p>
-          <p className="muted">
-            {connected
-              ? "Cursor has the gold data server open, so an AI chat can read prices and news from here."
-              : "Cursor has not started the gold data server. Enable gold-mcp in Cursor’s MCP settings, then start a chat that can use it."}
-          </p>
-          {link?.last_seen_utc != null && <p className="muted">Last seen {fmtTime(link.last_seen_utc, false)}</p>}
-        </div>
-      )}
-    </div>
-  );
-}
-
 type Tab = "orders" | "history" | "outlook" | "summary" | "upcoming" | "news";
 const TABS: { id: Tab; label: string }[] = [
   { id: "orders", label: "Orders" },
@@ -93,12 +47,6 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "upcoming", label: "Coming up" },
   { id: "news", label: "All news" },
 ];
-
-function dayCovers(candles: Candle[], start: number, end: number, step: number) {
-  if (!candles.length) return false;
-  const needUntil = Math.min(end, Math.floor(Date.now() / 1000)) - step;
-  return candles[0].time <= start + step && candles[candles.length - 1].time >= needUntil;
-}
 
 function dayStats(candles: Candle[], span: ChartSpan, tf: Timeframe, tick: Tick | null) {
   const step = TF_SECONDS[tf];
@@ -168,9 +116,10 @@ function NewsWarn({ events, onOpen }: { events: CalendarEvent[]; onOpen: (e: Cal
   );
 }
 
-function DayReadout({ span, candles, tf, tick, onClose }: {
-  span: ChartSpan; candles: Candle[]; tf: Timeframe; tick: Tick | null; onClose: () => void;
+function DayReadout({ span, candles, tf, onClose }: {
+  span: ChartSpan; candles: Candle[]; tf: Timeframe; onClose: () => void;
 }) {
+  const tick = useTick();
   const stats = dayStats(candles, span, tf, tick);
   const tfLabel = TIMEFRAMES.find((t) => t.tf === tf)?.label ?? tf;
   const up = stats ? stats.change >= 0 : span.up;
@@ -200,133 +149,73 @@ function DayReadout({ span, candles, tf, tick, onClose }: {
   );
 }
 
-function useInterval(fn: () => void, ms: number) {
-  const ref = useRef(fn);
-  ref.current = fn;
-  useEffect(() => {
-    ref.current();
-    const id = setInterval(() => ref.current(), ms);
-    return () => clearInterval(id);
-  }, [ms]);
+/** The orders tab follows every tick for live profit, without making the rest of the page do so. */
+function LiveOrders(props: {
+  book: AccountBook | null; acct: AccountSummary | null; selected: number | null;
+  onSelect: (ticket: number) => void; onPlaced: () => void;
+}) {
+  const tick = useTick();
+  return <OrdersPanel {...props} tick={tick} />;
 }
 
-function useTicks(): { tick: Tick | null; live: boolean } {
-  const [tick, setTick] = useState<Tick | null>(null);
-  const [live, setLive] = useState(false);
-  useEffect(() => {
-    let ws: WebSocket | null = null;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let closed = false;
-    let frame = 0;
-    const connect = () => {
-      const proto = location.protocol === "https:" ? "wss" : "ws";
-      ws = new WebSocket(`${proto}://${location.host}/ws/ticks`);
-      let pending: Tick | null = null;
-      ws.onopen = () => setLive(true);
-      ws.onmessage = (m) => {
-        pending = JSON.parse(m.data);
-        if (frame) return;
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          if (pending) setTick(pending);
-        });
-      };
-      ws.onclose = () => {
-        setLive(false);
-        cancelAnimationFrame(frame);
-        if (!closed) retry = setTimeout(connect, 3000);
-      };
-    };
-    connect();
-    return () => {
-      closed = true;
-      clearTimeout(retry);
-      cancelAnimationFrame(frame);
-      ws?.close();
-    };
-  }, []);
-  return { tick, live };
-}
+const NO_HEADLINES: Headline[] = [];
+const NO_EVENTS: CalendarEvent[] = [];
+const SLOW_MS = 300_000;
+const MINUTE_MS = 60_000;
+const STATUS_MS = 15_000;
 
 export default function App() {
   const [tf, setTf] = useState<Timeframe>("M15");
-  const [candles, setCandles] = useState<Candle[]>([]);
-  const [events, setEvents] = useState<CalendarEvent[]>([]);
-  const [headlines, setHeadlines] = useState<Headline[]>([]);
-  const [upcoming, setUpcoming] = useState<CalendarEvent[]>([]);
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [outlook4h, setOutlook4h] = useState<Outlook | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
   const [visibleRange, setVisibleRange] = useState<{ from: number; to: number } | null>(null);
   const [focus, setFocus] = useState<{ time: number; nonce: number } | null>(null);
   const [span, setSpan] = useState<ChartSpan | null>(null);
   const [tab, setTab] = useState<Tab>("outlook");
   const [refreshKey, setRefreshKey] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [anchors, setAnchors] = useState<{ todayOpen: number; weekOpen: number } | null>(null);
-  const [yday, setYday] = useState<{ high: number; low: number } | null>(null);
-  const [mcp, setMcp] = useState<McpLink | null>(null);
   const [orderId, setOrderId] = useState<number | null>(null);
   const [closedTrade, setClosedTrade] = useState<ClosedTrade | null>(null);
-  const closedFetch = useRef("");
-  const { tick, live } = useTicks();
-  const loadingOlder = useRef(false);
-  const exhausted = useRef(false);
-  const spanFetch = useRef("");
+
+  const { candles, error, loadOlder, ensureRange } = useCandles(tf);
+  const events = useEvents(candles.length ? candles[0].time : null);
+  const headlines = usePoll(() => api.headlines(0, Math.floor(Date.now() / 1000) + 3600, 2000), SLOW_MS) ?? NO_HEADLINES;
+  const upcoming = usePoll(() => api.upcoming(168, 2), MINUTE_MS) ?? NO_EVENTS;
+  const snapshot = usePoll(api.snapshot, MINUTE_MS);
+  const outlook4h = usePoll(() => api.outlook(4), MINUTE_MS);
+  const mcp = usePoll(() => api.status().then((s) => s.mcp), STATUS_MS);
+  const anchors = usePoll(async () => {
+    const { dayStart, weekStart } = periodBounds();
+    const bars = await api.candles("H1", { from: weekStart, limit: 400 });
+    const todayOpen = openAt(bars, dayStart);
+    const weekOpen = openAt(bars, weekStart);
+    if (todayOpen == null || weekOpen == null) throw new Error("no anchor bars yet");
+    return { todayOpen, weekOpen };
+  }, MINUTE_MS);
+  const yday = usePoll(async () => {
+    const { dayStart } = periodBounds();
+    const bars = await api.candles("H1", { from: dayStart - 86400, to: dayStart - 1, limit: 48 });
+    const inDay = bars.filter((b) => b.time < dayStart);
+    if (!inDay.length) throw new Error("no bars for yesterday");
+    return { high: Math.max(...inDay.map((b) => b.high)), low: Math.min(...inDay.map((b) => b.low)) };
+  }, MINUTE_MS);
+
+  // Outlook and daily summary reload on this beat.
+  useEffect(() => {
+    const id = setInterval(() => setRefreshKey((k) => k + 1), SLOW_MS);
+    return () => clearInterval(id);
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    exhausted.current = false;
-    setCandles([]);
-    api.candles(tf, { limit: 3000 })
-      .then((c) => { if (!cancelled) { setCandles(c); setError(null); } })
-      .catch((e) => setError(String(e)));
-    return () => { cancelled = true; };
-  }, [tf]);
-
-  const loadOlder = useCallback(() => {
-    if (loadingOlder.current || exhausted.current || !candles.length) return;
-    loadingOlder.current = true;
-    api.candles(tf, { to: candles[0].time - 1, limit: 2000 })
-      .then((older) => {
-        if (!older.length) exhausted.current = true;
-        else setCandles((cur) => [...older.filter((o) => o.time < cur[0].time), ...cur]);
-      })
-      .finally(() => { loadingOlder.current = false; });
-  }, [candles, tf]);
+    if (span) ensureRange(span.start, span.end);
+  }, [span, candles, ensureRange]);
 
   useEffect(() => {
-    if (!span || !candles.length) return;
+    if (!closedTrade) return;
     const step = TF_SECONDS[tf];
-    if (dayCovers(candles, span.start, span.end, step)) return;
-    const id = `${tf}:${span.start}`;
-    if (spanFetch.current === id) return;
-    spanFetch.current = id;
-    let cancel = false;
-    const need = Math.ceil((span.end - span.start) / step) + 5;
-    api.candles(tf, { from: span.start, to: span.end - 1, limit: Math.min(20000, need) }).then((extra) => {
-      if (cancel || !extra.length) return;
-      setCandles((cur) => {
-        const byTime = new Map(cur.map((c) => [c.time, c]));
-        for (const c of extra) byTime.set(c.time, c);
-        return [...byTime.values()].sort((a, b) => a.time - b.time);
-      });
-    }).catch(() => {});
-    return () => { cancel = true; };
-  }, [span, tf, candles]);
+    ensureRange(closedTrade.open_utc - step * 8, closedTrade.close_utc + step * 8);
+  }, [closedTrade, tf, candles, ensureRange]);
 
-  useInterval(() => {
-    const now = Math.floor(Date.now() / 1000);
-    api.events(now - 800 * 86400, now + 14 * 86400, 1).then(setEvents).catch(() => {});
-    api.headlines(0, now + 3600, 2000).then(setHeadlines).catch(() => {});
-    setRefreshKey((k) => k + 1);
-  }, 300_000);
-
-  useInterval(() => {
-    api.upcoming(168, 2).then(setUpcoming).catch(() => {});
-    api.snapshot().then(setSnapshot).catch(() => {});
-    api.outlook(4).then(setOutlook4h).catch(() => {});
-  }, 60_000);
+  const periods = periodBounds();
+  const { book, acct } = useDesk(periods.dayStart);
 
   const onBarClick = useCallback((barTime: number) => {
     const step = TF_SECONDS[tf];
@@ -338,7 +227,7 @@ export default function App() {
 
   const focusTime = useCallback((t: number) => setFocus({ time: t, nonce: Date.now() }), []);
   const onVisibleRangeChange = useCallback((from: number, to: number) => setVisibleRange({ from, to }), []);
-  const selectEvent = useCallback((e: CalendarEvent) => {
+  const selectEvent = useCallback((e: ChartEvent) => {
     const bundle = events
       .filter((item) => item.importance >= 2 && item.time_utc === e.time_utc)
       .sort((a, b) => b.importance - a.importance);
@@ -355,161 +244,44 @@ export default function App() {
     if (event) selectEvent(event);
     else setSelected([id]);
   }, [events, selectEvent]);
-
-  useEffect(() => {
-    if (!closedTrade) return;
-    const step = TF_SECONDS[tf];
-    const from = closedTrade.open_utc - step * 8;
-    const to = closedTrade.close_utc + step * 8;
-    if (dayCovers(candles, from, to, step)) return;
-    const id = `${tf}:${closedTrade.position}:${closedTrade.open_utc}`;
-    if (closedFetch.current === id) return;
-    closedFetch.current = id;
-    let cancel = false;
-    const need = Math.ceil((to - from) / step) + 10;
-    api.candles(tf, { from, to: to - 1, limit: Math.min(20000, Math.max(need, 50)) }).then((extra) => {
-      if (cancel || !extra.length) return;
-      setCandles((cur) => {
-        const byTime = new Map(cur.map((c) => [c.time, c]));
-        for (const c of extra) byTime.set(c.time, c);
-        return [...byTime.values()].sort((a, b) => a.time - b.time);
-      });
-    }).catch(() => {});
-    return () => { cancel = true; };
-  }, [closedTrade, tf, candles]);
-
-  useEffect(() => {
-    let cancel = false;
-    const load = () => {
-      api.status().then((s) => { if (!cancel) setMcp(s.mcp); }).catch(() => { if (!cancel) setMcp(null); });
-    };
-    load();
-    const id = setInterval(load, 15_000);
-    return () => { cancel = true; clearInterval(id); };
+  const pickSpan = useCallback((next: ChartSpan) => setSpan((cur) => (cur?.key === next.key ? null : next)), []);
+  const clearSpan = useCallback(() => setSpan(null), []);
+  const clearSelected = useCallback(() => setSelected([]), []);
+  const showOrders = useCallback(() => setTab("orders"), []);
+  const showOutlook = useCallback(() => setTab("outlook"), []);
+  const pickOrder = useCallback((ticket: number) => {
+    setClosedTrade(null);
+    setOrderId((cur) => (cur === ticket ? null : ticket));
+  }, []);
+  const pickClosed = useCallback((trade: ClosedTrade | null) => {
+    setOrderId(null);
+    setClosedTrade(trade);
   }, []);
 
-  useEffect(() => {
-    let cancel = false;
-    const load = () => {
-      const { dayStart, weekStart } = periodBounds();
-      api.candles("H1", { from: weekStart, limit: 400 }).then((bars) => {
-        if (cancel) return;
-        const todayOpen = openAt(bars, dayStart);
-        const weekOpen = openAt(bars, weekStart);
-        if (todayOpen == null || weekOpen == null) return;
-        setAnchors({ todayOpen, weekOpen });
-      }).catch(() => {});
-    };
-    load();
-    const id = setInterval(load, 60_000);
-    return () => { cancel = true; clearInterval(id); };
-  }, []);
-
-  useEffect(() => {
-    let cancel = false;
-    const load = () => {
-      const { dayStart } = periodBounds();
-      api.candles("H1", { from: dayStart - 86400, to: dayStart - 1, limit: 48 }).then((bars) => {
-        if (cancel) return;
-        const inDay = bars.filter((b) => b.time < dayStart);
-        if (!inDay.length) return;
-        setYday({
-          high: Math.max(...inDay.map((b) => b.high)),
-          low: Math.min(...inDay.map((b) => b.low)),
-        });
-      }).catch(() => {});
-    };
-    load();
-    const id = setInterval(load, 60_000);
-    return () => { cancel = true; clearInterval(id); };
-  }, []);
-
-  const price = tick?.bid ?? snapshot?.price;
-  const ch24 = snapshot?.change?.["24h"];
-  const { dayStart, weekStart, todayKey, weekKey } = periodBounds();
-  const { book, acct, reload } = useDesk(dayStart);
-  const todayChange = anchors && price != null ? price - anchors.todayOpen : null;
-  const weekChange = anchors && price != null ? price - anchors.weekOpen : null;
-  const shownSpan = span && (span.key === todayKey || span.key === weekKey)
-    ? { ...span, up: ((span.key === todayKey ? todayChange : weekChange) ?? 0) >= 0 }
-    : span;
-  const pickSpan = (next: ChartSpan) => setSpan((cur) => (cur?.key === next.key ? null : next));
   const chartTrades = useMemo(
     () => (book?.connected ? [...book.positions, ...book.orders].filter((t) => t.symbol === book.symbol) : []),
     [book],
   );
-  const orderCount = (book?.positions.length ?? 0) + (book?.orders.length ?? 0);  const orderFocus = chartTrades.find((t) => t.ticket === orderId) ?? null;
+  const orderCount = (book?.positions.length ?? 0) + (book?.orders.length ?? 0);
+  const orderFocus = chartTrades.find((t) => t.ticket === orderId) ?? null;
 
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="top-row">
-        <div className="symbol" title="Gold price in US dollars per ounce, from your MetaTrader 5 broker">
-          <span className={`live ${live ? "on" : ""}`} title={live ? "Live prices from MT5" : "Not connected to MT5"} />
-          Gold (XAUUSD)
-        </div>
-        <div className="price num num-price">{money(price)}</div>
-        {ch24 != null && (
-          <div className={ch24 >= 0 ? "tone-up" : "tone-down"} title="Change compared with 24 hours ago">
-            {ch24 >= 0 ? "up" : "down"} <span className="num num-chg">{money(Math.abs(ch24))}</span> in 24h
-          </div>
-        )}
-        {todayChange != null && (
-          <button
-            type="button"
-            className={`chg ${todayChange >= 0 ? "up" : "down"} ${span?.key === todayKey ? "on" : ""}`}
-            title="Since local midnight. Click to shade today on the chart."
-            onClick={() => pickSpan({
-              key: todayKey, label: "Today", start: dayStart, end: dayStart + 86400, up: todayChange >= 0, today: true,
-            })}
-          >
-            Today <span className="num num-chg">{todayChange >= 0 ? "+" : "-"}{money(Math.abs(todayChange))}</span>
-          </button>
-        )}
-        {weekChange != null && (
-          <button
-            type="button"
-            className={`chg ${weekChange >= 0 ? "up" : "down"} ${span?.key === weekKey ? "on" : ""}`}
-            title="Since Monday. Click to shade this week on the chart."
-            onClick={() => pickSpan({
-              key: weekKey, label: "This week", start: weekStart, end: weekStart + 7 * 86400, up: weekChange >= 0, today: true,
-            })}
-          >
-            Week <span className="num num-chg">{weekChange >= 0 ? "+" : "-"}{money(Math.abs(weekChange))}</span>
-          </button>
-        )}
-        {tick && <SpreadPop tick={tick} />}
-        <AccountBar acct={acct} book={book} tick={tick} onShowOrders={() => setTab("orders")} />
-        <MarketFlow />
-        {outlook4h && !outlook4h.error && (
-          <button className="outlook-chip" onClick={() => setTab("outlook")} title="Click for an explanation">
-            Next 4 hours: likely {money(outlook4h.likely_low)} - {money(outlook4h.likely_high)}
-          </button>
-        )}
-        <div className="tfs" title="How much time each candle on the chart covers">
-          <McpButton link={mcp} />
-          <span className="muted">Each candle =</span>
-          {TIMEFRAMES.map((t) => (
-            <button key={t.tf} className={t.tf === tf ? "active" : ""} onClick={() => setTf(t.tf)} title={TF_WORDS[t.tf]}>{t.label}</button>
-          ))}
-        </div>
-        </div>
-        <div className="legend">
-          <span><i className="c-up" /> price went up</span>
-          <span><i className="c-down" /> price went down</span>
-          <span><i className="m-big" /> big news</span>
-          <span><i className="m-med" /> medium news</span>
-          <span title="Pacific session, 08:00–17:00 Sydney time"><i className="s-syd" /> Sydney</span>
-          <span title="Asian session, 09:00–18:00 Tokyo time"><i className="s-tyo" /> Tokyo</span>
-          <span title="08:00–17:00 London time"><i className="s-lon" /> London</span>
-          <span title="08:00–17:00 New York time"><i className="s-ny" /> New York</span>
-          <span title="Two sessions open at once"><i className="s-overlap" /> overlap</span>
-          <span title="Profit for the selected order if price hits this level"><i className="tp-pot" /> potential</span>
-          <span><i className="o-line" /> your order</span>
-          <span><i className="ask-line" /> buy price (ask)</span>
-          <span className="muted">Click a marked candle to see what happened</span>
-        </div>
-      </header>
+      <TopBar
+        tf={tf}
+        onTf={setTf}
+        snapshot={snapshot}
+        outlook={outlook4h}
+        anchors={anchors}
+        periods={periods}
+        spanKey={span?.key ?? null}
+        onPickSpan={pickSpan}
+        mcp={mcp}
+        book={book}
+        acct={acct}
+        onShowOrders={showOrders}
+        onShowOutlook={showOutlook}
+      />
       {error && <div className="error">Can't reach the backend ({error}). Is the API running on port 8000?</div>}
       <main>
         <div className="left">
@@ -518,9 +290,8 @@ export default function App() {
               tf={tf}
               candles={candles}
               events={events}
-              tick={tick}
               focus={focus}
-              span={shownSpan}
+              span={span}
               highlight={highlightBar}
               yday={yday}
               trades={chartTrades}
@@ -531,9 +302,9 @@ export default function App() {
               onNeedOlder={loadOlder}
             />
             <NewsWarn events={upcoming} onOpen={selectEvent} />
-            {shownSpan && <DayReadout span={shownSpan} candles={candles} tf={tf} tick={tick} onClose={() => setSpan(null)} />}
+            {span && <DayReadout span={span} candles={candles} tf={tf} onClose={clearSpan} />}
           </div>
-          <EventDetail valueIds={selected} onClose={() => setSelected([])} />
+          <EventDetail valueIds={selected} onClose={clearSelected} />
         </div>
         <aside className="right">
           <nav className="tabs">
@@ -545,21 +316,10 @@ export default function App() {
           </nav>
           <div className="tab-body">
             {tab === "orders" && (
-              <OrdersPanel
-                book={book}
-                tick={tick}
-                acct={acct}
-                selected={orderId}
-                onSelect={(ticket) => { setClosedTrade(null); setOrderId((cur) => (cur === ticket ? null : ticket)); }}
-                onPlaced={reload}
-              />
+              <LiveOrders book={book} acct={acct} selected={orderId} onSelect={pickOrder} onPlaced={reloadDesk} />
             )}
             {tab === "history" && (
-              <HistoryPanel
-                dayStart={dayStart}
-                selected={closedTrade?.position ?? null}
-                onPick={(trade) => { setOrderId(null); setClosedTrade(trade); }}
-              />
+              <HistoryPanel dayStart={periods.dayStart} selected={closedTrade?.position ?? null} onPick={pickClosed} />
             )}
             {tab === "outlook" && <OutlookPanel onFocusTime={focusTime} refreshKey={refreshKey} />}
             {tab === "summary" && (

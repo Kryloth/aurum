@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, fmtNum, liveAccount, type AccountBook, type AccountSummary, type Tick } from "../api";
+import { fmtNum, liveAccount, type AccountBook, type AccountSummary, type Tick } from "../api";
 import Pop, { Rows } from "./Pop";
 
 function cash(v: number | undefined, currency = "USD") {
@@ -35,28 +34,6 @@ function todayRows(acct: AccountSummary, cur: string | undefined): [string, Reac
 
 function todayNote() {
   return "Today is the result of trades closed since local midnight, the same number as History. Floating is what open trades are worth, now and at midnight, and it is not included. The percent is against the account value at midnight.";
-}
-
-export function useDesk(dayStart: number) {
-  const [book, setBook] = useState<AccountBook | null>(null);
-  const [acct, setAcct] = useState<AccountSummary | null>(null);
-  const day = useRef(dayStart);
-  const seq = useRef(0);
-  day.current = dayStart;
-  const load = useCallback(() => {
-    const id = ++seq.current;
-    api.desk(day.current).then((d) => {
-      if (id !== seq.current) return;
-      setBook(d.book);
-      setAcct(d.account);
-    }).catch(() => {});
-  }, []);
-  useEffect(() => {
-    load();
-    const id = setInterval(load, 200);
-    return () => clearInterval(id);
-  }, [load, dayStart]);
-  return { book, acct, reload: load };
 }
 
 export function marginTone(level: number | null | undefined) {

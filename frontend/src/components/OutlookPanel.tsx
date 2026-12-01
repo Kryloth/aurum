@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { api, money, type Outlook } from "../api";
 
 const HORIZONS = [
@@ -25,7 +25,7 @@ function RangeBar({ o }: { o: Outlook }) {
   );
 }
 
-export default function OutlookPanel({ onFocusTime, refreshKey }: { onFocusTime: (t: number) => void; refreshKey: number }) {
+function OutlookPanel({ onFocusTime, refreshKey }: { onFocusTime: (t: number) => void; refreshKey: number }) {
   const [hours, setHours] = useState(4);
   const [o, setO] = useState<Outlook | null>(null);
 
@@ -70,3 +70,5 @@ export default function OutlookPanel({ onFocusTime, refreshKey }: { onFocusTime:
     </div>
   );
 }
+
+export default memo(OutlookPanel);
