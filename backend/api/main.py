@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -27,6 +28,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Gold MCP", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 def _now() -> int:
@@ -90,14 +92,25 @@ def candles(tf: str = "M15", start: int | None = Query(None, alias="from"), end:
     return {"tf": tf, "candles": df[["time", "open", "high", "low", "close", "tick_volume"]].to_dict("records")}
 
 
+# What the chart and news list draw. The long explanations come from /api/explain-event per click.
+_LEAN_EVENT_KEYS = (
+    "value_id", "event_id", "time_utc", "importance", "name", "plain_name",
+    "result_label", "actual_text", "forecast_text", "ret_1h",
+)
+
+
 @app.get("/api/events")
 def events(start: int | None = Query(None, alias="from"), end: int | None = Query(None, alias="to"),
-           min_importance: int = 2, currency: str | None = None):
+           min_importance: int = 2, currency: str | None = None, lean: bool = False):
+    """Calendar releases in a time range. lean=true keeps only what the chart and news list draw."""
     start = start or _now() - 30 * 86400
     end = end or _now() + 14 * 86400
     with db.session(readonly=True) as conn:
         rows = queries.calendar_events(conn, start, end, min_importance, currency.split(",") if currency else None)
-    return [explain.enrich_event(e) for e in rows]
+    full = [explain.enrich_event(e) for e in rows]
+    if not lean:
+        return full
+    return [{k: e.get(k) for k in _LEAN_EVENT_KEYS} for e in full]
 
 
 @app.get("/api/headlines")
@@ -107,16 +120,28 @@ def get_headlines(start: int | None = Query(None, alias="from"), end: int | None
         return queries.headlines(conn, start or 0, end or _now() + 3600, limit, q)
 
 
+# Past reactions only change after a release, so each event's history is reused for a while.
+_HISTORY_TTL_S = 600
+_history_cache: dict[int, tuple[float, dict]] = {}
+
+
+def _event_history(conn, event_id: int) -> dict:
+    now = time.monotonic()
+    hit = _history_cache.get(event_id)
+    if hit and now - hit[0] < _HISTORY_TTL_S:
+        return hit[1]
+    history = explain.history_sentences(analytics.event_reaction_stats(conn, event_id))
+    _history_cache[event_id] = (now, history)
+    return history
+
+
 @app.get("/api/upcoming")
 def upcoming(hours: float = 168, min_importance: int = 2):
     with db.session(readonly=True) as conn:
         rows = queries.upcoming_events(conn, hours, min_importance)
-        history: dict[int, dict] = {}
         for e in rows:
-            if e["event_id"] not in history:
-                history[e["event_id"]] = explain.history_sentences(analytics.event_reaction_stats(conn, int(e["event_id"])))
             explain.enrich_event(e)
-            e["history"] = history[e["event_id"]]
+            e["history"] = _event_history(conn, int(e["event_id"]))
     return rows
 
 

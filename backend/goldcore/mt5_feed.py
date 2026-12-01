@@ -1070,7 +1070,10 @@ class MT5Feed:
     def _serve_ticks(self) -> None:
         """Accept the line `symbol|time_msc|bid|ask` from the MetaTrader service."""
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # On Windows SO_REUSEADDR lets a second process bind the same port and take the ticks.
+        # Exclusive use makes a second copy of the app fail to bind instead.
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        srv.setsockopt(socket.SOL_SOCKET, exclusive if exclusive is not None else socket.SO_REUSEADDR, 1)
         try:
             srv.bind(("127.0.0.1", TICK_PUSH_PORT))
         except OSError as exc:
