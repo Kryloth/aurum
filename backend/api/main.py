@@ -186,6 +186,14 @@ class MarketOrder(BaseModel):
     loss: float | None = Field(default=None, gt=0)
 
 
+class MarketBatch(MarketOrder):
+    count: int = Field(default=1, ge=1, le=20)
+
+
+class CloseTickets(BaseModel):
+    tickets: list[int] = Field(min_length=1, max_length=200)
+
+
 def _order_call(fn):
     try:
         return fn()
@@ -193,10 +201,28 @@ def _order_call(fn):
         raise HTTPException(400, str(exc)) from exc
 
 
+@app.get("/api/desk")
+def desk(day_start: int = Query(..., alias="from")):
+    """Positions and account together, from the in-memory cache."""
+    return collector.feed.desk(day_start)
+
+
 @app.post("/api/orders/plan")
 def order_plan(body: MarketOrder):
     """Price a market order and the target for the profit asked for. Nothing is sent."""
     return _order_call(lambda: collector.feed.plan_market(body.side, body.volume, body.profit, body.loss))
+
+
+@app.post("/api/orders/batch")
+def place_orders(body: MarketBatch):
+    """Send one or more market orders. Stops travel with each fill."""
+    return _order_call(lambda: collector.feed.place_markets(body.side, body.volume, body.profit, body.loss, body.count))
+
+
+@app.post("/api/orders/close")
+def close_orders(body: CloseTickets):
+    """Close positions or cancel waiting orders in one request."""
+    return _order_call(lambda: collector.feed.close_trades(body.tickets))
 
 
 @app.post("/api/orders")
@@ -227,13 +253,13 @@ def swing(hours: float = 4):
 async def ticks(ws: WebSocket):
     await ws.accept()
     last = None
+    seq = 0
     try:
         while True:
-            tick = await asyncio.to_thread(collector.feed.tick)
-            if tick and tick != last:
-                await ws.send_json(tick)
-                last = tick
-            await asyncio.sleep(0.5)
+            seq, pushed = await asyncio.to_thread(collector.feed.wait_tick, seq, 1.0)
+            if pushed and pushed != last:
+                await ws.send_json(pushed)
+                last = pushed
     except (WebSocketDisconnect, RuntimeError):
         pass
 

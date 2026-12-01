@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .config import ROOT
+from .config import ROOT, SYMBOL
 
 log = logging.getLogger(__name__)
 
@@ -130,6 +130,106 @@ def _allow_services(data: Path) -> None:
         return
     lines = ["Services=4294967295" if line == "Services=0" else line for line in text.splitlines()]
     _write(ini, "\r\n".join(lines) + ("\r\n" if text.endswith(("\n", "\r")) else ""))
+
+
+TICK_NAME = "GoldTickPush"
+TICK_SOURCE = ROOT / "mql5" / "GoldTickPush.mq5"
+
+
+def _tick_block(symbol: str) -> str:
+    return f"""<service>
+name=GoldTickPush
+path=Services\\GoldTickPush.ex5
+expertmode=1
+enabled=1
+<inputs>
+InpSymbol={symbol}
+InpHost=127.0.0.1
+InpPort=47321
+</inputs>
+</service>
+"""
+
+
+def install_tick_service() -> int:
+    """Install GoldTickPush so MetaTrader sends each gold tick to the app."""
+    if not TICK_SOURCE.is_file():
+        log.warning("Tick source is missing: %s", TICK_SOURCE)
+        return FAILED
+    folders = _terminals()
+    if not folders:
+        log.warning("No MetaTrader data folder found. Open MetaTrader once, then start the app again.")
+        return FAILED
+    running = _running()
+    codes = [_ensure_tick(folder, running) for folder in folders]
+    if RESTART in codes:
+        log.warning("Close MetaTrader, run start.bat again, then open MetaTrader. Live ticks start with it.")
+        return RESTART
+    if all(code == FAILED for code in codes):
+        return FAILED
+    return READY
+
+
+def _ensure_tick(data: Path, running: bool) -> int:
+    services = data / "MQL5" / "Services"
+    services.mkdir(parents=True, exist_ok=True)
+    dest = services / TICK_SOURCE.name
+    if not dest.exists() or _text(dest) != _text(TICK_SOURCE):
+        shutil.copyfile(TICK_SOURCE, dest)
+    origin = _read(data / "origin.txt").strip().strip("\x00")
+    editor = Path(origin) / "metaeditor64.exe"
+    ex5 = dest.with_suffix(".ex5")
+    if editor.is_file() and (not ex5.exists() or dest.stat().st_mtime > ex5.stat().st_mtime):
+        if not _compile(editor, dest) and not ex5.exists():
+            return FAILED
+    elif not ex5.exists():
+        log.warning("MetaEditor was not found at %s", editor)
+        return FAILED
+    ini = data / "config" / "services.ini"
+    current = _read(ini) if ini.exists() else ""
+    if f"name={TICK_NAME}" in current and f"InpSymbol={SYMBOL}" in current:
+        return READY
+    if running:
+        return RESTART
+    ini.parent.mkdir(parents=True, exist_ok=True)
+    kept = _without_service(current, TICK_NAME)
+    block = _tick_block(SYMBOL).replace("\n", "\r\n")
+    _write(ini, (kept.rstrip() + "\r\n" if kept.strip() else "") + block)
+    _allow_services(data)
+    log.info("Tick service switched on for %s (%s)", data.name, SYMBOL)
+    return READY
+
+
+def _without_service(text: str, name: str) -> str:
+    lines = text.splitlines()
+    out: list[str] = []
+    skipping = False
+    depth = 0
+    for line in lines:
+        stripped = line.strip()
+        if not skipping and stripped == "<service>":
+            # Look ahead is awkward line by line; mark and drop if this block is ours.
+            out.append(line)
+            continue
+        if not skipping and stripped == f"name={name}":
+            # Drop back to the opening <service> we just kept.
+            while out and out[-1].strip() != "<service>":
+                out.pop()
+            if out and out[-1].strip() == "<service>":
+                out.pop()
+            skipping = True
+            depth = 1
+            continue
+        if skipping:
+            if stripped == "<service>" or stripped == "<inputs>":
+                depth += 1
+            elif stripped in ("</service>", "</inputs>"):
+                depth -= 1
+                if stripped == "</service>" and depth <= 0:
+                    skipping = False
+            continue
+        out.append(line)
+    return "\r\n".join(out)
 
 
 def install_calendar_service() -> int:

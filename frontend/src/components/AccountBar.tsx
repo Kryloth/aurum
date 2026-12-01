@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, fmtNum, type AccountBook, type AccountSummary } from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, fmtNum, liveAccount, type AccountBook, type AccountSummary, type Tick } from "../api";
 import Pop, { Rows } from "./Pop";
 
 function cash(v: number | undefined, currency = "USD") {
@@ -37,16 +37,26 @@ function todayNote() {
   return "Today is the result of trades closed since local midnight, the same number as History. Floating is what open trades are worth, now and at midnight, and it is not included. The percent is against the account value at midnight.";
 }
 
-export function useAccount(dayStart: number) {
+export function useDesk(dayStart: number) {
+  const [book, setBook] = useState<AccountBook | null>(null);
   const [acct, setAcct] = useState<AccountSummary | null>(null);
+  const day = useRef(dayStart);
+  const seq = useRef(0);
+  day.current = dayStart;
+  const load = useCallback(() => {
+    const id = ++seq.current;
+    api.desk(day.current).then((d) => {
+      if (id !== seq.current) return;
+      setBook(d.book);
+      setAcct(d.account);
+    }).catch(() => {});
+  }, []);
   useEffect(() => {
-    let cancel = false;
-    const load = () => api.account(dayStart).then((a) => { if (!cancel) setAcct(a); }).catch(() => {});
     load();
-    const id = setInterval(load, 5_000);
-    return () => { cancel = true; clearInterval(id); };
-  }, [dayStart]);
-  return acct;
+    const id = setInterval(load, 200);
+    return () => clearInterval(id);
+  }, [load, dayStart]);
+  return { book, acct, reload: load };
 }
 
 export function marginTone(level: number | null | undefined) {
@@ -85,8 +95,9 @@ function marginCallEstimate(acct: AccountSummary) {
   };
 }
 
-export default function AccountBar({ acct, book, onShowOrders }: { acct: AccountSummary | null; book: AccountBook | null; onShowOrders: () => void }) {
-  if (!acct?.connected) return null;
+export default function AccountBar({ acct: raw, book, tick, onShowOrders }: { acct: AccountSummary | null; book: AccountBook | null; tick: Tick | null; onShowOrders: () => void }) {
+  if (!raw?.connected) return null;
+  const acct = liveAccount(raw, book, tick);
   const cur = acct.currency;
   const positions = book?.connected ? book.positions : [];
   const pending = book?.connected ? book.orders : [];
@@ -159,7 +170,7 @@ export default function AccountBar({ acct, book, onShowOrders }: { acct: Account
       <Pop
         chip={<>
           <small>Today P/L</small>
-          <b className={`num num-money ${tone(acct.today)}`}>{signedCash(acct.today, cur)}</b>
+          <b className={`num num-money ${tone(acct.today)}`}>{acct.today == null ? "-" : signedCash(acct.today, cur)}</b>
           {pct != null && <em className={`num num-pct ${tone(pct)}`}>{pct >= 0 ? "+" : ""}{fmtNum(pct, 2)}%</em>}
         </>}
       >

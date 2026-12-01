@@ -323,7 +323,7 @@ h4 { margin: 12px 0 2px; font-size: 12px; color: #f5c451; font-weight: 600; }
 .ticket.locked .go { border-color: #252b38; background: #161a22; color: #6b7280; opacity: 1; }
 
 .book-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 10px;
+  padding: 6px 10px;
   border-top: 1px solid #1f2430; border-bottom: 1px solid #1f2430; font-size: 12px;
 }
 .book-head > div { display: flex; align-items: baseline; gap: 10px; }
@@ -388,15 +388,23 @@ h4 { margin: 12px 0 2px; font-size: 12px; color: #f5c451; font-weight: 600; }
 .reach { height: 2px; border-radius: 2px; background: #1f2532; overflow: hidden; }
 .reach span { display: block; height: 100%; background: #4ade80; border-radius: 2px; }
 .trade-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; line-height: 1.15; color: #6b7280; }
-.book-head { display: grid; grid-template-columns: 1fr auto 1fr; }
-.book-head .book-actions { display: flex; align-items: center; justify-content: flex-end; }
+.book-head {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "meta actions" "closes closes";
+  align-items: center; gap: 6px;
+}
+.book-head > div:first-child { grid-area: meta; }
+.book-head .book-actions { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; }
+.book-head .close-row { grid-area: closes; display: flex; align-items: center; gap: 4px; }
 .close-all {
-  width: 84px; text-align: center; overflow: hidden; text-overflow: ellipsis;
-  background: #1f1217; border: 1px solid #7f1d1d; color: #fca5a5; border-radius: 5px; padding: 2px 8px;
+  flex: 1 1 0; min-width: 0; width: auto; text-align: center; overflow: hidden; text-overflow: ellipsis;
+  background: #1f1217; border: 1px solid #7f1d1d; color: #fca5a5; border-radius: 5px; padding: 2px 6px;
   font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 .close-all:hover:not(:disabled) { border-color: #f87171; color: #fecaca; }
 .close-all.confirm { background: #7f1d1d; border-color: #f87171; color: #fff; }
+.close-all.win { background: #101d15; border-color: #14532d; color: #86efac; }
+.close-all.win:hover:not(:disabled) { border-color: #4ade80; color: #bbf7d0; }
+.close-all.win.confirm { background: #14532d; border-color: #4ade80; color: #fff; }
 .close-all:disabled { opacity: 0.35; cursor: not-allowed; }
 .trade .close {
   width: 58px; text-align: center; background: none; border: 1px solid #3a4254; color: #cbd2dc; border-radius: 5px; padding: 1px 0;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, fmtTime, money, TF_SECONDS,
-  type AccountBook, type CalendarEvent, type Candle, type ChartSpan, type ClosedTrade, type Headline, type McpLink, type Outlook, type Snapshot, type Tick, type Timeframe,
+  type CalendarEvent, type Candle, type ChartSpan, type ClosedTrade, type Headline, type McpLink, type Outlook, type Snapshot, type Tick, type Timeframe,
 } from "./api";
 import PriceChart from "./components/PriceChart";
 import NewsPanel from "./components/NewsPanel";
@@ -12,7 +12,7 @@ import DigestPanel from "./components/DigestPanel";
 import OrdersPanel from "./components/OrdersPanel";
 import HistoryPanel from "./components/HistoryPanel";
 import MarketFlow from "./components/MarketFlow";
-import AccountBar, { useAccount } from "./components/AccountBar";
+import AccountBar, { useDesk } from "./components/AccountBar";
 import SpreadPop from "./components/SpreadPop";
 
 const TIMEFRAMES: { tf: Timeframe; label: string }[] = [
@@ -217,13 +217,23 @@ function useTicks(): { tick: Tick | null; live: boolean } {
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
+    let frame = 0;
     const connect = () => {
       const proto = location.protocol === "https:" ? "wss" : "ws";
       ws = new WebSocket(`${proto}://${location.host}/ws/ticks`);
+      let pending: Tick | null = null;
       ws.onopen = () => setLive(true);
-      ws.onmessage = (m) => setTick(JSON.parse(m.data));
+      ws.onmessage = (m) => {
+        pending = JSON.parse(m.data);
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (pending) setTick(pending);
+        });
+      };
       ws.onclose = () => {
         setLive(false);
+        cancelAnimationFrame(frame);
         if (!closed) retry = setTimeout(connect, 3000);
       };
     };
@@ -231,6 +241,7 @@ function useTicks(): { tick: Tick | null; live: boolean } {
     return () => {
       closed = true;
       clearTimeout(retry);
+      cancelAnimationFrame(frame);
       ws?.close();
     };
   }, []);
@@ -255,7 +266,6 @@ export default function App() {
   const [anchors, setAnchors] = useState<{ todayOpen: number; weekOpen: number } | null>(null);
   const [yday, setYday] = useState<{ high: number; low: number } | null>(null);
   const [mcp, setMcp] = useState<McpLink | null>(null);
-  const [book, setBook] = useState<AccountBook | null>(null);
   const [orderId, setOrderId] = useState<number | null>(null);
   const [closedTrade, setClosedTrade] = useState<ClosedTrade | null>(null);
   const closedFetch = useRef("");
@@ -371,16 +381,6 @@ export default function App() {
   useEffect(() => {
     let cancel = false;
     const load = () => {
-      api.trades().then((b) => { if (!cancel) setBook(b); }).catch(() => {});
-    };
-    load();
-    const id = setInterval(load, 3_000);
-    return () => { cancel = true; clearInterval(id); };
-  }, []);
-
-  useEffect(() => {
-    let cancel = false;
-    const load = () => {
       api.status().then((s) => { if (!cancel) setMcp(s.mcp); }).catch(() => { if (!cancel) setMcp(null); });
     };
     load();
@@ -427,7 +427,7 @@ export default function App() {
   const price = tick?.bid ?? snapshot?.price;
   const ch24 = snapshot?.change?.["24h"];
   const { dayStart, weekStart, todayKey, weekKey } = periodBounds();
-  const acct = useAccount(dayStart);
+  const { book, acct, reload } = useDesk(dayStart);
   const todayChange = anchors && price != null ? price - anchors.todayOpen : null;
   const weekChange = anchors && price != null ? price - anchors.weekOpen : null;
   const shownSpan = span && (span.key === todayKey || span.key === weekKey)
@@ -479,7 +479,7 @@ export default function App() {
           </button>
         )}
         {tick && <SpreadPop tick={tick} />}
-        <AccountBar acct={acct} book={book} onShowOrders={() => setTab("orders")} />
+        <AccountBar acct={acct} book={book} tick={tick} onShowOrders={() => setTab("orders")} />
         <MarketFlow />
         {outlook4h && !outlook4h.error && (
           <button className="outlook-chip" onClick={() => setTab("outlook")} title="Click for an explanation">
@@ -551,7 +551,7 @@ export default function App() {
                 acct={acct}
                 selected={orderId}
                 onSelect={(ticket) => { setClosedTrade(null); setOrderId((cur) => (cur === ticket ? null : ticket)); }}
-                onPlaced={() => { api.trades().then(setBook).catch(() => {}); }}
+                onPlaced={reload}
               />
             )}
             {tab === "history" && (

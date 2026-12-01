@@ -47,6 +47,10 @@ class Collector:
             calendar_setup.install_calendar_service()
         except Exception:
             log.exception("Calendar service setup failed")
+        try:
+            calendar_setup.install_tick_service()
+        except Exception:
+            log.exception("Tick service setup failed")
         jobs = [
             ("mt5", self.feed.sync_all, MT5_SYNC_SECONDS, 0),
             ("calendar", self._calendar, CALENDAR_INGEST_SECONDS, 2),

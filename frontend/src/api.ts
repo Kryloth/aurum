@@ -173,6 +173,13 @@ export interface AccountBook {
   symbol: string;
   positions: AccountTrade[];
   orders: AccountTrade[];
+  contract?: number;
+  digits?: number;
+  tick_size?: number;
+  volume_step?: number;
+  volume_min?: number;
+  volume_max?: number;
+  value_per_lot?: number | null;
 }
 
 export interface ClosedTrade {
@@ -321,15 +328,81 @@ export const api = {
   history: (from: number) => get<TradeHistory>(`/api/history?from=${from}`),
   marketFlow: () => get<MarketFlow>("/api/market-flow"),
   account: (dayStart: number) => get<AccountSummary>(`/api/account?from=${dayStart}`),
+  desk: (dayStart: number) => get<{ book: AccountBook; account: AccountSummary }>(`/api/desk?from=${dayStart}`),
   planOrder: (side: "buy" | "sell", volume: number, profit: number | null, loss: number | null) =>
     post<OrderPlan>("/api/orders/plan", { side, volume, profit, loss }),
   placeOrder: (side: "buy" | "sell", volume: number, profit: number | null, loss: number | null) =>
     post<OrderPlan>("/api/orders", { side, volume, profit, loss }),
+  placeOrders: (side: "buy" | "sell", volume: number, profit: number | null, loss: number | null, count: number) =>
+    post<{ filled: OrderPlan[]; error: string | null }>("/api/orders/batch", { side, volume, profit, loss, count }),
   closeOrder: (ticket: number) =>
     post<{ ticket: number; kind: "position" | "order"; price: number }>(`/api/orders/${ticket}/close`, {}),
+  closeOrders: (tickets: number[]) =>
+    post<{ closed: { ticket: number; kind: "position" | "order"; price: number }[]; error: string | null }>("/api/orders/close", { tickets }),
 };
 
 export const TZ_MINUTES = -new Date().getTimezoneOffset();
+
+export function positionProfit(t: AccountTrade, tick: Tick | null, book: AccountBook | null): number | null {
+  if (t.kind !== "position") return t.profit;
+  const per = book?.value_per_lot;
+  if (t.profit == null || !tick || !book || t.symbol !== book.symbol || per == null || per <= 0) return t.profit;
+  const sell = t.side.startsWith("sell");
+  const px = sell ? tick.ask : tick.bid;
+  return Math.round((sell ? t.price - px : px - t.price) * t.volume * per * 100) / 100;
+}
+
+export function liveAccount(acct: AccountSummary, book: AccountBook | null, tick: Tick | null): AccountSummary {
+  if (!acct.connected || acct.floating == null || acct.equity == null || !book?.connected || !tick) return acct;
+  let server = 0;
+  let live = 0;
+  for (const t of book.positions) {
+    if (t.profit == null) continue;
+    server += t.profit;
+    live += positionProfit(t, tick, book) ?? t.profit;
+  }
+  const shift = live - server;
+  if (shift === 0) return acct;
+  const equity = acct.equity + shift;
+  return {
+    ...acct,
+    floating: acct.floating + shift,
+    equity,
+    margin_free: acct.margin_free == null ? acct.margin_free : acct.margin_free + shift,
+    margin_level: acct.margin_used != null && acct.margin_used > 0
+      ? Math.round((equity / acct.margin_used) * 1000) / 10
+      : acct.margin_level,
+  };
+}
+
+export function quoteOrder(
+  side: "buy" | "sell",
+  volume: number,
+  profit: number | null,
+  loss: number | null,
+  tick: Tick | null,
+  book: AccountBook | null,
+): OrderPlan | null {
+  if (!tick || !book?.connected) return null;
+  const perLot = book.value_per_lot && book.value_per_lot > 0 ? book.value_per_lot : book.contract ?? 0;
+  if (!(perLot > 0)) return null;
+  const step = book.volume_step ?? 0.01;
+  const snapped = Math.round(Math.round(volume / step) * step * 1e8) / 1e8;
+  if (!(snapped >= (book.volume_min ?? step) && snapped <= (book.volume_max ?? 100))) return null;
+  const price = side === "buy" ? tick.ask : tick.bid;
+  if (!(price > 0)) return null;
+  const per = perLot * snapped;
+  const tickSize = book.tick_size ?? 0.01;
+  const digits = book.digits ?? 2;
+  const fit = (raw: number) => {
+    const snappedPx = tickSize > 0 ? Math.round(raw / tickSize) * tickSize : raw;
+    return Math.round(snappedPx * 10 ** digits) / 10 ** digits;
+  };
+  const tp = profit == null ? 0 : fit(side === "buy" ? price + profit / per : price - profit / per);
+  const sl = loss == null ? 0 : fit(side === "buy" ? price - loss / per : price + loss / per);
+  const at = (level: number) => Math.round((side === "buy" ? level - price : price - level) * per * 100) / 100;
+  return { side, volume: snapped, profit: tp ? at(tp) : 0, loss: sl ? at(sl) : 0, price, tp, sl };
+}
 
 export function placedTitle(source?: string, magic?: number) {
   if (source === "ea") return magic ? `Expert Advisor, magic ${magic}` : "Expert Advisor";

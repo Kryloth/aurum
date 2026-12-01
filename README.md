@@ -65,6 +65,10 @@ MetaTrader only loads services when it opens. On the first start, if MetaTrader 
 
 Prices and trading work without the calendar. Only the news marks and news tabs stay empty.
 
+### Live prices
+
+A second service, `GoldTickPush`, sends each new gold price to the app as MetaTrader sees it. `start.bat` installs it the same way as the calendar. The first time, close MetaTrader, run `start.bat`, then open MetaTrader again. Until that service is running, the page still updates, just a little less often.
+
 ### Changing settings
 
 Edit `settings.txt`, save it, then stop and start the app.
@@ -165,7 +169,7 @@ settings.txt          gold symbol name
 backend/goldcore/     settings, database, MetaTrader feed, calendar, headlines, analytics, collectors
 backend/api/          API and live price stream; also runs the collectors
 backend/mcp_server/   MCP server and smoke test
-mql5/                 GoldCalendarExport service source
+mql5/                 GoldCalendarExport and GoldTickPush service source
 frontend/             page (Vite, React, lightweight-charts)
 data/gold.db          local database, created on first start and not committed
 ```

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, fmtNum, fmtTime, money, placedTitle, type AccountBook, type AccountSummary, type AccountTrade, type OrderPlan, type Tick } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, fmtNum, fmtTime, money, placedTitle, positionProfit, quoteOrder, type AccountBook, type AccountSummary, type AccountTrade, type OrderPlan, type Tick } from "../api";
 import { cash, marginTone } from "./AccountBar";
 
 const OZ_PER_LOT = 100;
@@ -199,20 +199,18 @@ function Band({ kind, title, enabled, onToggle, toggleTitle, value, onValue, arm
   );
 }
 
-function OrderTicket({ tick, onPlaced }: { tick: Tick | null; onPlaced: () => void }) {
+function OrderTicket({ tick, book, onPlaced }: { tick: Tick | null; book: AccountBook; onPlaced: () => void }) {
   const [side, setSide] = useState<"buy" | "sell">("sell");
   const [lots, setLots] = useState("0.01");
   const [profit, setProfit] = useState("1");
   const [loss, setLoss] = useState("1");
   const [useProfit, setUseProfit] = useState(true);
   const [useLoss, setUseLoss] = useState(true);
-  const [plan, setPlan] = useState<OrderPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [armed, setArmed] = useState(false);
   const [pick, setPick] = useState<number | "any">(1);
-  const [progress, setProgress] = useState<string | null>(null);
   const [anyCount, setAnyCount] = useState("5");
 
   const volume = Number(lots);
@@ -225,6 +223,7 @@ function OrderTicket({ tick, onPlaced }: { tick: Tick | null; onPlaced: () => vo
   const ready = Number.isFinite(volume) && volume > 0 && profitOk && lossOk && countOk;
   const profitAmount = useProfit ? target : null;
   const lossAmount = useLoss ? stop : null;
+  const plan = armed && ready ? quoteOrder(side, volume, profitAmount, lossAmount, tick, book) : null;
 
   const toggleLoss = () => {
     setUseLoss((on) => {
@@ -233,40 +232,21 @@ function OrderTicket({ tick, onPlaced }: { tick: Tick | null; onPlaced: () => vo
     });
   };
 
-  useEffect(() => {
-    if (!armed || !ready) {
-      setPlan(null);
-      return;
-    }
-    let cancel = false;
-    const id = setTimeout(() => {
-      api.planOrder(side, volume, profitAmount, lossAmount).then((next) => {
-        if (!cancel) { setPlan(next); setFailed(false); setNote(null); }
-      }).catch((err: Error) => {
-        if (!cancel) { setPlan(null); setFailed(true); setNote(err.message); }
-      });
-    }, 350);
-    return () => { cancel = true; clearTimeout(id); };
-  }, [armed, side, volume, profitAmount, lossAmount, ready]);
-
   const place = async () => {
     if (!armed || !ready || busy) return;
     const want = count;
     setPick(1);
     setBusy(true);
     setNote(null);
-    const filled: OrderPlan[] = [];
+    let filled: OrderPlan[] = [];
     let error: string | null = null;
-    for (let k = 0; k < want; k++) {
-      setProgress(`${k + 1} of ${want}`);
-      try {
-        filled.push(await api.placeOrder(side, volume, profitAmount, lossAmount));
-      } catch (err) {
-        error = (err as Error).message;
-        break;
-      }
+    try {
+      const done = await api.placeOrders(side, volume, profitAmount, lossAmount, want);
+      filled = done.filled;
+      error = done.error;
+    } catch (err) {
+      error = (err as Error).message;
     }
-    setProgress(null);
     setBusy(false);
     if (filled.length) onPlaced();
     const last = filled[filled.length - 1];
@@ -278,7 +258,7 @@ function OrderTicket({ tick, onPlaced }: { tick: Tick | null; onPlaced: () => vo
     if (filled.length === 1 && !error) {
       setFailed(false);
       setNote(`${each} filled at ${fmtNum(last.price, 3)}. ${levels(last) || "No target or stop."}`);
-    } else if (!error) {
+    } else if (!error && last) {
       setFailed(false);
       const total = filled.reduce((s, p) => s + p.profit, 0);
       const risk = filled.reduce((s, p) => s + p.loss, 0);
@@ -370,13 +350,13 @@ function OrderTicket({ tick, onPlaced }: { tick: Tick | null; onPlaced: () => vo
         {!armed
           ? "Locked"
           : busy
-            ? `Sending ${progress ?? "…"}`
+            ? "Sending…"
             : !countOk
               ? `Choose 1 to ${MAX_ORDERS} orders`
               : `${label(side)} ${count > 1 ? `${count} × ` : ""}${plan ? plan.volume.toFixed(2) : lots}${plan && plan.tp ? ` · ${signed(plan.profit * count)}` : ""}${plan && plan.sl ? ` / ${signed(plan.loss * count)}` : ""}`}
       </button>
       <div className={`note${failed ? " bad" : ""}`}>
-        {note ?? (!armed ? "Turn the switch on to place orders." : plan ? "Fills at the market price. A target or stop that is on is set from the fill." : "Enter lots, and turn on the profit target, the stop, or both.")}
+        {note ?? (!armed ? "Turn the switch on to place orders." : !tick ? "Waiting for a price from MetaTrader 5." : plan ? "Fills at the market price. A target or stop that is on is set from the fill." : "Enter lots, and turn on the profit target, the stop, or both.")}
       </div>
     </form>
   );
@@ -457,14 +437,23 @@ function BookStats({ positions, tick, acct }: { positions: AccountTrade[]; tick:
   );
 }
 
-function CloseAll({ trades, floating, canClose, onDone }: {
+function positionNet(t: AccountTrade) {
+  return (t.profit ?? 0) + t.swap;
+}
+
+function CloseBatch({ trades, kind, floating, canClose, busy, begin, end, onDone }: {
   trades: AccountTrade[];
+  kind: "losers" | "winners" | "all";
   floating: number;
   canClose: boolean;
+  busy: boolean;
+  begin: () => boolean;
+  end: () => void;
   onDone: (message: string, failed: boolean) => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
+  const running = !!progress;
 
   useEffect(() => {
     if (!confirm) return;
@@ -473,39 +462,58 @@ function CloseAll({ trades, floating, canClose, onDone }: {
   }, [confirm]);
 
   useEffect(() => {
-    if (!canClose) setConfirm(false);
-  }, [canClose]);
+    if (!canClose || (busy && !running)) setConfirm(false);
+  }, [canClose, busy, running]);
 
   const run = async () => {
-    if (!canClose || progress || !trades.length) return;
+    if (!canClose || busy || running || !trades.length) return;
     if (!confirm) { setConfirm(true); return; }
+    if (!begin()) return;
     setConfirm(false);
+    const batch = trades.slice();
+    setProgress("Closing…");
     let closed = 0;
-    const errors: string[] = [];
-    for (let k = 0; k < trades.length; k++) {
-      setProgress(`${k + 1} of ${trades.length}`);
-      try {
-        await api.closeOrder(trades[k].ticket);
-        closed++;
-      } catch (err) {
-        errors.push((err as Error).message);
-      }
+    let error: string | null = null;
+    try {
+      const done = await api.closeOrders(batch.map((t) => t.ticket));
+      closed = done.closed.length;
+      error = done.error;
+    } catch (err) {
+      error = (err as Error).message;
+    } finally {
+      setProgress(null);
+      end();
     }
-    setProgress(null);
-    if (!errors.length) onDone(`Closed all ${closed}.`, false);
-    else onDone(`Closed ${closed} of ${trades.length}. ${errors[0]}`, true);
+    const word = kind === "losers" ? "losing" : "winning";
+    if (kind === "all") {
+      onDone(error ? `Closed ${closed} of ${batch.length}. ${error}` : `Closed all ${closed}.`, error != null);
+    } else {
+      const noun = batch.length === 1 ? "position" : "positions";
+      onDone(
+        error ? `Closed ${closed} of ${batch.length} ${word} ${noun}. ${error}` : `Closed ${closed} ${word} ${closed === 1 ? "position" : "positions"}.`,
+        error != null,
+      );
+    }
   };
 
   const n = trades.length;
+  const word = kind === "losers" ? "losing" : kind === "winners" ? "winning" : "";
+  const noun = n === 1 ? "position" : "positions";
+  const idle = kind === "all" ? `Close all ${n}` : kind === "losers" ? `Close losers ${n}` : `Close winners ${n}`;
+  const title = !canClose
+    ? "Unlock the list to close orders"
+    : n === 0
+      ? (kind === "all" ? "Nothing to close" : `No ${word} positions`)
+      : `Close ${kind === "all" ? `all ${n}` : `${n} ${word} ${noun}`} at ${signed(floating)}`;
   return (
     <button
       type="button"
-      className={`close-all${confirm ? " confirm" : ""}`}
-      disabled={!canClose || !n || !!progress}
-      title={canClose ? (confirm ? `Click again to close ${n} at ${signed(floating)}` : undefined) : "Unlock the list to close orders"}
+      className={`close-all${kind === "winners" ? " win" : ""}${confirm ? " confirm" : ""}`}
+      disabled={!canClose || !n || busy || running}
+      title={confirm ? `Click again to ${title.charAt(0).toLowerCase()}${title.slice(1)}` : title}
       onClick={run}
     >
-      {progress ? progress.replace(" of ", "/") : confirm ? "Confirm?" : `Close all ${n}`}
+      {progress ? progress.replace(" of ", "/") : confirm ? "Confirm?" : idle}
     </button>
   );
 }
@@ -513,6 +521,8 @@ function CloseAll({ trades, floating, canClose, onDone }: {
 export default function OrdersPanel({ book, tick, acct, selected, onSelect, onPlaced }: { book: AccountBook | null; tick: Tick | null; acct: AccountSummary | null; selected: number | null; onSelect: (ticket: number) => void; onPlaced: () => void }) {
   const [canClose, setCanClose] = useState(false);
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const closing = useRef(false);
 
   useEffect(() => {
     if (!notice) return;
@@ -522,27 +532,48 @@ export default function OrdersPanel({ book, tick, acct, selected, onSelect, onPl
 
   if (!book) return <div className="empty">Reading orders from MetaTrader 5…</div>;
   if (!book.connected) return <div className="empty">MetaTrader 5 is not connected, so orders cannot be read.</div>;
-  const { positions, orders } = book;
+  const { orders } = book;
+  const positions = book.positions.map((t) => {
+    const profit = positionProfit(t, tick, book);
+    return profit === t.profit ? t : { ...t, profit };
+  });
   const floating = positions.reduce((sum, p) => sum + (p.profit ?? 0) + p.swap, 0);
   const showSymbol = [...positions, ...orders].some((t) => t.symbol !== book.symbol);
   const onClosed = (text: string, bad: boolean) => {
     setNotice({ text, bad });
-    if (!bad) onPlaced();
+    onPlaced();
+  };
+  const losers = positions.filter((t) => positionNet(t) < 0);
+  const winners = positions.filter((t) => positionNet(t) > 0);
+  const batchSum = (list: AccountTrade[]) => list.reduce((sum, t) => sum + positionNet(t), 0);
+  const beginClose = () => {
+    if (closing.current) return false;
+    closing.current = true;
+    setBusy(true);
+    return true;
+  };
+  const endClose = () => {
+    closing.current = false;
+    setBusy(false);
   };
   const row = (t: AccountTrade, key: string) => (
-    <Row key={key} t={t} tick={t.symbol === book.symbol ? tick : null} showSymbol={showSymbol} on={t.ticket === selected} onSelect={() => onSelect(t.ticket)} canClose={canClose} onClosed={onClosed} />
+    <Row key={key} t={t} tick={t.symbol === book.symbol ? tick : null} showSymbol={showSymbol} on={t.ticket === selected} onSelect={() => onSelect(t.ticket)} canClose={canClose && !busy} onClosed={onClosed} />
   );
   return (
     <div className="orders">
-      <OrderTicket tick={tick} onPlaced={onPlaced} />
+      <OrderTicket tick={tick} book={book} onPlaced={onPlaced} />
       <div className={`book-head${canClose ? "" : " locked"}`}>
         <div>
           <span className="count">{positions.length} open{orders.length > 0 && <> · {orders.length} waiting</>}</span>
           {positions.length > 0 && <span className={`float num num-money ${floating >= 0 ? "tone-up" : "tone-down"}`}>{signed(floating)}</span>}
         </div>
-        <CloseAll trades={[...positions, ...orders]} floating={floating} canClose={canClose} onDone={onClosed} />
         <div className="book-actions">
           <Switch on={canClose} onToggle={() => setCanClose((v) => !v)} what="closing" />
+        </div>
+        <div className="close-row">
+          <CloseBatch kind="losers" trades={losers} floating={batchSum(losers)} canClose={canClose} busy={busy} begin={beginClose} end={endClose} onDone={onClosed} />
+          <CloseBatch kind="winners" trades={winners} floating={batchSum(winners)} canClose={canClose} busy={busy} begin={beginClose} end={endClose} onDone={onClosed} />
+          <CloseBatch kind="all" trades={[...positions, ...orders]} floating={floating} canClose={canClose} busy={busy} begin={beginClose} end={endClose} onDone={onClosed} />
         </div>
       </div>
       {(positions.length > 0 || acct?.connected) && <BookStats positions={positions.filter((t) => t.symbol === book.symbol)} tick={tick} acct={acct} />}
