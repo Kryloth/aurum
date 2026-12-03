@@ -29,6 +29,16 @@ MT5_TF = {
 BACKFILL_WINDOW_DAYS = {"M1": 7, "M5": 30, "M15": 60, "M30": 120, "H1": 240, "H4": 730, "D1": 3650}
 # Magic stamped on orders this app sends, so they can be told apart from other Expert Advisors.
 APP_MAGIC = 251016
+# How far the price may move, in dollars, before the broker requotes an instant-execution order.
+DEVIATION_USD = 0.25
+
+
+def _deviation_points(info) -> int:
+    """DEVIATION_USD in the symbol's points, which is the unit MetaTrader expects."""
+    point = float(getattr(info, "point", 0) or 0.001)
+    return max(1, round(DEVIATION_USD / point))
+
+
 # A market order is done when the broker reports one of these. Partial still opened a position.
 _FILLED = {mt5.TRADE_RETCODE_DONE, mt5.TRADE_RETCODE_PLACED}
 if hasattr(mt5, "TRADE_RETCODE_DONE_PARTIAL"):
@@ -510,7 +520,7 @@ class MT5Feed:
             "price": price,
             "sl": sl,
             "tp": tp,
-            "deviation": 30,
+            "deviation": _deviation_points(info),
             "magic": APP_MAGIC,
             "comment": "gold app",
             "type_time": mt5.ORDER_TIME_GTC,
@@ -696,7 +706,7 @@ class MT5Feed:
                 "volume": float(pos.volume),
                 "type": mt5.ORDER_TYPE_SELL if selling else mt5.ORDER_TYPE_BUY,
                 "price": float(tick.bid if selling else tick.ask),
-                "deviation": 30,
+                "deviation": _deviation_points(info),
                 "magic": APP_MAGIC,
                 "comment": "gold app close",
                 "type_time": mt5.ORDER_TIME_GTC,
