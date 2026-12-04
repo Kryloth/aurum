@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { api, type AccountBook, type AccountSummary, type Tick } from "./api";
+import { playClosedChime } from "./sound";
 
 // Live data lives outside React. Only the components that read it re-render when it changes,
 // so a new tick no longer redraws the whole page.
@@ -37,7 +38,13 @@ const ticks = createSource((notify) => {
     ws = new WebSocket(`${proto}://${location.host}/ws/ticks`);
     ws.onopen = () => { tickLive = true; notify(); };
     ws.onmessage = (m) => {
-      const next = JSON.parse(m.data) as Tick;
+      const msg = JSON.parse(m.data) as Tick | { kind: "closed"; net: number };
+      // The backend watches positions itself, so this arrives even when the tab is hidden and its timers are slowed.
+      if ("kind" in msg) {
+        playClosedChime(msg.net >= 0);
+        return;
+      }
+      const next = msg;
       if (frame) { tick = next; return; }
       tick = next;
       frame = requestAnimationFrame(() => { frame = 0; notify(); });

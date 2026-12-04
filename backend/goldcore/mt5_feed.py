@@ -109,6 +109,9 @@ class MT5Feed:
         self._tick_seq = 0
         self._pushed: dict | None = None
         self._pushed_at = 0.0
+        # Positions that closed, newest last, numbered so each WebSocket sends every one once.
+        self._closed: list[dict] = []
+        self._closed_n = 0
         self._tick_stop = threading.Event()
         # Set while an order is waiting for the terminal, so price and account reads step aside.
         self._trade_waiting = threading.Event()
@@ -160,9 +163,33 @@ class MT5Feed:
 
     def _store_fast(self, book: dict, live: dict) -> None:
         with self._cache_lock:
+            before = self._book
             self._book = book
             self._live = live
             self._fast_at = time.time()
+        self._note_closed(before, book)
+
+    def _note_closed(self, before: dict | None, after: dict) -> None:
+        """Record positions that left the book. Two connected readings only, so a dropped connection is not a close."""
+        if not before or not before.get("connected") or not after.get("connected"):
+            return
+        still = {p["ticket"] for p in after["positions"]}
+        gone = [p for p in before["positions"] if p["ticket"] not in still]
+        if not gone:
+            return
+        net = round(sum((p.get("profit") or 0.0) + (p.get("swap") or 0.0) for p in gone), 2)
+        with self._tick_cond:
+            self._closed_n += 1
+            self._closed.append({"kind": "closed", "n": self._closed_n, "count": len(gone), "net": net})
+            del self._closed[:-50]
+            self._tick_cond.notify_all()
+
+    def closed_since(self, n: int | None) -> tuple[int, list[dict]]:
+        """Closes numbered after `n`. With n None, none: a new page starts from now."""
+        with self._tick_cond:
+            if n is None:
+                return self._closed_n, []
+            return self._closed_n, [e for e in self._closed if e["n"] > n]
 
     def _mark_day_due(self) -> None:
         with self._cache_lock:

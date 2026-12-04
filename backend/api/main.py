@@ -276,12 +276,17 @@ def swing(hours: float = 4):
 
 @app.websocket("/ws/ticks")
 async def ticks(ws: WebSocket):
+    """Live prices, plus {"kind": "closed", ...} when an open position closes."""
     await ws.accept()
     last = None
     seq = 0
+    closed_n, _ = collector.feed.closed_since(None)
     try:
         while True:
             seq, pushed = await asyncio.to_thread(collector.feed.wait_tick, seq, 1.0)
+            closed_n, closes = collector.feed.closed_since(closed_n)
+            for event in closes:
+                await ws.send_json(event)
             if pushed and pushed != last:
                 await ws.send_json(pushed)
                 last = pushed
