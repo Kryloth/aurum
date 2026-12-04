@@ -82,6 +82,8 @@ export default function AccountBar({ acct: raw, book, tick, onShowOrders }: { ac
   const buys = positions.filter((t) => t.side.startsWith("buy"));
   const lots = (list: typeof positions) => list.reduce((s, t) => s + t.volume, 0).toFixed(2);
   const pct = acct.today_pct;
+  // Open profit as a share of the equity right now.
+  const openPct = acct.floating != null && acct.equity != null && acct.equity > 0 ? (acct.floating / acct.equity) * 100 : null;
   const callEstimate = marginCallEstimate(acct);
 
   return (
@@ -161,6 +163,7 @@ export default function AccountBar({ acct: raw, book, tick, onShowOrders }: { ac
           <small>Open</small>
           <b className="num num-count">{positions.length}</b>
           {positions.length > 0 && <em className={`num num-money ${tone(acct.floating)}`}>{signedCash(acct.floating, cur)}</em>}
+          {positions.length > 0 && openPct != null && <em className={`num num-pct ${tone(openPct)}`}>{openPct >= 0 ? "+" : ""}{fmtNum(openPct, 2)}%</em>}
         </>}
       >
         <h5>Open trades</h5>
@@ -169,6 +172,7 @@ export default function AccountBar({ acct: raw, book, tick, onShowOrders }: { ac
           ["Buys", `${buys.length} · ${lots(buys)} lots`],
           ["Waiting orders", String(pending.length)],
           ["Worth now", <span className={tone(acct.floating)}>{signedCash(acct.floating, cur)}</span>],
+          ...(openPct != null ? [["Of equity now", <span className={tone(openPct)}>{openPct >= 0 ? "+" : ""}{fmtNum(openPct, 2)}%</span>] as [string, React.ReactNode]] : []),
         ]} />
         <p className="pop-tip"><b>Tip</b> Positions on the same side add up. Five 0.10 sells move like one 0.50 sell, so size each new trade with the total in mind.</p>
         <button type="button" className="pop-link" onClick={onShowOrders}>Show in Orders</button>
