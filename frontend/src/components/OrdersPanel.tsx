@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, fmtNum, fmtTime, money, placedTitle, positionProfit, quoteOrder, type AccountBook, type AccountSummary, type AccountTrade, type OrderPlan, type Tick } from "../api";
+import { api, fmtNum, fmtTime, liveAccount, money, placedTitle, positionProfit, quoteOrder, type AccountBook, type AccountSummary, type AccountTrade, type OrderPlan, type Tick } from "../api";
 import { cash, marginTone } from "./AccountBar";
 
 const OZ_PER_LOT = 100;
@@ -18,6 +18,13 @@ function ago(ts: number) {
 
 function signed(n: number) {
   return n >= 0 ? `+${money(n)}` : `-${money(Math.abs(n))}`;
+}
+
+/** Profit as a share of the account's equity right now, e.g. "+0.42%". */
+function ofEquity(profit: number | null, equity: number | null) {
+  if (profit == null || equity == null || equity <= 0) return null;
+  const pct = (profit / equity) * 100;
+  return `${pct >= 0 ? "+" : "-"}${fmtNum(Math.abs(pct), 2)}%`;
 }
 
 function label(side: string) {
@@ -39,9 +46,10 @@ function Switch({ on, onToggle, what }: { on: boolean; onToggle: () => void; wha
   );
 }
 
-function Row({ t, tick, showSymbol, on, onSelect, canClose, onClosed }: {
+function Row({ t, tick, equity, showSymbol, on, onSelect, canClose, onClosed }: {
   t: AccountTrade;
   tick: Tick | null;
+  equity: number | null;
   showSymbol: boolean;
   on: boolean;
   onSelect: () => void;
@@ -82,6 +90,7 @@ function Row({ t, tick, showSymbol, on, onSelect, canClose, onClosed }: {
   const toTarget = closeAt != null && t.tp > 0 ? (sell ? closeAt - t.tp : t.tp - closeAt) : null;
   const toStop = closeAt != null && t.sl > 0 ? (sell ? t.sl - closeAt : closeAt - t.sl) : null;
   const perDollar = t.volume * OZ_PER_LOT;
+  const pct = t.kind === "position" ? ofEquity(t.profit, equity) : null;
 
   return (
     <li className={`trade ${sell ? "sell" : "buy"}${on ? " on" : ""}`} onClick={onSelect}>
@@ -92,6 +101,7 @@ function Row({ t, tick, showSymbol, on, onSelect, canClose, onClosed }: {
         {showSymbol && <span className="sym">{t.symbol}</span>}
         <span className={`pl ${t.profit == null ? "" : t.profit >= 0 ? "tone-up" : "tone-down"}`}>
           {t.profit != null ? signed(t.profit) : "-"}
+          {pct && <small className="pl-pct" title="Share of your equity right now">{pct}</small>}
         </span>
       </div>
       <div className="trade-path">
@@ -538,6 +548,8 @@ export default function OrdersPanel({ book, tick, acct, selected, onSelect, onPl
     return profit === t.profit ? t : { ...t, profit };
   });
   const floating = positions.reduce((sum, p) => sum + (p.profit ?? 0) + p.swap, 0);
+  const equity = acct?.connected ? liveAccount(acct, book, tick).equity ?? null : null;
+  const floatPct = ofEquity(floating, equity);
   const showSymbol = [...positions, ...orders].some((t) => t.symbol !== book.symbol);
   const onClosed = (text: string, bad: boolean) => {
     setNotice({ text, bad });
@@ -557,7 +569,7 @@ export default function OrdersPanel({ book, tick, acct, selected, onSelect, onPl
     setBusy(false);
   };
   const row = (t: AccountTrade, key: string) => (
-    <Row key={key} t={t} tick={t.symbol === book.symbol ? tick : null} showSymbol={showSymbol} on={t.ticket === selected} onSelect={() => onSelect(t.ticket)} canClose={canClose && !busy} onClosed={onClosed} />
+    <Row key={key} t={t} tick={t.symbol === book.symbol ? tick : null} equity={equity} showSymbol={showSymbol} on={t.ticket === selected} onSelect={() => onSelect(t.ticket)} canClose={canClose && !busy} onClosed={onClosed} />
   );
   return (
     <div className="orders">
@@ -565,7 +577,7 @@ export default function OrdersPanel({ book, tick, acct, selected, onSelect, onPl
       <div className={`book-head${canClose ? "" : " locked"}`}>
         <div>
           <span className="count">{positions.length} open{orders.length > 0 && <> · {orders.length} waiting</>}</span>
-          {positions.length > 0 && <span className={`float num num-money ${floating >= 0 ? "tone-up" : "tone-down"}`}>{signed(floating)}</span>}
+          {positions.length > 0 && <span className={`float num num-money ${floating >= 0 ? "tone-up" : "tone-down"}`}>{signed(floating)}{floatPct && <small className="pl-pct" title="Share of your equity right now">{floatPct}</small>}</span>}
         </div>
         <div className="book-actions">
           <Switch on={canClose} onToggle={() => setCanClose((v) => !v)} what="closing" />
