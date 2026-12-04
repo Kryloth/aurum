@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, money, TF_SECONDS,
   type AccountBook, type AccountSummary, type CalendarEvent, type Headline, type Candle, type ChartEvent, type ChartSpan, type ClosedTrade, type Tick, type Timeframe,
 } from "./api";
 import { usePoll, useCandles, useEvents } from "./data";
 import { reloadDesk, useDesk, useTick } from "./live";
+import { playClosedChime } from "./sound";
 import PriceChart from "./components/PriceChart";
 import NewsPanel from "./components/NewsPanel";
 import UpcomingPanel from "./components/UpcomingPanel";
@@ -216,6 +217,20 @@ export default function App() {
 
   const periods = periodBounds();
   const { book, acct } = useDesk(periods.dayStart);
+
+  // Chime when an open position disappears: closed here, by its target or stop, from the phone, or by an EA.
+  // Only compare two connected readings, so a dropped connection or the first load stays silent.
+  const lastBook = useRef(book);
+  useEffect(() => {
+    const before = lastBook.current;
+    lastBook.current = book;
+    if (!before?.connected || !book?.connected) return;
+    const still = new Set(book.positions.map((t) => t.ticket));
+    const gone = before.positions.filter((t) => !still.has(t.ticket));
+    if (!gone.length) return;
+    const net = gone.reduce((sum, t) => sum + (t.profit ?? 0) + t.swap, 0);
+    playClosedChime(net >= 0);
+  }, [book]);
 
   const onBarClick = useCallback((barTime: number) => {
     const step = TF_SECONDS[tf];
