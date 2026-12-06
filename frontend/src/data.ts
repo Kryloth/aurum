@@ -25,6 +25,7 @@ function mergeCandles(cur: Candle[], extra: Candle[]): Candle[] {
 const FIRST_LOAD = 3000;
 const OLDER_LOAD = 2000;
 const MAX_LOAD = 20000;
+const TAIL_REFRESH_MS = 60_000;
 
 /**
  * Candles for one timeframe. `loadOlder` extends to the left when the chart scrolls there;
@@ -43,14 +44,37 @@ export function useCandles(tf: Timeframe) {
 
   useEffect(() => {
     let cancelled = false;
-    generation.current += 1;
+    const gen = generation.current + 1;
+    generation.current = gen;
     exhausted.current = false;
     asked.current.clear();
     setCandles([]);
     api.candles(tf, { limit: FIRST_LOAD })
       .then((c) => { if (!cancelled) { setCandles(c); setError(null); } })
       .catch((e) => { if (!cancelled) setError(String(e)); });
-    return () => { cancelled = true; };
+
+    // Periodically sync recent bars (and on tab resume) so live-formed bars and background highs/lows stay intact.
+    const refreshTail = () => {
+      const cur = candlesRef.current;
+      if (!cur.length || cancelled) return;
+      const step = TF_SECONDS[tf];
+      const from = cur[cur.length - 1].time - step * 4;
+      api.candles(tf, { from, limit: 1000 })
+        .then((fresh) => {
+          if (!cancelled && gen === generation.current && fresh.length) {
+            setCandles((now) => mergeCandles(now, fresh));
+          }
+        })
+        .catch(() => {});
+    };
+    const timer = setInterval(refreshTail, TAIL_REFRESH_MS);
+    const onVisible = () => { if (!document.hidden) refreshTail(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [tf]);
 
   const loadOlder = useCallback(() => {

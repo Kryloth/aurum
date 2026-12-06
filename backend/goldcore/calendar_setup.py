@@ -108,7 +108,8 @@ def _ensure_service(data: Path, running: bool) -> int:
 
     ini = data / "config" / "services.ini"
     current = _read(ini) if ini.exists() else ""
-    if f"name={SERVICE_NAME}" in current:
+    lines = {line.strip() for line in current.splitlines()}
+    if f"name={SERVICE_NAME}" in lines:
         return READY
     if running:
         return RESTART
@@ -187,7 +188,8 @@ def _ensure_tick(data: Path, running: bool) -> int:
         return FAILED
     ini = data / "config" / "services.ini"
     current = _read(ini) if ini.exists() else ""
-    if f"name={TICK_NAME}" in current and f"InpSymbol={SYMBOL}" in current:
+    lines = {line.strip() for line in current.splitlines()}
+    if f"name={TICK_NAME}" in lines and f"InpSymbol={SYMBOL}" in lines:
         return READY
     if running:
         return RESTART
@@ -253,15 +255,20 @@ def install_calendar_service() -> int:
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    code = install_calendar_service()
-    if code == READY:
-        print("Calendar service is ready.")
-    elif code == RESTART:
+    cal_code = install_calendar_service()
+    tick_code = install_tick_service()
+    if RESTART in (cal_code, tick_code):
         print("Close MetaTrader completely, then double-click start.bat again.")
-        print("That switches the calendar on. Open MetaTrader after that, then double-click start.bat once more.")
-    else:
+        print("That switches the calendar and live-tick services on. Open MetaTrader after that, then double-click start.bat once more.")
+        return RESTART
+    if cal_code == READY and tick_code == READY:
+        print("Calendar and live-tick services are ready.")
+        return READY
+    if cal_code != READY:
         print("The calendar service could not be installed. The app can still open, but the news tabs may be empty.")
-    return code
+    if tick_code != READY:
+        print("The live-tick service could not be installed. The app will fall back to polling MetaTrader.")
+    return FAILED
 
 
 if __name__ == "__main__":

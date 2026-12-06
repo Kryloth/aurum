@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  fmtTime, money,
-  type AccountBook, type AccountSummary, type ChartSpan, type McpLink, type Outlook, type Snapshot, type Timeframe,
+  fmtNum, fmtTime, money, TF_SECONDS,
+  type AccountBook, type AccountSummary, type ChartSpan, type McpLink, type Outlook, type Snapshot, type Tick, type Timeframe,
 } from "../api";
 import { useTick, useTickLive } from "../live";
 import AccountBar from "./AccountBar";
 import MarketFlow from "./MarketFlow";
 import SpreadPop from "./SpreadPop";
+import { type EmaPair, liveEmaRead } from "./chart/ema";
 
 export const TIMEFRAMES: { tf: Timeframe; label: string }[] = [
   { tf: "M1", label: "1m" }, { tf: "M5", label: "5m" }, { tf: "M15", label: "15m" }, { tf: "M30", label: "30m" },
@@ -54,11 +55,108 @@ function McpButton({ link }: { link: McpLink | null }) {
   );
 }
 
-function Legend() {
+function EmaButton({
+  tf, showEma, showM15Ema, onToggleEma, onToggleM15Ema, chartEma, m15Ema, tick,
+}: {
+  tf: Timeframe;
+  showEma: boolean;
+  showM15Ema: boolean;
+  onToggleEma: () => void;
+  onToggleM15Ema: () => void;
+  chartEma: EmaPair | null;
+  m15Ema: EmaPair | null;
+  tick: Tick | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+
+  const lowerTf = tf === "M1" || tf === "M5";
+  const tfLabel = TIMEFRAMES.find((t) => t.tf === tf)?.label ?? tf;
+  const m15 = liveEmaRead(m15Ema, TF_SECONDS.M15, tick?.bid, tick?.time_utc);
+  const cur = liveEmaRead(chartEma, TF_SECONDS[tf], tick?.bid, tick?.time_utc);
+  const active = showEma || (lowerTf && showM15Ema);
+  const dirClass = m15?.dir === "up" ? "tone-up" : m15?.dir === "down" ? "tone-down" : "muted";
+  const dirArrow = m15?.dir === "up" ? "▲" : m15?.dir === "down" ? "▼" : "·";
+
+  let cue: string | null = null;
+  if (lowerTf && m15 && cur && m15.dir !== "flat" && cur.dir !== "flat") {
+    if (m15.dir === "up" && cur.dir === "down") cue = `${tfLabel} pullback inside 15m uptrend (buy-dip zone)`;
+    else if (m15.dir === "down" && cur.dir === "up") cue = `${tfLabel} bounce inside 15m downtrend (sell-bounce zone)`;
+    else if (m15.dir === "up") cue = `15m and ${tfLabel} both pointing up`;
+    else cue = `15m and ${tfLabel} both pointing down`;
+  }
+
+  return (
+    <div className="ind" ref={ref}>
+      <button
+        type="button"
+        className={active ? "on" : ""}
+        onClick={() => setOpen((v) => !v)}
+        title="EMA 20 / 50 overlay and 15m trend filter"
+      >
+        EMA
+        {m15 && <span className={`ema-pill ${dirClass}`}>15m {dirArrow}</span>}
+      </button>
+      {open && (
+        <div className="ind-menu ema-menu">
+          <p><b>EMA 20 / 50 overlay</b></p>
+          <label className="ema-toggle">
+            <input type="checkbox" checked={showEma} onChange={onToggleEma} />
+            <span>{tfLabel} EMA 20 / 50 <small className="muted">(solid)</small></span>
+          </label>
+          {lowerTf && (
+            <label className="ema-toggle">
+              <input type="checkbox" checked={showM15Ema} onChange={onToggleM15Ema} />
+              <span>15m EMA 20 / 50 <small className="muted">(dashed)</small></span>
+            </label>
+          )}
+          {m15 && (
+            <div className="ema-read">
+              <div>
+                <span className="muted">15m trend</span>
+                <b className={dirClass}>{m15.dir === "up" ? "Up ▲" : m15.dir === "down" ? "Down ▼" : "Flat"}</b>
+              </div>
+              <div className="muted">
+                EMA20 {fmtNum(m15.ema20, 2)} · EMA50 {fmtNum(m15.ema50, 2)}
+              </div>
+            </div>
+          )}
+          {lowerTf && cur && (
+            <div className="ema-read">
+              <div>
+                <span className="muted">{tfLabel} trend</span>
+                <b className={cur.dir === "up" ? "tone-up" : cur.dir === "down" ? "tone-down" : "muted"}>
+                  {cur.dir === "up" ? "Up ▲" : cur.dir === "down" ? "Down ▼" : "Flat"}
+                </b>
+              </div>
+              <div className="muted">
+                EMA20 {fmtNum(cur.ema20, 2)} · EMA50 {fmtNum(cur.ema50, 2)}
+              </div>
+            </div>
+          )}
+          {cue && <p className="ema-cue">{cue}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Legend({ showEma, showM15Ema }: { showEma: boolean; showM15Ema: boolean }) {
   return (
     <div className="legend">
       <span><i className="c-up" /> price went up</span>
       <span><i className="c-down" /> price went down</span>
+      {showEma && <span><i className="ema-20" /> EMA 20</span>}
+      {showEma && <span><i className="ema-50" /> EMA 50</span>}
+      {showM15Ema && <span><i className="ema-m15" /> 15m EMA</span>}
       <span><i className="m-big" /> big news</span>
       <span><i className="m-med" /> medium news</span>
       <span title="Pacific session, 08:00–17:00 Sydney time"><i className="s-syd" /> Sydney</span>
@@ -83,7 +181,8 @@ export interface Periods {
 
 /** The price strip, account chips and timeframe buttons. The only part of the page that follows every tick. */
 export default function TopBar({
-  tf, onTf, snapshot, outlook, anchors, periods, spanKey, onPickSpan, mcp, book, acct, onShowOrders, onShowOutlook,
+  tf, onTf, snapshot, outlook, anchors, periods, spanKey, onPickSpan, mcp, book, acct,
+  showEma, showM15Ema, onToggleEma, onToggleM15Ema, chartEma, m15Ema, onShowOrders, onShowOutlook,
 }: {
   tf: Timeframe;
   onTf: (tf: Timeframe) => void;
@@ -96,6 +195,12 @@ export default function TopBar({
   mcp: McpLink | null;
   book: AccountBook | null;
   acct: AccountSummary | null;
+  showEma: boolean;
+  showM15Ema: boolean;
+  onToggleEma: () => void;
+  onToggleM15Ema: () => void;
+  chartEma: EmaPair | null;
+  m15Ema: EmaPair | null;
   onShowOrders: () => void;
   onShowOutlook: () => void;
 }) {
@@ -154,13 +259,23 @@ export default function TopBar({
         )}
         <div className="tfs" title="How much time each candle on the chart covers">
           <McpButton link={mcp} />
+          <EmaButton
+            tf={tf}
+            showEma={showEma}
+            showM15Ema={showM15Ema}
+            onToggleEma={onToggleEma}
+            onToggleM15Ema={onToggleM15Ema}
+            chartEma={chartEma}
+            m15Ema={m15Ema}
+            tick={tick}
+          />
           <span className="muted">Each candle =</span>
           {TIMEFRAMES.map((t) => (
             <button key={t.tf} className={t.tf === tf ? "active" : ""} onClick={() => onTf(t.tf)} title={TF_WORDS[t.tf]}>{t.label}</button>
           ))}
         </div>
       </div>
-      <Legend />
+      <Legend showEma={showEma} showM15Ema={showM15Ema && (tf === "M1" || tf === "M5")} />
     </header>
   );
 }

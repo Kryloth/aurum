@@ -4,10 +4,10 @@ import subprocess
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from goldcore import analytics, db, explain, queries, sentiment
@@ -29,6 +29,30 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Gold MCP", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+_ALLOWED_HOSTS = {"127.0.0.1:8000", "localhost:8000", "127.0.0.1", "localhost", "127.0.0.1:5173", "localhost:5173"}
+_ALLOWED_ORIGINS = {
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+}
+
+
+@app.middleware("http")
+async def _local_only_guard(request: Request, call_next):
+    """Block DNS rebinding (Host check) and cross-site POSTs (Origin / Sec-Fetch-Site check)."""
+    host = (request.headers.get("host") or "").strip().lower()
+    if host not in _ALLOWED_HOSTS:
+        return JSONResponse({"detail": "Forbidden host"}, status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = (request.headers.get("origin") or "").strip().lower()
+        if origin and origin not in _ALLOWED_ORIGINS:
+            return JSONResponse({"detail": "Forbidden origin"}, status_code=403)
+        fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if fetch_site == "cross-site":
+            return JSONResponse({"detail": "Cross-site requests are not allowed"}, status_code=403)
+    return await call_next(request)
 
 
 def _now() -> int:
@@ -277,6 +301,11 @@ def swing(hours: float = 4):
 @app.websocket("/ws/ticks")
 async def ticks(ws: WebSocket):
     """Live prices, plus {"kind": "closed", ...} when an open position closes."""
+    host = (ws.headers.get("host") or "").strip().lower()
+    origin = (ws.headers.get("origin") or "").strip().lower()
+    if host not in _ALLOWED_HOSTS or (origin and origin not in _ALLOWED_ORIGINS):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     last = None
     seq = 0

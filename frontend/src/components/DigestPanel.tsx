@@ -91,7 +91,11 @@ function Day({ d, activeDay, activeIds, onFocusTime, onSelectDay, onSelectReleas
 function DigestPanel({ activeDay, activeIds, onFocusTime, onSelectDay, onSelectRelease, refreshKey }: Props) {
   const [days, setDays] = useState<DayDigest[] | null>(null);
   useEffect(() => {
-    api.digest(7).then(setDays).catch(() => setDays([]));
+    let cancel = false;
+    api.digest(7)
+      .then((next) => { if (!cancel) setDays(next); })
+      .catch(() => { if (!cancel) setDays([]); });
+    return () => { cancel = true; };
   }, [refreshKey]);
 
   if (!days) return <p className="muted pad">Loading summaries...</p>;

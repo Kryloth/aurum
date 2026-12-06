@@ -14,6 +14,7 @@ import DigestPanel from "./components/DigestPanel";
 import OrdersPanel from "./components/OrdersPanel";
 import HistoryPanel from "./components/HistoryPanel";
 import TopBar, { TIMEFRAMES, type Periods } from "./components/TopBar";
+import { computeEmaPair } from "./components/chart/ema";
 
 function localDateKey(d: Date) {
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -160,12 +161,24 @@ function LiveOrders(props: {
 
 const NO_HEADLINES: Headline[] = [];
 const NO_EVENTS: CalendarEvent[] = [];
+const NO_CANDLES: Candle[] = [];
 const SLOW_MS = 300_000;
 const MINUTE_MS = 60_000;
 const STATUS_MS = 15_000;
 
+function readFlag(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+  } catch { /* ignore storage errors */ }
+  return fallback;
+}
+
 export default function App() {
   const [tf, setTf] = useState<Timeframe>("M15");
+  const [showEma, setShowEma] = useState(() => readFlag("gold-mcp:ema", true));
+  const [showM15Ema, setShowM15Ema] = useState(() => readFlag("gold-mcp:ema-m15", false));
   const [selected, setSelected] = useState<number[]>([]);
   const [visibleRange, setVisibleRange] = useState<{ from: number; to: number } | null>(null);
   const [focus, setFocus] = useState<{ time: number; nonce: number } | null>(null);
@@ -176,6 +189,12 @@ export default function App() {
   const [closedTrade, setClosedTrade] = useState<ClosedTrade | null>(null);
 
   const { candles, error, loadOlder, ensureRange } = useCandles(tf);
+  const m15Candles = usePoll(() => api.candles("M15", { limit: 300 }), MINUTE_MS) ?? NO_CANDLES;
+  const freshTf = usePoll(
+    () => (tf === "M15" ? Promise.resolve(null) : api.candles(tf, { limit: 150 }).then((bars) => ({ tf, bars }))),
+    MINUTE_MS,
+    [tf],
+  );
   const events = useEvents(candles.length ? candles[0].time : null);
   const headlines = usePoll(() => api.headlines(0, Math.floor(Date.now() / 1000) + 3600, 2000), SLOW_MS) ?? NO_HEADLINES;
   const upcoming = usePoll(() => api.upcoming(168, 2), MINUTE_MS) ?? NO_EVENTS;
@@ -259,6 +278,26 @@ export default function App() {
     setClosedTrade(trade);
   }, []);
 
+  const toggleEma = useCallback(() => {
+    setShowEma((cur) => {
+      const next = !cur;
+      try { localStorage.setItem("gold-mcp:ema", next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+  const toggleM15Ema = useCallback(() => {
+    setShowM15Ema((cur) => {
+      const next = !cur;
+      try { localStorage.setItem("gold-mcp:ema-m15", next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+  const chartEma = useMemo(() => {
+    const src = tf === "M15" ? m15Candles : freshTf?.tf === tf && freshTf.bars.length ? freshTf.bars : candles;
+    return src.length ? computeEmaPair(src) : null;
+  }, [tf, m15Candles, freshTf, candles]);
+  const m15Ema = useMemo(() => (m15Candles.length ? computeEmaPair(m15Candles) : null), [m15Candles]);
+
   const spanOpen = !span || !anchors ? null
     : span.key === periods.todayKey ? anchors.todayOpen
     : span.key === periods.weekKey ? anchors.weekOpen
@@ -285,6 +324,12 @@ export default function App() {
         mcp={mcp}
         book={book}
         acct={acct}
+        showEma={showEma}
+        showM15Ema={showM15Ema}
+        onToggleEma={toggleEma}
+        onToggleM15Ema={toggleM15Ema}
+        chartEma={chartEma}
+        m15Ema={m15Ema}
         onShowOrders={showOrders}
         onShowOutlook={showOutlook}
       />
@@ -304,6 +349,9 @@ export default function App() {
               trades={chartTrades}
               orderFocus={orderFocus}
               closedFocus={closedTrade}
+              showEma={showEma}
+              showM15Ema={showM15Ema}
+              m15Candles={m15Candles}
               onBarClick={onBarClick}
               onVisibleRangeChange={onVisibleRangeChange}
               onNeedOlder={loadOlder}

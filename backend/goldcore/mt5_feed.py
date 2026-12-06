@@ -4,6 +4,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 
 import MetaTrader5 as mt5
 
@@ -49,6 +50,21 @@ _REQUOTE = {
     if (code := getattr(mt5, name, None)) is not None
 }
 _INVALID_STOPS = getattr(mt5, "TRADE_RETCODE_INVALID_STOPS", 10016)
+_PARTIAL = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", None)
+_TIMEOUT_CODES = {
+    code for name in ("TRADE_RETCODE_TIMEOUT", "TRADE_RETCODE_CONNECTION")
+    if (code := getattr(mt5, name, None)) is not None
+}
+
+
+def _snap_volume(volume: float, step: float) -> float:
+    """Snap volume to broker step using half-up rounding to match the frontend ticket."""
+    if step <= 0:
+        return round(float(volume), 8)
+    d_vol = Decimal(str(volume))
+    d_step = Decimal(str(step))
+    snapped = (d_vol / d_step).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * d_step
+    return float(round(snapped, 8))
 
 
 def placed_by(reason: int | None, magic: int | None, comment: str | None) -> tuple[str, str]:
@@ -127,6 +143,7 @@ class MT5Feed:
         self._fast_at = 0.0
         self._connect_try = 0.0
         self._offset_ready = False
+        self._offset_at = 0.0
         self._offset_lock = threading.Lock()
         self._values: dict[str, tuple[float, float]] = {}
         self._profit_cache: dict[tuple, float] = {}
@@ -255,7 +272,25 @@ class MT5Feed:
         with db.session() as conn:
             db.set_meta(conn, "server_offset", str(self.server_offset))
         self._offset_ready = True
+        self._offset_at = time.time()
         log.info("Server time offset: %+d s", self.server_offset)
+
+    def _refresh_offset(self) -> None:
+        """Re-check broker server offset (handles broker DST clock changes without a restart)."""
+        with self._for_read():
+            if not self.connected:
+                return
+            tick = mt5.symbol_info_tick(self.symbol)
+            if tick is None or abs(tick.time - time.time()) >= 15 * 3600:
+                return
+            raw = tick.time - time.time()
+            new_off = int(round(raw / 900.0) * 900)
+        self._offset_at = time.time()
+        if new_off != self.server_offset:
+            log.info("Server time offset changed: %+d s -> %+d s", self.server_offset, new_off)
+            self.server_offset = new_off
+            with db.session() as conn:
+                db.set_meta(conn, "server_offset", str(self.server_offset))
 
     def _rows(self, rates) -> list[tuple]:
         off = self.server_offset
@@ -526,7 +561,7 @@ class MT5Feed:
         if not info.visible and not mt5.symbol_select(self.symbol, True):
             raise RuntimeError("MetaTrader 5 could not select the gold symbol.")
         step = float(info.volume_step or 0.01)
-        snapped = round(round(volume / step) * step, 8)
+        snapped = _snap_volume(volume, step)
         if snapped < float(info.volume_min) or snapped > float(info.volume_max):
             raise RuntimeError(f"Lots must be between {info.volume_min:g} and {info.volume_max:g}.")
         price = float(tick.ask if side == "buy" else tick.bid)
@@ -626,15 +661,24 @@ class MT5Feed:
         sl, at_stop = built["plan"]["sl"], built["plan"]["loss"]
         slipped = abs(fill - float(request["price"])) >= max(tick_size * 0.5, 1e-9)
         partial = abs(volume - float(request["volume"])) > 1e-8
+        warning: str | None = None
         if (built["profit"] is not None or built["loss"] is not None) and (force_levels or slipped or partial):
             tp, realized = (0.0, 0.0)
             sl, at_stop = (0.0, 0.0)
-            if built["profit"] is not None:
-                tp, realized = self._level_from(side, volume, fill, built["profit"], "profit", info)
-            if built["loss"] is not None:
-                sl, at_stop = self._level_from(side, volume, fill, built["loss"], "loss", info)
-            if tp or sl:
-                self._apply_levels(self._position_of(result), sl, tp)
+            try:
+                if built["profit"] is not None:
+                    tp, realized = self._level_from(side, volume, fill, built["profit"], "profit", info)
+                if built["loss"] is not None:
+                    sl, at_stop = self._level_from(side, volume, fill, built["loss"], "loss", info)
+                if tp or sl:
+                    self._apply_levels(self._position_of(result), sl, tp)
+            except RuntimeError as exc:
+                tp, realized, sl, at_stop = 0.0, 0.0, 0.0, 0.0
+                warning = f"Order FILLED at {fill:.3f} with NO target/stop set ({exc}). Check MetaTrader 5."
+                log.warning("Filled order without stops: %s", warning)
+        if partial:
+            part_note = f"Partial fill: {volume:g} of {float(request['volume']):g} lots."
+            warning = f"{part_note} {warning}" if warning else part_note
         ticket = int(getattr(result, "position", 0) or 0) or int(getattr(result, "order", 0) or 0)
         return {
             "side": side,
@@ -645,6 +689,7 @@ class MT5Feed:
             "tp": tp,
             "sl": sl,
             "ticket": ticket,
+            **({"warning": warning} if warning else {}),
         }
 
     def _place_one(self, side: str, volume: float, profit: float | None, loss: float | None) -> dict:
@@ -655,21 +700,29 @@ class MT5Feed:
             built = self._market_request(side, volume, profit, loss)
             request = built["request"]
             result = mt5.order_send(request)
-            if result is not None and result.retcode in _FILLED:
+            if result is None:
+                raise RuntimeError("MetaTrader 5 did not confirm the order — check your open positions before retrying.")
+            if result.retcode in _FILLED:
                 done = self._finish_fill(built, request, result, force_levels=False)
                 log.info("Market %s %.2f filled at %.3f in %d ms", done["side"], done["volume"], done["price"],
                          int((time.perf_counter() - started) * 1000))
                 return done
-            if result is not None and result.retcode == _INVALID_STOPS and (request["sl"] or request["tp"]):
+            if result.retcode in _TIMEOUT_CODES:
+                raise RuntimeError("The order timed out — it may have filled. Check your open positions before retrying.")
+            if result.retcode == _INVALID_STOPS and (request["sl"] or request["tp"]):
                 bare = dict(request)
                 bare["sl"] = 0.0
                 bare["tp"] = 0.0
                 result = mt5.order_send(bare)
-                if result is not None and result.retcode in _FILLED:
+                if result is None:
+                    raise RuntimeError("MetaTrader 5 did not confirm the order — check your open positions before retrying.")
+                if result.retcode in _FILLED:
                     done = self._finish_fill(built, bare, result, force_levels=True)
                     log.info("Market %s %.2f filled at %.3f in %d ms", done["side"], done["volume"], done["price"],
                              int((time.perf_counter() - started) * 1000))
                     return done
+                if result.retcode in _TIMEOUT_CODES:
+                    raise RuntimeError("The order timed out — it may have filled. Check your open positions before retrying.")
             last = self._reject(result, last)
             code = getattr(result, "retcode", None)
             if code not in _REQUOTE or attempt == 1:
@@ -696,7 +749,11 @@ class MT5Feed:
         with self._trading():
             for _ in range(count):
                 try:
-                    filled.append(self._place_one(side, volume, profit, loss))
+                    done = self._place_one(side, volume, profit, loss)
+                    filled.append(done)
+                    if done.get("warning"):
+                        error = done["warning"]
+                        break
                 except RuntimeError as exc:
                     error = str(exc)
                     break
@@ -712,12 +769,18 @@ class MT5Feed:
 
     def _close_one(self, ticket: int) -> dict:
         held = mt5.positions_get(ticket=ticket)
+        if held is None:
+            err = mt5.last_error()
+            if not err or err[0] != 1:
+                if mt5.terminal_info() is None:
+                    self.connected = False
+                raise RuntimeError("MetaTrader 5 did not answer while checking that position. Check the terminal.")
+            held = ()
         if held:
             pos = held[0]
             info = mt5.symbol_info(pos.symbol)
-            tick = mt5.symbol_info_tick(pos.symbol)
-            if info is None or tick is None:
-                raise RuntimeError("The price for that position is not available.")
+            if info is None:
+                raise RuntimeError("The symbol info for that position is not available.")
             selling = pos.type == mt5.POSITION_TYPE_BUY
             filling = int(info.filling_mode or 0)
             if filling & 1:
@@ -726,25 +789,59 @@ class MT5Feed:
                 type_filling = mt5.ORDER_FILLING_IOC
             else:
                 type_filling = mt5.ORDER_FILLING_RETURN
-            result = mt5.order_send({
-                "action": mt5.TRADE_ACTION_DEAL,
-                "symbol": pos.symbol,
-                "position": int(pos.ticket),
-                "volume": float(pos.volume),
-                "type": mt5.ORDER_TYPE_SELL if selling else mt5.ORDER_TYPE_BUY,
-                "price": float(tick.bid if selling else tick.ask),
-                "deviation": _deviation_points(info),
-                "magic": APP_MAGIC,
-                "comment": "gold app close",
-                "type_time": mt5.ORDER_TIME_GTC,
-                "type_filling": type_filling,
-            })
-            if result is None or result.retcode not in _FILLED:
-                raise RuntimeError(self._reject(result, "MetaTrader 5 did not close the position."))
-            return {"ticket": int(pos.ticket), "kind": "position", "price": float(result.price or 0)}
-        if mt5.orders_get(ticket=ticket):
+            last = "MetaTrader 5 did not close the position."
+            for attempt in range(2):
+                tick = mt5.symbol_info_tick(pos.symbol)
+                if tick is None:
+                    raise RuntimeError("The price for that position is not available.")
+                result = mt5.order_send({
+                    "action": mt5.TRADE_ACTION_DEAL,
+                    "symbol": pos.symbol,
+                    "position": int(pos.ticket),
+                    "volume": float(pos.volume),
+                    "type": mt5.ORDER_TYPE_SELL if selling else mt5.ORDER_TYPE_BUY,
+                    "price": float(tick.bid if selling else tick.ask),
+                    "deviation": _deviation_points(info),
+                    "magic": APP_MAGIC,
+                    "comment": "gold app close",
+                    "type_time": mt5.ORDER_TIME_GTC,
+                    "type_filling": type_filling,
+                })
+                if result is None:
+                    raise RuntimeError("MetaTrader 5 did not confirm the close — check your open positions.")
+                if result.retcode in _FILLED:
+                    closed_vol = float(getattr(result, "volume", 0) or 0) or float(pos.volume)
+                    partial = (_PARTIAL is not None and result.retcode == _PARTIAL) or (closed_vol < float(pos.volume) - 1e-8)
+                    warning = (f"Position #{int(pos.ticket)} only partially closed ({closed_vol:g} of {float(pos.volume):g} lots). Check MT5."
+                               if partial else None)
+                    return {
+                        "ticket": int(pos.ticket),
+                        "kind": "position",
+                        "price": float(result.price or 0),
+                        "volume": closed_vol,
+                        **({"partial": True, "warning": warning} if warning else {}),
+                    }
+                if result.retcode in _TIMEOUT_CODES:
+                    raise RuntimeError("Closing timed out — the position may still be open. Check MetaTrader 5.")
+                last = self._reject(result, last)
+                if result.retcode not in _REQUOTE or attempt == 1:
+                    raise RuntimeError(last)
+            raise RuntimeError(last)
+        pending = mt5.orders_get(ticket=ticket)
+        if pending is None:
+            err = mt5.last_error()
+            if not err or err[0] != 1:
+                if mt5.terminal_info() is None:
+                    self.connected = False
+                raise RuntimeError("MetaTrader 5 did not answer while checking that order. Check the terminal.")
+            pending = ()
+        if pending:
             result = mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": int(ticket)})
-            if result is None or result.retcode not in _FILLED:
+            if result is None:
+                raise RuntimeError("MetaTrader 5 did not confirm cancelling the order — check the terminal.")
+            if result.retcode in _TIMEOUT_CODES:
+                raise RuntimeError("Cancelling timed out — check pending orders in MetaTrader 5.")
+            if result.retcode not in _FILLED:
                 raise RuntimeError(self._reject(result, "MetaTrader 5 did not cancel the order."))
             return {"ticket": int(ticket), "kind": "order", "price": 0.0}
         raise RuntimeError("That order is already closed.")
@@ -759,11 +856,17 @@ class MT5Feed:
         error: str | None = None
         with self._trading():
             term = mt5.terminal_info()
-            if term is not None and not term.trade_allowed:
+            if term is None:
+                self.connected = False
+                raise RuntimeError("MetaTrader 5 is not connected.")
+            if not term.trade_allowed:
                 raise RuntimeError("Algo Trading is off in MetaTrader 5. Turn it on, then try again.")
             for ticket in tickets:
                 try:
-                    closed.append(self._close_one(int(ticket)))
+                    done = self._close_one(int(ticket))
+                    closed.append(done)
+                    if done.get("warning") and error is None:
+                        error = done["warning"]
                 except RuntimeError as exc:
                     if error is None:
                         error = str(exc)
@@ -953,6 +1056,8 @@ class MT5Feed:
             day_key = self._day_key
         if due and day_key and not self._trade_waiting.is_set():
             self._refresh_day(day_key)
+        if now - self._offset_at > 3600 and not self._trade_waiting.is_set():
+            self._refresh_offset()
 
     def _poll_quote(self) -> None:
         with self._for_read():

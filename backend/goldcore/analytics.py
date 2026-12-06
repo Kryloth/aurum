@@ -135,9 +135,10 @@ def event_reaction_stats(conn, event: str | int, surprise_sign: str | None = Non
            "samples": int(len(df)), "all": block(df)}
     if df.empty:
         return out
-    out["beat_forecast"] = block(df[df["surprise"] > 0])
-    out["missed_forecast"] = block(df[df["surprise"] < 0])
-    out["in_line"] = block(df[df["surprise"] == 0])
+    has_fc = df["forecast"].notna()
+    out["beat_forecast"] = block(df[has_fc & (df["surprise"] > 0)])
+    out["missed_forecast"] = block(df[has_fc & (df["surprise"] < 0)])
+    out["in_line"] = block(df[has_fc & (df["surprise"] == 0)])
     if surprise_sign in ("positive", "negative"):
         out["selected"] = out["beat_forecast" if surprise_sign == "positive" else "missed_forecast"]
     out["recent"] = df.tail(recent).iloc[::-1].replace({np.nan: None}).to_dict("records")
@@ -238,11 +239,21 @@ def estimate_swing_range(conn, horizon_hours: float = 4) -> dict:
     # XAUUSD247m trades through the weekend at a fraction of weekday volatility; compare like with like.
     weekend = pd.to_datetime(df["time"], unit="s", utc=True).dt.dayofweek >= 5
     same_regime = weekend == (time.gmtime(now).tm_wday >= 5)
-    fwd_change = fwd_change[same_regime.reindex(fwd_change.index)]
-    fwd_range = fwd_range[same_regime].dropna()
+    reg_change = fwd_change[same_regime.reindex(fwd_change.index)]
+    reg_range = fwd_range[same_regime].dropna()
+    # Symbols that close on weekends have no weekend bars; fall back to all bars so the endpoint never emits NaN.
+    if len(reg_change) >= 2 and not reg_range.empty:
+        fwd_change = reg_change
+        fwd_range = reg_range
+    else:
+        fwd_range = fwd_range.dropna()
+    if len(fwd_change) < 2 or fwd_range.empty:
+        return {"error": "Not enough candle data"}
     events = queries.calendar_events(conn, now, now + int(horizon_hours * 3600), min_importance=2, with_reactions=False)
     events = [e for e in events if e["actual"] is None]
     base_sigma = float(fwd_change.std())
+    if math.isnan(base_sigma):
+        base_sigma = 0.0
     # Releases sharing a timestamp move gold together, so each release time contributes its largest sigma once.
     sigma_by_time: dict[int, float] = {}
     event_notes = []

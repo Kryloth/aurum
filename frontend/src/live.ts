@@ -50,6 +50,8 @@ const ticks = createSource((notify) => {
       frame = requestAnimationFrame(() => { frame = 0; notify(); });
     };
     ws.onclose = () => {
+      // Drop the last tick so disconnected tabs fall back to server-computed profit instead of a frozen price.
+      tick = null;
       tickLive = false;
       cancelAnimationFrame(frame);
       frame = 0;
@@ -91,21 +93,39 @@ const DESK_POLL_MS = 200;
 
 const desks = createSource((notify) => {
   let seq = 0;
-  const load = () => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  let inFlight = false;
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!stopped) timer = setTimeout(() => load(false), DESK_POLL_MS);
+  };
+  const load = (force: boolean) => {
+    if (stopped || (inFlight && !force)) return;
+    clearTimeout(timer);
+    inFlight = true;
     const id = ++seq;
     api.desk(deskDay).then((d) => {
-      if (id !== seq) return;
+      if (stopped || id !== seq) return;
       const text = JSON.stringify(d);
       if (text === deskText) return;
       deskText = text;
       desk = { book: d.book, acct: d.account };
       notify();
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => {
+      if (id === seq) {
+        inFlight = false;
+        schedule();
+      }
+    });
   };
-  deskReload = load;
-  load();
-  const timer = setInterval(load, DESK_POLL_MS);
-  return () => { clearInterval(timer); deskReload = () => {}; };
+  deskReload = () => load(true);
+  load(false);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    deskReload = () => {};
+  };
 });
 
 /** Positions and account for the day that starts at `dayStart` (local midnight, unix seconds). */

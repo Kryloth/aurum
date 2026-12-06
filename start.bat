@@ -75,7 +75,7 @@ if errorlevel 1 (
 
 echo Keep MetaTrader 5 open and logged in.
 echo Starting the app. A Gold monitor window will stay open while it runs.
-start "Gold monitor" cmd /k "cd /d ""%ROOT%\backend"" && ""%ROOT%\backend\.venv\Scripts\python.exe"" -m uvicorn api.main:app --host 127.0.0.1 --port 8000"
+start "Gold monitor" /D "%ROOT%\backend" cmd /k ""%ROOT%\backend\.venv\Scripts\python.exe" -m uvicorn api.main:app --host 127.0.0.1 --port 8000"
 
 echo Waiting for it to be ready...
 set TRIES=0

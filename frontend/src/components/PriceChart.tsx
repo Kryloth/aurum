@@ -3,6 +3,7 @@ import { memo, useEffect, useRef } from "react";
 import { type AccountTrade, type Candle, type ChartEvent, type ChartSpan, type ClosedTrade, IMPORTANCE_COLOR, TF_SECONDS, type Tick, type Timeframe } from "../api";
 import { tickSource } from "../live";
 import { DayShade } from "./chart/dayShade";
+import { computeEmaPair, type EmaPair, liveEmaRead, projectHigherEma, stepEma } from "./chart/ema";
 import { NewsHighlight } from "./chart/highlight";
 import { type Column, type DropLine, FLOOR_PX, FUTURE_LABEL_COLOR, FUTURE_MAX_BARS, FUTURE_SPAN_S, type FutureColumn, GROUND_PX, LABEL_COLOR, NewsDropLines, type NewsLabel, SCALE_BOTTOM, SCALE_TOP, SUBFLOOR_PX, type Stack, dueLabel, futurePoints, shortName, stackOf } from "./chart/news";
 import { OrderZone, POTENTIAL_COLOR, moveProfit, potentialPrices, signedMoney, tradeTitle } from "./chart/orderZone";
@@ -24,17 +25,30 @@ interface Props {
   trades: AccountTrade[];
   orderFocus: AccountTrade | null;
   closedFocus: ClosedTrade | null;
+  showEma: boolean;
+  showM15Ema: boolean;
+  m15Candles: Candle[];
   onBarClick: (barTime: number) => void;
   onVisibleRangeChange: (from: number, to: number) => void;
   onNeedOlder: () => void;
 }
 
-function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yday, trades, orderFocus, closedFocus, onBarClick, onVisibleRangeChange, onNeedOlder }: Props) {
+function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yday, trades, orderFocus, closedFocus, showEma, showM15Ema, m15Candles, onBarClick, onVisibleRangeChange, onNeedOlder }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const futureRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const ema20Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const ema50Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const m15Ema20Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const m15Ema50Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const emaStateRef = useRef<{ time: number; prev20: number | null; prev50: number | null; cur20: number | null; cur50: number | null } | null>(null);
+  const m15EmaBaseRef = useRef<EmaPair | null>(null);
+  const showEmaRef = useRef(showEma);
+  showEmaRef.current = showEma;
+  const showM15EmaRef = useRef(showM15Ema);
+  showM15EmaRef.current = showM15Ema;
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const futureMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const dropsRef = useRef<NewsDropLines | null>(null);
@@ -58,6 +72,7 @@ function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yda
   const askLineRef = useRef<IPriceLine | null>(null);
   // Candles the chart has actually drawn, including bars that formed after the page loaded.
   const plottedRef = useRef<Candle[]>([]);
+  const plottedTfRef = useRef<Timeframe>(tf);
   const upcomingTimesRef = useRef<Set<number>>(new Set());
   // Future-series times that carry a real value. Markers on a whitespace slot throw and blank the chart.
   const futureValuedRef = useRef<Set<number>>(new Set());
@@ -117,6 +132,16 @@ function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yda
     });
     futureMarkersRef.current = createSeriesMarkers(futureSeries, []);
     futureRef.current = futureSeries;
+    const emaOpts = {
+      crosshairMarkerVisible: false,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      autoscaleInfoProvider: () => null,
+    };
+    ema20Ref.current = chart.addSeries(LineSeries, { ...emaOpts, color: "#38bdf8", lineWidth: 2, lineStyle: LineStyle.Solid });
+    ema50Ref.current = chart.addSeries(LineSeries, { ...emaOpts, color: "#f59e0b", lineWidth: 2, lineStyle: LineStyle.Solid });
+    m15Ema20Ref.current = chart.addSeries(LineSeries, { ...emaOpts, color: "rgba(56, 189, 248, 0.7)", lineWidth: 1, lineStyle: LineStyle.Dashed });
+    m15Ema50Ref.current = chart.addSeries(LineSeries, { ...emaOpts, color: "rgba(245, 158, 11, 0.7)", lineWidth: 1, lineStyle: LineStyle.Dashed });
 
     chart.subscribeClick((param) => {
       const id = param.hoveredObjectId;
@@ -149,6 +174,10 @@ function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yda
       candleRef.current = null;
       volumeRef.current = null;
       futureRef.current = null;
+      ema20Ref.current = null;
+      ema50Ref.current = null;
+      m15Ema20Ref.current = null;
+      m15Ema50Ref.current = null;
       markersRef.current = null;
       futureMarkersRef.current = null;
       dropsRef.current = null;
@@ -337,7 +366,16 @@ function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yda
     const chart = chartRef.current;
     if (!chart || !candleRef.current || !volumeRef.current || !futureRef.current) return;
     const step = TF_SECONDS[tf];
-    const plotted = candles.map((c) => ({ time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close }));
+    const merged = candles.slice();
+    // Keep any live-formed bars for this timeframe that arrived since the last DB sync so scrolling back never drops them.
+    const dbLast = merged.length ? merged[merged.length - 1].time : -1;
+    if (dbLast >= 0 && plottedTfRef.current === tf) {
+      for (const liveBar of plottedRef.current) {
+        if (liveBar.time > dbLast) merged.push(liveBar);
+      }
+    }
+    plottedTfRef.current = tf;
+    const plotted = merged.map((c) => ({ time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close }));
     // The bar still forming opens where the previous one closed, so the two stay joined.
     const forming = Math.floor(Date.now() / 1000 / step) * step;
     if (plotted.length >= 2 && plotted[plotted.length - 1].time >= forming) {
@@ -352,13 +390,13 @@ function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yda
     futureMarkersRef.current?.setMarkers([]);
     candleRef.current.setData(plotted);
     volumeRef.current.setData(
-      candles.map((c, i) => ({ time: c.time as UTCTimestamp, value: c.tick_volume, color: plotted[i].close >= plotted[i].open ? "#14532d" : "#7f1d1d" })),
+      merged.map((c, i) => ({ time: c.time as UTCTimestamp, value: c.tick_volume, color: plotted[i].close >= plotted[i].open ? "#14532d" : "#7f1d1d" })),
     );
     const tail = plotted.length ? plotted[plotted.length - 1] : null;
-    lastBarRef.current = tail && candles.length ? { ...candles[candles.length - 1], open: tail.open, high: tail.high, low: tail.low, close: tail.close } : null;
+    lastBarRef.current = tail && merged.length ? { ...merged[merged.length - 1], open: tail.open, high: tail.high, low: tail.low, close: tail.close } : null;
     plottedRef.current = plotted.map((c, i) => ({
       time: c.time as number, open: c.open, high: c.high, low: c.low, close: c.close,
-      tick_volume: candles[i]?.tick_volume ?? 0,
+      tick_volume: merged[i]?.tick_volume ?? 0,
     }));
 
     const last = tail ? tail.time : 0;
@@ -375,6 +413,47 @@ function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yda
     sessionRef.current?.setTimes(plotted.map((c) => c.time as number), step);
     refreshSpikeRef.current();
   }, [candles, tf]);
+
+  useEffect(() => {
+    const e20 = ema20Ref.current;
+    const e50 = ema50Ref.current;
+    if (!e20 || !e50) return;
+    if (!showEma || !candles.length) {
+      e20.setData([]);
+      e50.setData([]);
+      emaStateRef.current = null;
+      return;
+    }
+    const source = plottedRef.current.length >= candles.length ? plottedRef.current : candles;
+    const pair = computeEmaPair(source);
+    e20.setData(pair.ema20);
+    e50.setData(pair.ema50);
+    emaStateRef.current = {
+      time: pair.lastTime,
+      prev20: pair.prev20,
+      prev50: pair.prev50,
+      cur20: pair.last20,
+      cur50: pair.last50,
+    };
+  }, [candles, tf, showEma]);
+
+  useEffect(() => {
+    const m20 = m15Ema20Ref.current;
+    const m50 = m15Ema50Ref.current;
+    if (!m20 || !m50) return;
+    const lowerTf = tf === "M1" || tf === "M5";
+    if (!showM15Ema || !lowerTf || !candles.length || !m15Candles.length) {
+      m20.setData([]);
+      m50.setData([]);
+      m15EmaBaseRef.current = null;
+      return;
+    }
+    const source = plottedRef.current.length >= candles.length ? plottedRef.current : candles;
+    const proj = projectHigherEma(source, m15Candles, TF_SECONDS.M15);
+    m20.setData(proj.ema20);
+    m50.setData(proj.ema50);
+    m15EmaBaseRef.current = proj.base;
+  }, [candles, m15Candles, tf, showM15Ema]);
 
   layoutRef.current = () => {
     const chart = chartRef.current;
@@ -547,6 +626,27 @@ function PriceChart({ tf, candles, events, focus, span, spanOpen, highlight, yda
     // The news arrow reads these bars. A close-only tick still has to move it; high and low are not enough.
     if (highlightTimeRef.current != null || next.high > bar.high || next.low < bar.low || next.time !== bar.time) layoutRef.current();
     candleRef.current.update({ time: next.time as UTCTimestamp, open: next.open, high: next.high, low: next.low, close: next.close });
+    if (showEmaRef.current && emaStateRef.current) {
+      const st = emaStateRef.current;
+      if (next.time > st.time && st.cur20 != null && st.cur50 != null) {
+        st.prev20 = st.cur20;
+        st.prev50 = st.cur50;
+        st.time = next.time;
+      }
+      if (st.prev20 != null && st.prev50 != null) {
+        st.cur20 = stepEma(st.prev20, next.close, 20);
+        st.cur50 = stepEma(st.prev50, next.close, 50);
+        ema20Ref.current?.update({ time: next.time as UTCTimestamp, value: st.cur20 });
+        ema50Ref.current?.update({ time: next.time as UTCTimestamp, value: st.cur50 });
+      }
+    }
+    if (showM15EmaRef.current && (tf === "M1" || tf === "M5") && m15EmaBaseRef.current) {
+      const liveM15 = liveEmaRead(m15EmaBaseRef.current, TF_SECONDS.M15, next.close, next.time);
+      if (liveM15) {
+        m15Ema20Ref.current?.update({ time: next.time as UTCTimestamp, value: liveM15.ema20 });
+        m15Ema50Ref.current?.update({ time: next.time as UTCTimestamp, value: liveM15.ema50 });
+      }
+    }
     orderZoneRef.current?.setLive(next.time, next.close);
     refreshSpikeRef.current();
   };

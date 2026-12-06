@@ -309,6 +309,7 @@ export interface OrderPlan {
   tp: number;
   sl: number;
   ticket?: number;
+  warning?: string;
 }
 
 export const api = {
@@ -342,9 +343,9 @@ export const api = {
   placeOrders: (side: "buy" | "sell", volume: number, profit: number | null, loss: number | null, count: number) =>
     post<{ filled: OrderPlan[]; error: string | null }>("/api/orders/batch", { side, volume, profit, loss, count }),
   closeOrder: (ticket: number) =>
-    post<{ ticket: number; kind: "position" | "order"; price: number }>(`/api/orders/${ticket}/close`, {}),
+    post<{ ticket: number; kind: "position" | "order"; price: number; partial?: boolean; warning?: string }>(`/api/orders/${ticket}/close`, {}),
   closeOrders: (tickets: number[]) =>
-    post<{ closed: { ticket: number; kind: "position" | "order"; price: number }[]; error: string | null }>("/api/orders/close", { tickets }),
+    post<{ closed: { ticket: number; kind: "position" | "order"; price: number; partial?: boolean; warning?: string }[]; error: string | null }>("/api/orders/close", { tickets }),
 };
 
 export const TZ_MINUTES = -new Date().getTimezoneOffset();

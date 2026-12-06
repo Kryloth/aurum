@@ -30,7 +30,11 @@ function OutlookPanel({ onFocusTime, refreshKey }: { onFocusTime: (t: number) =>
   const [o, setO] = useState<Outlook | null>(null);
 
   useEffect(() => {
-    api.outlook(hours).then(setO).catch(() => setO(null));
+    let cancel = false;
+    api.outlook(hours)
+      .then((next) => { if (!cancel) setO(next); })
+      .catch(() => { if (!cancel) setO(null); });
+    return () => { cancel = true; };
   }, [hours, refreshKey]);
 
   return (

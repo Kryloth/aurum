@@ -17,18 +17,34 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) gold-mcp/0.1"}
 GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 
 # Rough headline tone from gold's perspective: positive = bullish wording for gold/risk-off, negative = bearish.
-_BULL = ("rall", "surge", "soar", "jump", "climb", "gain", "rebound", "record high", "safe haven", "safe-haven",
-         "rate cut", "dovish", "weaker dollar", "dollar falls", "yields fall", "escalat", "attack", "strike")
-_BEAR = ("fall", "drop", "slide", "slump", "tumble", "plunge", "decline", "pressure", "retreat", "hawkish",
-         "rate hike", "stronger dollar", "dollar rises", "yields rise", "ceasefire", "sell-off", "selloff")
+_BULL_RE = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\brall(?:y|ies|ied|ying)\b", r"\bsurg(?:e|es|ed|ing)\b", r"\bsoar(?:s|ed|ing)?\b",
+        r"\bjump(?:s|ed|ing)?\b", r"\bclimb(?:s|ed|ing)?\b", r"\bgain(?:s|ed|ing)?\b",
+        r"\brebound(?:s|ed|ing)?\b", r"\brecord high\b", r"\bsafe[- ]haven\b",
+        r"\brate cut(?:s)?\b", r"\bdovish\b", r"\bweaker dollar\b", r"\bdollar falls?\b",
+        r"\byields? fall(?:s|ing)?\b", r"\bescalat\w*\b", r"\battack(?:s|ed|ing)?\b",
+        r"\bstrike(?:s|ing)?\b",
+    )
+]
+_BEAR_RE = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\bfall(?:s|ing)?\b", r"\bdrop(?:s|ped|ping)?\b", r"\bslid(?:e|es|ing)\b",
+        r"\bslump(?:s|ed|ing)?\b", r"\btumbl(?:e|es|ed|ing)\b", r"\bplung(?:e|es|ed|ing)\b",
+        r"\bdeclin(?:e|es|ed|ing)\b", r"\bpressure(?:d|s)?\b", r"\bretreat(?:s|ed|ing)?\b",
+        r"\bhawkish\b", r"\brate hike(?:s)?\b", r"\bstronger dollar\b", r"\bdollar rises?\b",
+        r"\byields? ris(?:e|es|ing)\b", r"\bceasefire\b", r"\bsell-?off\b",
+    )
+]
 
 _last_gdelt_call = 0.0
 _gdelt_backoff_until = 0.0
 
 
 def gold_tone(title: str) -> float:
-    t = title.lower()
-    score = sum(w in t for w in _BULL) - sum(w in t for w in _BEAR)
+    score = sum(bool(rx.search(title)) for rx in _BULL_RE) - sum(bool(rx.search(title)) for rx in _BEAR_RE)
     return max(-1.0, min(1.0, score / 2.0))
 
 

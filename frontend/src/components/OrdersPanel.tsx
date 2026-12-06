@@ -4,6 +4,14 @@ import { cash, marginTone } from "./AccountBar";
 
 const OZ_PER_LOT = 100;
 const MAX_ORDERS = 20;
+// Minimum pause between arming "Confirm?" and confirming, so an accidental double-click cannot fire a close.
+const CONFIRM_GUARD_MS = 400;
+
+function perLotValue(book: AccountBook | null): number {
+  if (book?.value_per_lot && book.value_per_lot > 0) return book.value_per_lot;
+  if (book?.contract && book.contract > 0) return book.contract;
+  return OZ_PER_LOT;
+}
 
 function fixed(v: number, digits = 2) {
   return v.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -46,9 +54,10 @@ function Switch({ on, onToggle, what }: { on: boolean; onToggle: () => void; wha
   );
 }
 
-function Row({ t, tick, equity, showSymbol, on, onSelect, canClose, onClosed }: {
+function Row({ t, tick, perLot, equity, showSymbol, on, onSelect, canClose, onClosed }: {
   t: AccountTrade;
   tick: Tick | null;
+  perLot: number;
   equity: number | null;
   showSymbol: boolean;
   on: boolean;
@@ -59,6 +68,7 @@ function Row({ t, tick, equity, showSymbol, on, onSelect, canClose, onClosed }: 
   const sell = t.side.startsWith("sell");
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const armedAt = useRef(0);
 
   useEffect(() => {
     if (!confirm) return;
@@ -73,9 +83,18 @@ function Row({ t, tick, equity, showSymbol, on, onSelect, canClose, onClosed }: 
   const close = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!canClose || busy) return;
-    if (!confirm) { setConfirm(true); return; }
+    if (!confirm) {
+      armedAt.current = performance.now();
+      setConfirm(true);
+      return;
+    }
+    if (performance.now() - armedAt.current < CONFIRM_GUARD_MS) return;
     setBusy(true);
     api.closeOrder(t.ticket).then((done) => {
+      if (done.warning) {
+        onClosed(done.warning, true);
+        return;
+      }
       onClosed(done.kind === "order"
         ? `Cancelled ${label(t.side)} ${t.volume.toFixed(2)}.`
         : `Closed ${label(t.side)} ${t.volume.toFixed(2)} at ${fmtNum(done.price, 3)}.`, false);
@@ -89,7 +108,7 @@ function Row({ t, tick, equity, showSymbol, on, onSelect, canClose, onClosed }: 
   const closeAt = live ? (sell ? tick.ask : tick.bid) : null;
   const toTarget = closeAt != null && t.tp > 0 ? (sell ? closeAt - t.tp : t.tp - closeAt) : null;
   const toStop = closeAt != null && t.sl > 0 ? (sell ? t.sl - closeAt : closeAt - t.sl) : null;
-  const perDollar = t.volume * OZ_PER_LOT;
+  const perDollar = t.volume * perLot;
   const pct = t.kind === "position" ? ofEquity(t.profit, equity) : null;
 
   return (
@@ -243,15 +262,16 @@ function OrderTicket({ tick, book, onPlaced }: { tick: Tick | null; book: Accoun
   };
 
   const place = async () => {
-    if (!armed || !ready || busy) return;
+    if (!armed || !ready || !plan || busy) return;
     const want = count;
+    const sendVolume = plan.volume;
     setPick(1);
     setBusy(true);
     setNote(null);
     let filled: OrderPlan[] = [];
     let error: string | null = null;
     try {
-      const done = await api.placeOrders(side, volume, profitAmount, lossAmount, want);
+      const done = await api.placeOrders(side, sendVolume, profitAmount, lossAmount, want);
       filled = done.filled;
       error = done.error;
     } catch (err) {
@@ -353,7 +373,7 @@ function OrderTicket({ tick, book, onPlaced }: { tick: Tick | null; book: Accoun
         />
         <div className="basis">
           <span><small>Entry now</small>{" "}{plan ? fmtNum(plan.price, 3) : "-"}</span>
-          <span><small>Spread cost</small>{" "}{tick && ready ? money((tick.ask - tick.bid) * volume * OZ_PER_LOT * count) : "-"}</span>
+          <span><small>Spread cost</small>{" "}{tick && plan ? money((tick.ask - tick.bid) * plan.volume * perLotValue(book) * count) : "-"}</span>
         </div>
       </div>
       <button type="submit" className="go" disabled={!armed || !ready || !plan || busy}>
@@ -390,12 +410,12 @@ function AccountStats({ acct }: { acct: AccountSummary }) {
   );
 }
 
-function BookStats({ positions, tick, acct }: { positions: AccountTrade[]; tick: Tick | null; acct: AccountSummary | null }) {
+function BookStats({ positions, tick, perLot, acct }: { positions: AccountTrade[]; tick: Tick | null; perLot: number; acct: AccountSummary | null }) {
   const sells = positions.filter((t) => t.side.startsWith("sell"));
   const buys = positions.filter((t) => t.side.startsWith("buy"));
   const lots = (list: AccountTrade[]) => list.reduce((s, t) => s + t.volume, 0);
   const net = lots(buys) - lots(sells);
-  const perDollar = Math.abs(net) * OZ_PER_LOT;
+  const perDollar = Math.abs(net) * perLot;
   const total = lots(positions);
   const spread = tick ? tick.ask - tick.bid : null;
   const targets = positions.filter((t) => t.potential != null);
@@ -423,7 +443,7 @@ function BookStats({ positions, tick, acct }: { positions: AccountTrade[]; tick:
       </div>
       <div className="stat cost">
         <small>Spread total</small>
-        <b>{spread != null ? `-${money(spread * total * OZ_PER_LOT)}` : "-"}</b>
+        <b>{spread != null ? `-${money(spread * total * perLot)}` : "-"}</b>
       </div>
       {tick && (
         <div className="stat price wide">
@@ -463,6 +483,7 @@ function CloseBatch({ trades, kind, floating, canClose, busy, begin, end, onDone
 }) {
   const [confirm, setConfirm] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
+  const armedAt = useRef(0);
   const running = !!progress;
 
   useEffect(() => {
@@ -477,7 +498,12 @@ function CloseBatch({ trades, kind, floating, canClose, busy, begin, end, onDone
 
   const run = async () => {
     if (!canClose || busy || running || !trades.length) return;
-    if (!confirm) { setConfirm(true); return; }
+    if (!confirm) {
+      armedAt.current = performance.now();
+      setConfirm(true);
+      return;
+    }
+    if (performance.now() - armedAt.current < CONFIRM_GUARD_MS) return;
     if (!begin()) return;
     setConfirm(false);
     const batch = trades.slice();
@@ -568,8 +594,9 @@ export default function OrdersPanel({ book, tick, acct, selected, onSelect, onPl
     closing.current = false;
     setBusy(false);
   };
+  const perLot = perLotValue(book);
   const row = (t: AccountTrade, key: string) => (
-    <Row key={key} t={t} tick={t.symbol === book.symbol ? tick : null} equity={equity} showSymbol={showSymbol} on={t.ticket === selected} onSelect={() => onSelect(t.ticket)} canClose={canClose && !busy} onClosed={onClosed} />
+    <Row key={key} t={t} tick={t.symbol === book.symbol ? tick : null} perLot={perLot} equity={equity} showSymbol={showSymbol} on={t.ticket === selected} onSelect={() => onSelect(t.ticket)} canClose={canClose && !busy} onClosed={onClosed} />
   );
   return (
     <div className="orders">
@@ -588,7 +615,7 @@ export default function OrdersPanel({ book, tick, acct, selected, onSelect, onPl
           <CloseBatch kind="all" trades={[...positions, ...orders]} floating={floating} canClose={canClose} busy={busy} begin={beginClose} end={endClose} onDone={onClosed} />
         </div>
       </div>
-      {(positions.length > 0 || acct?.connected) && <BookStats positions={positions.filter((t) => t.symbol === book.symbol)} tick={tick} acct={acct} />}
+      {(positions.length > 0 || acct?.connected) && <BookStats positions={positions.filter((t) => t.symbol === book.symbol)} tick={tick} perLot={perLot} acct={acct} />}
       {notice && <div className={`book-note${notice.bad ? " bad" : ""}`}>{notice.text}</div>}
       <ul className="trades">
         {positions.length === 0 && orders.length === 0 && <li className="empty">No open orders on this account.</li>}
