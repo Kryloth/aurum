@@ -1,0 +1,540 @@
+use parking_lot::Mutex;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Candle {
+    pub time: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub tick_volume: i64,
+    pub spread: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalendarEvent {
+    pub value_id: i64,
+    pub event_id: i64,
+    pub time_utc: i64,
+    pub country: String,
+    pub currency: String,
+    pub name: String,
+    pub importance: i32,
+    pub unit: String,
+    pub multiplier: i32,
+    pub actual: Option<f64>,
+    pub forecast: Option<f64>,
+    pub previous: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Headline {
+    pub url: String,
+    pub time_utc: i64,
+    pub source: String,
+    pub title: String,
+    pub domain: String,
+    pub tone: f64,
+}
+
+pub struct Database {
+    conn: Mutex<Connection>,
+}
+
+const SCHEMA: &str = "
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+
+CREATE TABLE IF NOT EXISTS candles (
+    tf TEXT NOT NULL,
+    time_utc INTEGER NOT NULL,
+    o REAL NOT NULL,
+    h REAL NOT NULL,
+    l REAL NOT NULL,
+    c REAL NOT NULL,
+    tick_volume INTEGER NOT NULL DEFAULT 0,
+    spread INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tf, time_utc)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS calendar_events (
+    value_id INTEGER PRIMARY KEY,
+    event_id INTEGER NOT NULL,
+    time_utc INTEGER NOT NULL,
+    country TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    importance INTEGER NOT NULL DEFAULT 0,
+    unit TEXT NOT NULL DEFAULT '',
+    multiplier INTEGER NOT NULL DEFAULT 0,
+    actual REAL,
+    forecast REAL,
+    previous REAL
+);
+CREATE INDEX IF NOT EXISTS ix_cal_time ON calendar_events(time_utc);
+CREATE INDEX IF NOT EXISTS ix_cal_event ON calendar_events(event_id, time_utc);
+
+CREATE TABLE IF NOT EXISTS headlines (
+    url TEXT PRIMARY KEY,
+    time_utc INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    title TEXT NOT NULL,
+    domain TEXT NOT NULL DEFAULT '',
+    tone REAL NOT NULL DEFAULT 0.0
+);
+CREATE INDEX IF NOT EXISTS ix_head_time ON headlines(time_utc);
+
+CREATE TABLE IF NOT EXISTS discipline_days (
+    day_key TEXT PRIMARY KEY,
+    peak_pnl REAL NOT NULL DEFAULT 0.0,
+    locked INTEGER NOT NULL DEFAULT 0,
+    lock_reason TEXT,
+    locked_at_utc INTEGER,
+    override_count INTEGER NOT NULL DEFAULT 0,
+    cooldown_until_utc INTEGER NOT NULL DEFAULT 0,
+    cooldown_reason TEXT,
+    last_seen_loss_utc INTEGER NOT NULL DEFAULT 0,
+    effective_rules_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+";
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = Connection::open(path).map_err(|e| format!("DB open failed: {e}"))?;
+        conn.busy_timeout(std::time::Duration::from_secs(15))
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch(SCHEMA)
+            .map_err(|e| format!("Schema init failed: {e}"))?;
+        // Safe migration for pre-existing databases lacking effective_rules_json
+        let _ = conn.execute("ALTER TABLE discipline_days ADD COLUMN effective_rules_json TEXT", []);
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        Ok(db)
+    }
+
+    /// One-time read-only seed from legacy `Documents/gold-mcp/data/gold.db` when Aurum's DB is empty,
+    /// so first launch immediately displays charts, Setup Radar, calendar events, and swing outlooks.
+    pub fn seed_from_legacy_db_if_empty(&self) -> bool {
+        let count: i64 = {
+            let conn = self.conn.lock();
+            conn.query_row("SELECT COUNT(*) FROM candles", [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        if count > 0 {
+            return false;
+        }
+        let Some(home) = dirs::home_dir() else {
+            return false;
+        };
+        let candidates = [
+            home.join("Documents").join("gold-mcp").join("data").join("gold.db"),
+            home.join("Projects").join("gold-mcp").join("data").join("gold.db"),
+        ];
+        let Some(src) = candidates.into_iter().find(|p| p.exists()) else {
+            return false;
+        };
+        let Some(src_str) = src.to_str() else {
+            return false;
+        };
+        let conn = self.conn.lock();
+        if conn
+            .execute("ATTACH DATABASE ?1 AS legacy", [src_str])
+            .is_err()
+        {
+            return false;
+        }
+        let res = conn.execute_batch(
+            "BEGIN;
+             INSERT OR IGNORE INTO candles(tf, time_utc, o, h, l, c, tick_volume, spread)
+             SELECT tf, time_utc, o, h, l, c, COALESCE(tick_volume, 0), COALESCE(spread, 0)
+             FROM (
+                 SELECT tf, time_utc, o, h, l, c, tick_volume, spread,
+                        ROW_NUMBER() OVER (PARTITION BY tf ORDER BY time_utc DESC) AS rn
+                 FROM legacy.candles
+             ) WHERE rn <= 5000;
+
+             INSERT OR IGNORE INTO calendar_events(
+                 value_id, event_id, time_utc, country, currency, name,
+                 importance, unit, multiplier, actual, forecast, previous
+             )
+             SELECT value_id, event_id, time_utc, COALESCE(country, ''), COALESCE(currency, ''),
+                    name, COALESCE(importance, 0), COALESCE(unit, ''), COALESCE(multiplier, 0),
+                    actual, forecast, previous
+             FROM legacy.calendar_events;
+
+             INSERT OR IGNORE INTO headlines(url, time_utc, source, title, domain, tone)
+             SELECT url, time_utc, COALESCE(source, ''), title, COALESCE(domain, ''), COALESCE(tone, 0.0)
+             FROM legacy.headlines
+             ORDER BY time_utc DESC
+             LIMIT 300;
+             COMMIT;",
+        );
+        let _ = conn.execute("DETACH DATABASE legacy", []);
+        res.is_ok()
+    }
+
+    pub fn get_meta(&self, key: &str) -> Option<String> {
+        let conn = self.conn.lock();
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) {
+        let conn = self.conn.lock();
+        let _ = conn.execute(
+            "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        );
+    }
+
+    pub fn upsert_candles(&self, tf: &str, rows: &[Candle]) -> usize {
+        if rows.is_empty() {
+            return 0;
+        }
+        let mut conn = self.conn.lock();
+        let Ok(tx) = conn.transaction() else {
+            return 0;
+        };
+        let mut count = 0;
+        {
+            let Ok(mut stmt) = tx.prepare(
+                "INSERT INTO candles(tf, time_utc, o, h, l, c, tick_volume, spread)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(tf, time_utc) DO UPDATE SET
+                   o=excluded.o, h=excluded.h, l=excluded.l, c=excluded.c,
+                   tick_volume=excluded.tick_volume, spread=excluded.spread",
+            ) else {
+                return 0;
+            };
+            for r in rows {
+                if stmt
+                    .execute(params![
+                        tf,
+                        r.time,
+                        r.open,
+                        r.high,
+                        r.low,
+                        r.close,
+                        r.tick_volume,
+                        r.spread
+                    ])
+                    .is_ok()
+                {
+                    count += 1;
+                }
+            }
+        }
+        let _ = tx.commit();
+        count
+    }
+
+    pub fn get_candles(
+        &self,
+        tf: &str,
+        from_utc: Option<i64>,
+        to_utc: Option<i64>,
+        limit: usize,
+    ) -> Vec<Candle> {
+        let conn = self.conn.lock();
+        let limit = limit.clamp(1, 15000) as i64;
+        let mut sql = String::from(
+            "SELECT time_utc, o, h, l, c, tick_volume, spread FROM candles WHERE tf = ?1",
+        );
+        let mut vals: Vec<rusqlite::types::Value> = vec![tf.to_string().into()];
+        if let Some(f) = from_utc {
+            vals.push(f.into());
+            sql.push_str(&format!(" AND time_utc >= ?{}", vals.len()));
+        }
+        if let Some(t) = to_utc {
+            vals.push(t.into());
+            sql.push_str(&format!(" AND time_utc <= ?{}", vals.len()));
+        }
+        let final_sql = if from_utc.is_none() {
+            vals.push(limit.into());
+            format!(
+                "SELECT * FROM ({sql} ORDER BY time_utc DESC LIMIT ?{}) ORDER BY time_utc ASC",
+                vals.len()
+            )
+        } else {
+            vals.push(limit.into());
+            format!("{sql} ORDER BY time_utc ASC LIMIT ?{}", vals.len())
+        };
+
+        let Ok(mut stmt) = conn.prepare(&final_sql) else {
+            return Vec::new();
+        };
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            vals.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+        let Ok(iter) = stmt.query_map(params_refs.as_slice(), |r| {
+            Ok(Candle {
+                time: r.get(0)?,
+                open: r.get(1)?,
+                high: r.get(2)?,
+                low: r.get(3)?,
+                close: r.get(4)?,
+                tick_volume: r.get(5)?,
+                spread: r.get(6)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        iter.filter_map(Result::ok).collect()
+    }
+
+    pub fn last_candle_time(&self, tf: &str) -> Option<i64> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT MAX(time_utc) FROM candles WHERE tf = ?1",
+            [tf],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten()
+    }
+
+    pub fn upsert_calendar(&self, events: &[CalendarEvent]) -> usize {
+        if events.is_empty() {
+            return 0;
+        }
+        let mut conn = self.conn.lock();
+        let Ok(tx) = conn.transaction() else {
+            return 0;
+        };
+        let mut count = 0;
+        {
+            let Ok(mut stmt) = tx.prepare(
+                "INSERT INTO calendar_events
+                 (value_id, event_id, time_utc, country, currency, name, importance, unit, multiplier, actual, forecast, previous)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+                 ON CONFLICT(value_id) DO UPDATE SET
+                   time_utc=excluded.time_utc, actual=excluded.actual, forecast=excluded.forecast,
+                   previous=excluded.previous, importance=excluded.importance",
+            ) else {
+                return 0;
+            };
+            for e in events {
+                if stmt
+                    .execute(params![
+                        e.value_id,
+                        e.event_id,
+                        e.time_utc,
+                        e.country,
+                        e.currency,
+                        e.name,
+                        e.importance,
+                        e.unit,
+                        e.multiplier,
+                        e.actual,
+                        e.forecast,
+                        e.previous
+                    ])
+                    .is_ok()
+                {
+                    count += 1;
+                }
+            }
+        }
+        let _ = tx.commit();
+        count
+    }
+
+    pub fn get_calendar_events(
+        &self,
+        from_utc: i64,
+        to_utc: i64,
+        min_importance: i32,
+    ) -> Vec<CalendarEvent> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT value_id, event_id, time_utc, country, currency, name, importance, unit, multiplier, actual, forecast, previous
+             FROM calendar_events
+             WHERE time_utc BETWEEN ?1 AND ?2 AND importance >= ?3
+             ORDER BY time_utc ASC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(iter) = stmt.query_map(params![from_utc, to_utc, min_importance], |r| {
+            Ok(CalendarEvent {
+                value_id: r.get(0)?,
+                event_id: r.get(1)?,
+                time_utc: r.get(2)?,
+                country: r.get(3)?,
+                currency: r.get(4)?,
+                name: r.get(5)?,
+                importance: r.get(6)?,
+                unit: r.get(7)?,
+                multiplier: r.get(8)?,
+                actual: r.get(9)?,
+                forecast: r.get(10)?,
+                previous: r.get(11)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        iter.filter_map(Result::ok).collect()
+    }
+
+    pub fn get_events_by_event_id(&self, event_id: i64) -> Vec<CalendarEvent> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT value_id, event_id, time_utc, country, currency, name, importance, unit, multiplier, actual, forecast, previous
+             FROM calendar_events WHERE event_id = ?1 ORDER BY time_utc ASC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(iter) = stmt.query_map([event_id], |r| {
+            Ok(CalendarEvent {
+                value_id: r.get(0)?,
+                event_id: r.get(1)?,
+                time_utc: r.get(2)?,
+                country: r.get(3)?,
+                currency: r.get(4)?,
+                name: r.get(5)?,
+                importance: r.get(6)?,
+                unit: r.get(7)?,
+                multiplier: r.get(8)?,
+                actual: r.get(9)?,
+                forecast: r.get(10)?,
+                previous: r.get(11)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        iter.filter_map(Result::ok).collect()
+    }
+
+    pub fn insert_headlines(&self, rows: &[Headline]) -> usize {
+        if rows.is_empty() {
+            return 0;
+        }
+        let mut conn = self.conn.lock();
+        let Ok(tx) = conn.transaction() else {
+            return 0;
+        };
+        let mut inserted = 0;
+        {
+            let Ok(mut stmt) = tx.prepare(
+                "INSERT OR IGNORE INTO headlines(url, time_utc, source, title, domain, tone)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            ) else {
+                return 0;
+            };
+            for h in rows {
+                if let Ok(n) = stmt.execute(params![
+                    h.url, h.time_utc, h.source, h.title, h.domain, h.tone
+                ]) {
+                    inserted += n;
+                }
+            }
+        }
+        let _ = tx.commit();
+        inserted
+    }
+
+    pub fn get_headlines(&self, limit: usize) -> Vec<Headline> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT url, time_utc, source, title, domain, tone FROM headlines ORDER BY time_utc DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(iter) = stmt.query_map([limit as i64], |r| {
+            Ok(Headline {
+                url: r.get(0)?,
+                time_utc: r.get(1)?,
+                source: r.get(2)?,
+                title: r.get(3)?,
+                domain: r.get(4)?,
+                tone: r.get(5)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        iter.filter_map(Result::ok).collect()
+    }
+
+    pub fn load_discipline_day(&self, day_key: &str) -> Option<DisciplineDayRow> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT day_key, peak_pnl, locked, lock_reason, locked_at_utc, override_count, cooldown_until_utc, cooldown_reason, last_seen_loss_utc, effective_rules_json
+             FROM discipline_days WHERE day_key = ?1",
+            [day_key],
+            |r| {
+                Ok(DisciplineDayRow {
+                    day_key: r.get(0)?,
+                    peak_pnl: r.get(1)?,
+                    locked: r.get::<_, i32>(2)? != 0,
+                    lock_reason: r.get(3)?,
+                    locked_at_utc: r.get(4)?,
+                    override_count: r.get(5)?,
+                    cooldown_until_utc: r.get(6)?,
+                    cooldown_reason: r.get(7)?,
+                    last_seen_loss_utc: r.get(8)?,
+                    effective_rules_json: r.get(9)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn save_discipline_day(&self, row: &DisciplineDayRow) {
+        let conn = self.conn.lock();
+        let _ = conn.execute(
+            "INSERT INTO discipline_days
+             (day_key, peak_pnl, locked, lock_reason, locked_at_utc, override_count, cooldown_until_utc, cooldown_reason, last_seen_loss_utc, effective_rules_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(day_key) DO UPDATE SET
+               peak_pnl=excluded.peak_pnl,
+               locked=excluded.locked,
+               lock_reason=excluded.lock_reason,
+               locked_at_utc=excluded.locked_at_utc,
+               override_count=excluded.override_count,
+               cooldown_until_utc=excluded.cooldown_until_utc,
+               cooldown_reason=excluded.cooldown_reason,
+               last_seen_loss_utc=excluded.last_seen_loss_utc,
+               effective_rules_json=COALESCE(discipline_days.effective_rules_json, excluded.effective_rules_json)",
+            params![
+                row.day_key,
+                row.peak_pnl,
+                if row.locked { 1 } else { 0 },
+                row.lock_reason,
+                row.locked_at_utc,
+                row.override_count,
+                row.cooldown_until_utc,
+                row.cooldown_reason,
+                row.last_seen_loss_utc,
+                row.effective_rules_json,
+            ],
+        );
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisciplineDayRow {
+    pub day_key: String,
+    pub peak_pnl: f64,
+    pub locked: bool,
+    pub lock_reason: Option<String>,
+    pub locked_at_utc: Option<i64>,
+    pub override_count: i32,
+    pub cooldown_until_utc: i64,
+    pub cooldown_reason: Option<String>,
+    pub last_seen_loss_utc: i64,
+    pub effective_rules_json: Option<String>,
+}

@@ -1,0 +1,536 @@
+use crate::db::Candle;
+use chrono::{Datelike, FixedOffset, TimeZone, Timelike, Utc};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TrendDir {
+    Up,
+    Down,
+    Flat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TfRead {
+    pub tf: String,
+    pub dir: TrendDir,
+    pub ema20: f64,
+    pub ema50: f64,
+    pub rsi14: Option<f64>,
+    pub atr14: Option<f64>,
+    pub slope_5: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionQuality {
+    Prime,
+    Normal,
+    Caution,
+    Danger,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub local_hour: u32,
+    pub label: String,
+    pub active_markets: Vec<String>,
+    pub quality: SessionQuality,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupVerdict {
+    BuyDip,
+    SellBounce,
+    AlignedUp,
+    AlignedDown,
+    Chasing,
+    Chop,
+    DangerSession,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupRadar {
+    pub verdict: SetupVerdict,
+    pub headline: String,
+    pub favored_side: Option<String>, // "buy" | "sell" | None
+    pub quality_score: i32,           // 0..100
+    pub mtf: Vec<TfRead>,
+    pub vwap: Option<f64>,
+    pub stretch_atr: Option<f64>,
+    pub session: SessionInfo,
+    pub suggested_lot: f64,
+    pub cautions: Vec<String>,
+    pub yesterday_high: Option<f64>,
+    pub yesterday_low: Option<f64>,
+    pub today_high: Option<f64>,
+    pub today_low: Option<f64>,
+}
+
+pub fn ema_series(values: &[f64], period: usize) -> Vec<f64> {
+    if values.is_empty() || period == 0 {
+        return Vec::new();
+    }
+    let k = 2.0 / (period as f64 + 1.0);
+    let mut out = Vec::with_capacity(values.len());
+    let mut cur = values[0];
+    out.push(cur);
+    for &v in &values[1..] {
+        cur = v * k + cur * (1.0 - k);
+        out.push(cur);
+    }
+    out
+}
+
+pub fn rsi_last(closes: &[f64], period: usize) -> Option<f64> {
+    if closes.len() <= period || period == 0 {
+        return None;
+    }
+    let mut avg_gain = 0.0;
+    let mut avg_loss = 0.0;
+    for i in 1..=period {
+        let d = closes[i] - closes[i - 1];
+        if d > 0.0 {
+            avg_gain += d;
+        } else {
+            avg_loss += -d;
+        }
+    }
+    avg_gain /= period as f64;
+    avg_loss /= period as f64;
+    for i in (period + 1)..closes.len() {
+        let d = closes[i] - closes[i - 1];
+        let g = d.max(0.0);
+        let l = (-d).max(0.0);
+        avg_gain = (avg_gain * (period as f64 - 1.0) + g) / period as f64;
+        avg_loss = (avg_loss * (period as f64 - 1.0) + l) / period as f64;
+    }
+    if avg_loss < 1e-12 {
+        return Some(100.0);
+    }
+    let rs = avg_gain / avg_loss;
+    Some(((100.0 - 100.0 / (1.0 + rs)) * 10.0).round() / 10.0)
+}
+
+pub fn atr_last(candles: &[Candle], period: usize) -> Option<f64> {
+    if candles.len() <= period || period == 0 {
+        return None;
+    }
+    let alpha = 1.0 / period as f64;
+    let mut val = candles[0].high - candles[0].low;
+    for i in 1..candles.len() {
+        let prev_c = candles[i - 1].close;
+        let tr = (candles[i].high - candles[i].low)
+            .max((candles[i].high - prev_c).abs())
+            .max((candles[i].low - prev_c).abs());
+        val = tr * alpha + val * (1.0 - alpha);
+    }
+    Some((val * 1000.0).round() / 1000.0)
+}
+
+pub fn compute_vwap(candles: &[Candle], day_start_utc: i64) -> Option<f64> {
+    let mut pv = 0.0;
+    let mut vol = 0.0;
+    for c in candles {
+        if c.time < day_start_utc {
+            continue;
+        }
+        let typical = (c.high + c.low + c.close) / 3.0;
+        let v = (c.tick_volume.max(1)) as f64;
+        pv += typical * v;
+        vol += v;
+    }
+    if vol <= 0.0 {
+        None
+    } else {
+        Some((pv / vol * 100.0).round() / 100.0)
+    }
+}
+
+pub fn analyze_tf(tf: &str, candles: &[Candle], live_bid: Option<f64>) -> Option<TfRead> {
+    if candles.len() < 20 {
+        return None;
+    }
+    let mut closes: Vec<f64> = candles.iter().map(|c| c.close).collect();
+    if let Some(bid) = live_bid {
+        if let Some(last) = closes.last_mut() {
+            *last = bid;
+        }
+    }
+    let e20 = ema_series(&closes, 20);
+    let e50 = ema_series(&closes, 50);
+    let last20 = *e20.last()?;
+    let last50 = *e50.last()?;
+    let slope_5 = if e20.len() >= 6 {
+        last20 - e20[e20.len() - 6]
+    } else {
+        0.0
+    };
+    let atr = atr_last(candles, 14);
+    let flat_band = atr.unwrap_or(1.0) * 0.08;
+    let diff = last20 - last50;
+    let dir = if diff.abs() < flat_band {
+        TrendDir::Flat
+    } else if diff > 0.0 {
+        TrendDir::Up
+    } else {
+        TrendDir::Down
+    };
+
+    Some(TfRead {
+        tf: tf.to_string(),
+        dir,
+        ema20: (last20 * 100.0).round() / 100.0,
+        ema50: (last50 * 100.0).round() / 100.0,
+        rsi14: rsi_last(&closes, 14),
+        atr14: atr,
+        slope_5: (slope_5 * 100.0).round() / 100.0,
+    })
+}
+
+pub fn classify_session(now_utc: i64, tz_offset_mins: i32) -> SessionInfo {
+    let offset = FixedOffset::east_opt(tz_offset_mins * 60)
+        .unwrap_or_else(|| FixedOffset::east_opt(7 * 3600).unwrap());
+    let local = offset
+        .timestamp_opt(now_utc, 0)
+        .single()
+        .unwrap_or_else(|| Utc::now().with_timezone(&offset));
+    let utc = Utc
+        .timestamp_opt(now_utc, 0)
+        .single()
+        .unwrap_or_else(Utc::now);
+    let hr_local = local.hour();
+    let hr_utc = utc.hour();
+    let weekend = matches!(utc.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
+
+    let mut active = Vec::new();
+    if !weekend {
+        if (22..24).contains(&hr_utc) || hr_utc < 7 {
+            active.push("Sydney".into());
+        }
+        if hr_utc < 9 {
+            active.push("Tokyo".into());
+        }
+        if (7..16).contains(&hr_utc) {
+            active.push("London".into());
+        }
+        if (12..21).contains(&hr_utc) {
+            active.push("New York".into());
+        }
+    }
+
+    if weekend {
+        return SessionInfo {
+            local_hour: hr_local,
+            label: "Weekend CFD".into(),
+            active_markets: vec!["24/7 Synthetic".into()],
+            quality: SessionQuality::Caution,
+            note: "Main gold markets are closed. Thin weekend drift — expect chop and low follow-through.".into(),
+        };
+    }
+
+    // Rollover (22:00-23:59 UTC => 05:00-06:59 WIB)
+    if (22..24).contains(&hr_utc) {
+        return SessionInfo {
+            local_hour: hr_local,
+            label: "Daily Rollover".into(),
+            active_markets: active,
+            quality: SessionQuality::Danger,
+            note: "Spreads widen sharply during daily rollover. Avoid opening trades.".into(),
+        };
+    }
+
+    // Prime London / NY overlap (05:00-14:00 UTC => 12:00-21:00 WIB)
+    if (12..16).contains(&hr_utc) {
+        return SessionInfo {
+            local_hour: hr_local,
+            label: "London–NY Overlap".into(),
+            active_markets: active,
+            quality: SessionQuality::Prime,
+            note: "Peak liquidity and cleanest directional follow-through for gold scalping.".into(),
+        };
+    }
+    if (6..12).contains(&hr_utc) {
+        return SessionInfo {
+            local_hour: hr_local,
+            label: "London Session".into(),
+            active_markets: active,
+            quality: SessionQuality::Prime,
+            note: "Strong London momentum — your historically highest-EV session.".into(),
+        };
+    }
+    // Late NY / dead hours (15:00-21:59 UTC => 22:00-04:59 WIB)
+    if (15..22).contains(&hr_utc) {
+        return SessionInfo {
+            local_hour: hr_local,
+            label: "Late NY / Chop".into(),
+            active_markets: active,
+            quality: SessionQuality::Caution,
+            note: "Late session chop & fakeouts — stay selective and size down.".into(),
+        };
+    }
+
+    SessionInfo {
+        local_hour: hr_local,
+        label: "Asia Session".into(),
+        active_markets: active,
+        quality: SessionQuality::Normal,
+        note: "Moderate Asia liquidity — watch for range chop around Tokyo mid-day.".into(),
+    }
+}
+
+/// Scales recommended lot size proportionally to equity (~0.05L per $200, clamped to 0.01..0.10).
+pub fn suggested_lot_for_equity(equity: Option<f64>) -> f64 {
+    let Some(eq) = equity else {
+        return 0.01;
+    };
+    if eq <= 0.0 {
+        return 0.01;
+    }
+    let raw = (eq / 4000.0).clamp(0.01, 0.10);
+    (raw * 100.0).floor() / 100.0
+}
+
+pub fn build_setup_radar(
+    m1: &[Candle],
+    m5: &[Candle],
+    m15: &[Candle],
+    h1: &[Candle],
+    h4: &[Candle],
+    live_bid: Option<f64>,
+    live_spread: Option<f64>,
+    max_spread_warn: f64,
+    equity: Option<f64>,
+    now_utc: i64,
+    tz_offset_mins: i32,
+    day_start_utc: i64,
+    upcoming_high_mins: Option<i64>,
+) -> SetupRadar {
+    let r1 = analyze_tf("M1", m1, live_bid);
+    let r5 = analyze_tf("M5", m5, live_bid);
+    let r15 = analyze_tf("M15", m15, live_bid);
+    let rh1 = analyze_tf("H1", h1, live_bid);
+    let rh4 = analyze_tf("H4", h4, live_bid);
+
+    let mtf: Vec<TfRead> = [r1.clone(), r5, r15.clone(), rh1.clone(), rh4]
+        .into_iter()
+        .flatten()
+        .collect();
+
+    let vwap = compute_vwap(m1, day_start_utc);
+    let session = classify_session(now_utc, tz_offset_mins);
+    let price = live_bid.or_else(|| m1.last().map(|c| c.close));
+
+    let stretch_atr = match (price, r1.as_ref()) {
+        (Some(p), Some(t1)) => t1.atr14.and_then(|a| {
+            if a > 0.01 {
+                Some(((p - t1.ema20) / a * 100.0).round() / 100.0)
+            } else {
+                None
+            }
+        }),
+        _ => None,
+    };
+
+    let mut cautions = Vec::new();
+    if let Some(sp) = live_spread {
+        if sp > max_spread_warn {
+            cautions.push(format!("Wide spread (${sp:.3}) — fills will eat your scalp."));
+        }
+    }
+    if let Some(mins) = upcoming_high_mins {
+        if (0..=15).contains(&mins) {
+            cautions.push(format!("High-impact USD news in {mins}m — expect violent spikes."));
+        }
+    }
+    if session.quality == SessionQuality::Danger {
+        cautions.push(session.note.clone());
+    } else if session.quality == SessionQuality::Caution {
+        cautions.push(session.note.clone());
+    }
+    if let Some(st) = stretch_atr {
+        if st.abs() >= 1.8 {
+            cautions.push(format!(
+                "Price is {:.1}× ATR away from 1m EMA20 — extended, don't chase.",
+                st.abs()
+            ));
+        }
+    }
+
+    // Yesterday & Today High/Low from H1 candles
+    let yday_start = day_start_utc - 86400;
+    let mut y_hi = f64::NEG_INFINITY;
+    let mut y_lo = f64::INFINITY;
+    let mut t_hi = f64::NEG_INFINITY;
+    let mut t_lo = f64::INFINITY;
+    for c in h1 {
+        if c.time >= yday_start && c.time < day_start_utc {
+            y_hi = y_hi.max(c.high);
+            y_lo = y_lo.min(c.low);
+        } else if c.time >= day_start_utc {
+            t_hi = t_hi.max(c.high);
+            t_lo = t_lo.min(c.low);
+        }
+    }
+    if let Some(p) = live_bid {
+        if t_hi.is_finite() {
+            t_hi = t_hi.max(p);
+            t_lo = t_lo.min(p);
+        }
+    }
+
+    // Core Setup Verdict (15m Tide + 1m Wave)
+    let (verdict, headline, favored_side, mut score) = if session.quality == SessionQuality::Danger {
+        (
+            SetupVerdict::DangerSession,
+            "Daily Rollover — Do Not Trade".to_string(),
+            None,
+            10,
+        )
+    } else {
+        match (r15.as_ref(), r1.as_ref()) {
+            (Some(t15), Some(t1)) => match (&t15.dir, &t1.dir) {
+                (TrendDir::Up, TrendDir::Down) => {
+                    let s = if rh1.as_ref().map(|x| x.dir == TrendDir::Up).unwrap_or(false) {
+                        92
+                    } else {
+                        84
+                    };
+                    (
+                        SetupVerdict::BuyDip,
+                        "A+ Setup: 1m Pullback in 15m Uptrend (Buy-Dip Zone)".to_string(),
+                        Some("buy".into()),
+                        s,
+                    )
+                }
+                (TrendDir::Down, TrendDir::Up) => {
+                    let s = if rh1.as_ref().map(|x| x.dir == TrendDir::Down).unwrap_or(false) {
+                        92
+                    } else {
+                        84
+                    };
+                    (
+                        SetupVerdict::SellBounce,
+                        "A+ Setup: 1m Bounce in 15m Downtrend (Sell-Bounce Zone)".to_string(),
+                        Some("sell".into()),
+                        s,
+                    )
+                }
+                (TrendDir::Up, TrendDir::Up) => {
+                    if stretch_atr.unwrap_or(0.0) >= 1.5 {
+                        (
+                            SetupVerdict::Chasing,
+                            "Extended Up — Wait for 1m Dip, Don't Chase".to_string(),
+                            Some("buy".into()),
+                            38,
+                        )
+                    } else {
+                        (
+                            SetupVerdict::AlignedUp,
+                            "15m & 1m Aligned Up — Wait for Small Pullback to Buy".to_string(),
+                            Some("buy".into()),
+                            66,
+                        )
+                    }
+                }
+                (TrendDir::Down, TrendDir::Down) => {
+                    if stretch_atr.unwrap_or(0.0) <= -1.5 {
+                        (
+                            SetupVerdict::Chasing,
+                            "Extended Down — Wait for 1m Bounce, Don't Chase".to_string(),
+                            Some("sell".into()),
+                            38,
+                        )
+                    } else {
+                        (
+                            SetupVerdict::AlignedDown,
+                            "15m & 1m Aligned Down — Wait for Small Bounce to Sell".to_string(),
+                            Some("sell".into()),
+                            66,
+                        )
+                    }
+                }
+                _ => (
+                    SetupVerdict::Chop,
+                    "Flat / Choppy EMAs — Sit on Your Hands".to_string(),
+                    None,
+                    25,
+                ),
+            },
+            _ => (
+                SetupVerdict::Chop,
+                "Waiting for enough candle history…".to_string(),
+                None,
+                0,
+            ),
+        }
+    };
+
+    if session.quality == SessionQuality::Caution {
+        score = (score - 15).max(10);
+    }
+    if live_spread.unwrap_or(0.0) > max_spread_warn {
+        score = (score - 20).max(5);
+    }
+
+    SetupRadar {
+        verdict,
+        headline,
+        favored_side,
+        quality_score: score,
+        mtf,
+        vwap,
+        stretch_atr,
+        session,
+        suggested_lot: suggested_lot_for_equity(equity),
+        cautions,
+        yesterday_high: y_hi.is_finite().then(|| (y_hi * 100.0).round() / 100.0),
+        yesterday_low: y_lo.is_finite().then(|| (y_lo * 100.0).round() / 100.0),
+        today_high: t_hi.is_finite().then(|| (t_hi * 100.0).round() / 100.0),
+        today_low: t_lo.is_finite().then(|| (t_lo * 100.0).round() / 100.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_candles(start: f64, step: f64, n: usize) -> Vec<Candle> {
+        (0..n)
+            .map(|i| {
+                let c = start + step * i as f64;
+                Candle {
+                    time: 1_700_000_000 + (i as i64) * 60,
+                    open: c - step * 0.5,
+                    high: c + 0.5,
+                    low: c - 0.5,
+                    close: c,
+                    tick_volume: 100,
+                    spread: 15,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ema_and_trend_detect_up_and_down() {
+        let up = synthetic_candles(3700.0, 1.0, 60);
+        let r = analyze_tf("M15", &up, None).unwrap();
+        assert_eq!(r.dir, TrendDir::Up);
+        assert!(r.ema20 > r.ema50);
+
+        let dn = synthetic_candles(3800.0, -1.0, 60);
+        let r2 = analyze_tf("M1", &dn, None).unwrap();
+        assert_eq!(r2.dir, TrendDir::Down);
+        assert!(r2.ema20 < r2.ema50);
+    }
+
+    #[test]
+    fn suggested_lot_scales_safely() {
+        assert_eq!(suggested_lot_for_equity(Some(190.0)), 0.04);
+        assert_eq!(suggested_lot_for_equity(Some(420.0)), 0.10);
+        assert_eq!(suggested_lot_for_equity(Some(30.0)), 0.01);
+    }
+}
