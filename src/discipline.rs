@@ -229,6 +229,11 @@ pub fn override_lock(
     if !eff.allow_override {
         return Err("Manual override is disabled for today (changes take effect next trading day).".into());
     }
+    // One override a day. After it the automatic locks stay off, so a lock now was set again by
+    // hand, and that one holds until the next trading day.
+    if row.override_count >= 1 {
+        return Err("Already overridden once today. This lock holds until the next trading day.".into());
+    }
     if phrase.trim().to_uppercase() != UNLOCK_PHRASE {
         return Err(format!("Type exact phrase: {UNLOCK_PHRASE}"));
     }
@@ -454,6 +459,35 @@ mod tests {
         let u = override_lock(&db, &cfg, now + 10, 420, 405.0, UNLOCK_PHRASE).unwrap();
         assert!(u.can_trade);
         assert_eq!(u.override_count, 1);
+    }
+
+    #[test]
+    fn a_lock_set_again_after_an_override_holds_for_the_day() {
+        let db = temp_db("relock");
+        let mut cfg = DisciplineConfig::default();
+        cfg.allow_override = true;
+        let now = 1_796_700_000;
+
+        // The loss limit locks the day, and the first override opens it.
+        let s = update_and_snapshot(&db, &cfg, now, 420, -101.0, 0, 0);
+        assert_eq!(s.state, GuardStateKind::Locked);
+        let u = override_lock(&db, &cfg, now + 5, 420, -101.0, UNLOCK_PHRASE).unwrap();
+        assert!(u.can_trade);
+
+        // After an override the automatic locks stay off: the trader chose to go on.
+        let later = update_and_snapshot(&db, &cfg, now + 600, 420, -300.0, 0, 0);
+        assert!(later.can_trade);
+
+        // Locking again by hand is final for the day, even with the exact phrase.
+        let relocked = manual_lock_day(&db, &cfg, now + 700, 420, -300.0, None);
+        assert!(!relocked.can_trade);
+        assert!(override_lock(&db, &cfg, now + 710, 420, -300.0, UNLOCK_PHRASE).is_err());
+        let still = update_and_snapshot(&db, &cfg, now + 720, 420, -300.0, 0, 0);
+        assert_eq!(still.state, GuardStateKind::Locked);
+
+        // The next trading day starts open again.
+        let tomorrow = update_and_snapshot(&db, &cfg, now + 86_400, 420, 0.0, 0, 0);
+        assert!(tomorrow.can_trade);
     }
 
     #[test]

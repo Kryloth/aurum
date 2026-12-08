@@ -289,7 +289,14 @@ fn render_trade_tab(
                         .size(11.5),
                     );
                 }
-                if g.allow_override {
+                if g.allow_override && g.override_count >= 1 {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Already overridden once today. This lock holds until tomorrow.")
+                            .size(10.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                } else if g.allow_override {
                     ui.add_space(6.0);
                     ui.collapsing(
                         RichText::new("Emergency Override (not recommended)").size(10.5).color(theme::TEXT_MUTED),

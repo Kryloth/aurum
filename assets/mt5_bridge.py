@@ -725,17 +725,37 @@ class Bridge:
                 partial = abs(got_vol - snapped) > 1e-8
                 warning = None
                 if (profit is not None or loss is not None) and (force_levels or slipped or partial):
-                    tp, realized, sl, at_stop = 0.0, 0.0, 0.0, 0.0
+                    # What the position holds right now: the levels that went out with the order,
+                    # or none when the broker refused them and the order went out bare.
+                    held = (0.0, 0.0, 0.0, 0.0) if force_levels else (tp, realized, sl, at_stop)
+                    new_tp, new_realized, new_sl, new_at_stop = held
+                    problems = []
+                    # Target and stop are priced apart, so a bad target never costs the stop.
+                    if profit is not None:
+                        try:
+                            new_tp, new_realized = self._level_from(side, got_vol, fill, profit, "profit", info)
+                        except RuntimeError as exc:
+                            problems.append(f"target: {exc}")
+                    if loss is not None:
+                        try:
+                            new_sl, new_at_stop = self._level_from(side, got_vol, fill, loss, "loss", info)
+                        except RuntimeError as exc:
+                            problems.append(f"stop: {exc}")
                     try:
-                        if profit is not None:
-                            tp, realized = self._level_from(side, got_vol, fill, profit, "profit", info)
-                        if loss is not None:
-                            sl, at_stop = self._level_from(side, got_vol, fill, loss, "loss", info)
-                        if tp or sl:
-                            self._apply_levels(self._position_of(res), self.symbol, sl, tp)
+                        if (new_tp, new_sl) != (held[0], held[2]):
+                            self._apply_levels(self._position_of(res), self.symbol, new_sl, new_tp)
+                        tp, realized, sl, at_stop = new_tp, new_realized, new_sl, new_at_stop
                     except RuntimeError as exc:
-                        tp, realized, sl, at_stop = 0.0, 0.0, 0.0, 0.0
-                        warning = f"Order FILLED at {fill:.3f} with NO stop/target set ({exc}). Check MT5!"
+                        problems.append(str(exc))
+                        tp, realized, sl, at_stop = held
+                    if loss is not None and not sl:
+                        # A stop was asked for and the position has none: never leave it open.
+                        self._close_unprotected(res, side, got_vol, fill, "; ".join(problems) or "stop refused")
+                    if problems:
+                        warning = (
+                            f"Filled at {fill:.3f}, but not every level could be set ({'; '.join(problems)}). "
+                            f"Stop: {f'{sl:.3f}' if sl else 'none'}, target: {f'{tp:.3f}' if tp else 'none'}. Check MT5."
+                        )
                 if partial:
                     pmsg = f"Partial fill: {got_vol:g} of {snapped:g} lots."
                     warning = f"{pmsg} {warning}" if warning else pmsg
@@ -814,7 +834,23 @@ class Bridge:
         self._apply_levels(int(pos.ticket), pos.symbol, sl, tp)
         return {"ticket": int(pos.ticket), "sl": sl, "tp": tp}
 
-    def _close_one(self, ticket: int) -> dict:
+    def _close_unprotected(self, res, side: str, volume: float, fill: float, why: str) -> None:
+        """Close a fill whose requested stop could not be set. Always raises, so the batch stops."""
+        pid = self._position_of(res)
+        try:
+            done = self._close_one(pid, volume)
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"{side.upper()} {volume:g} lots filled at {fill:.3f} with NO stop ({why}), "
+                f"and closing it failed ({exc}). Close #{pid} in MetaTrader 5 now!"
+            ) from exc
+        note = f" {done['warning']}" if done.get("warning") else ""
+        raise RuntimeError(
+            f"The broker refused the stop ({why}), so the {side} {volume:g} lots that filled at {fill:.3f} "
+            f"were closed at once at {done['price']:.3f}.{note}"
+        )
+
+    def _close_one(self, ticket: int, volume: float | None = None) -> dict:
         held = mt5.positions_get(ticket=ticket)
         if held is None:
             err = mt5.last_error()
@@ -829,6 +865,8 @@ class Bridge:
             if info is None:
                 raise RuntimeError("Symbol info unavailable.")
             selling = pos.type == mt5.POSITION_TYPE_BUY
+            # Only this much: on a netting account one position can hold earlier trades too.
+            want = float(pos.volume) if volume is None else min(float(volume), float(pos.volume))
             last_err = "MetaTrader 5 did not close the position."
             for attempt in range(2):
                 tick = mt5.symbol_info_tick(pos.symbol)
@@ -838,7 +876,7 @@ class Bridge:
                     "action": mt5.TRADE_ACTION_DEAL,
                     "symbol": pos.symbol,
                     "position": int(pos.ticket),
-                    "volume": float(pos.volume),
+                    "volume": want,
                     "type": mt5.ORDER_TYPE_SELL if selling else mt5.ORDER_TYPE_BUY,
                     "price": float(tick.bid if selling else tick.ask),
                     "deviation": deviation_points(info),
@@ -852,9 +890,9 @@ class Bridge:
                 if res.retcode in _TIMEOUT_CODES:
                     raise RuntimeError("Close timed out — verify position in MT5.")
                 if res.retcode in _FILLED:
-                    cvol = float(getattr(res, "volume", 0) or 0) or float(pos.volume)
-                    partial = (_PARTIAL is not None and res.retcode == _PARTIAL) or (cvol < float(pos.volume) - 1e-8)
-                    warning = f"Position #{int(pos.ticket)} only partially closed ({cvol:g} of {float(pos.volume):g} lots)." if partial else None
+                    cvol = float(getattr(res, "volume", 0) or 0) or want
+                    partial = (_PARTIAL is not None and res.retcode == _PARTIAL) or (cvol < want - 1e-8)
+                    warning = f"Position #{int(pos.ticket)} only partially closed ({cvol:g} of {want:g} lots)." if partial else None
                     return {"ticket": int(pos.ticket), "kind": "position", "price": float(res.price or 0), "volume": cvol, "partial": partial, "warning": warning}
                 last_err = getattr(res, "comment", None) or last_err
                 if res.retcode not in _REQUOTE or attempt == 1:
