@@ -58,7 +58,7 @@ pub fn local_day_bounds(now_utc: i64, tz_offset_mins: i32) -> (String, i64) {
     (day_key, day_start_utc)
 }
 
-fn default_row(day_key: &str, frozen_json: String) -> DisciplineDayRow {
+fn default_row(day_key: &str, frozen_json: String, start_utc: i64, end_utc: i64) -> DisciplineDayRow {
     DisciplineDayRow {
         day_key: day_key.to_string(),
         peak_pnl: 0.0,
@@ -70,29 +70,81 @@ fn default_row(day_key: &str, frozen_json: String) -> DisciplineDayRow {
         cooldown_reason: None,
         last_seen_loss_utc: 0,
         effective_rules_json: Some(frozen_json),
+        day_start_utc: Some(start_utc),
+        day_end_utc: Some(end_utc),
     }
 }
 
-/// Loads today's discipline row and its frozen daily rules.
-/// Once frozen for `day_key`, mid-session edits to `cfg` NEVER take effect until the next trading day.
+/// The row's frozen rules, or `clean_cfg` frozen into it once for a pre-migration row (dirty).
+fn frozen_rules(row: &mut DisciplineDayRow, clean_cfg: &DisciplineConfig) -> (DisciplineConfig, bool) {
+    if let Some(ref json) = row.effective_rules_json {
+        if let Ok(frozen) = serde_json::from_str::<DisciplineConfig>(json) {
+            return (frozen.sanitized(), false);
+        }
+    }
+    row.effective_rules_json = serde_json::to_string(clean_cfg).ok();
+    (clean_cfg.clone(), true)
+}
+
+/// Finds the trading day `now_utc` belongs to, with its frozen rules, opening a new day when
+/// the last one has ended. Mid-session edits to `cfg` never take effect until the next day.
+///
+/// A day's window (start and end, UTC) is saved when it opens. Until the clock passes the end of
+/// the latest day, that day is today, whatever the timezone setting says now. So changing the
+/// timezone, or setting the clock back, never reaches a fresh unlocked day. A new timezone only
+/// shapes the next day, which starts where the last one ended.
 fn load_or_freeze_day(
     db: &Database,
     cfg: &DisciplineConfig,
-    day_key: &str,
+    now_utc: i64,
+    tz_offset_mins: i32,
 ) -> (DisciplineDayRow, DisciplineConfig, bool) {
     let clean_cfg = cfg.sanitized();
-    if let Some(mut row) = db.load_discipline_day(day_key) {
-        if let Some(ref json) = row.effective_rules_json {
-            if let Ok(frozen) = serde_json::from_str::<DisciplineConfig>(json) {
-                return (row, frozen.sanitized(), false);
-            }
+    let latest = db.latest_discipline_day();
+    if let Some(mut row) = latest.clone() {
+        if row.day_end_utc.is_some_and(|end| now_utc < end) {
+            let (eff, dirty) = frozen_rules(&mut row, &clean_cfg);
+            return (row, eff, dirty);
         }
-        // Backfill frozen rules once for a pre-migration row
-        row.effective_rules_json = serde_json::to_string(&clean_cfg).ok();
-        return (row, clean_cfg, true);
+    }
+
+    let (date_key, tz_start) = local_day_bounds(now_utc, tz_offset_mins);
+    let end = tz_start + 86_400;
+    let start = latest
+        .and_then(|r| r.day_end_utc)
+        .map_or(tz_start, |prev_end| tz_start.max(prev_end));
+
+    // A row for this date saved before days had windows: give it this one and keep its state.
+    if let Some(mut row) = db.load_discipline_day(&date_key) {
+        if row.day_end_utc.is_none() {
+            row.day_start_utc = Some(start);
+            row.day_end_utc = Some(end);
+            let (eff, _) = frozen_rules(&mut row, &clean_cfg);
+            return (row, eff, true);
+        }
+    }
+
+    // This date already had a day of its own (the timezone moved back across midnight): new key.
+    let mut key = date_key.clone();
+    let mut n = 2;
+    while db.load_discipline_day(&key).is_some() {
+        key = format!("{date_key} ({n})");
+        n += 1;
     }
     let json = serde_json::to_string(&clean_cfg).unwrap_or_default();
-    (default_row(day_key, json), clean_cfg, true)
+    (default_row(&key, json, start, end), clean_cfg, true)
+}
+
+/// Start (UTC) of the trading day `now_utc` belongs to, opening and saving it if it is new.
+/// The day's realized P&L must be summed from here, not from a midnight recomputed from the
+/// timezone setting, or a timezone change would shrink the losses the guard counts.
+pub fn current_day_start(db: &Database, cfg: &DisciplineConfig, now_utc: i64, tz_offset_mins: i32) -> i64 {
+    let (row, _, dirty) = load_or_freeze_day(db, cfg, now_utc, tz_offset_mins);
+    if dirty {
+        db.save_discipline_day(&row);
+    }
+    row.day_start_utc
+        .unwrap_or_else(|| local_day_bounds(now_utc, tz_offset_mins).1)
 }
 
 /// Half-up broker volume snap (mirrors mt5_bridge.py `snap_volume` so Rust catches rounding gaps too).
@@ -115,8 +167,7 @@ pub fn update_and_snapshot(
     last_loss_utc: i64,
     consecutive_losses: i32,
 ) -> GuardSnapshot {
-    let (day_key, _) = local_day_bounds(now_utc, tz_offset_mins);
-    let (mut row, eff, mut dirty) = load_or_freeze_day(db, cfg, &day_key);
+    let (mut row, eff, mut dirty) = load_or_freeze_day(db, cfg, now_utc, tz_offset_mins);
 
     if realized_today > row.peak_pnl {
         row.peak_pnl = (realized_today * 100.0).round() / 100.0;
@@ -201,8 +252,7 @@ pub fn manual_lock_day(
     realized_today: f64,
     reason: Option<String>,
 ) -> GuardSnapshot {
-    let (day_key, _) = local_day_bounds(now_utc, tz_offset_mins);
-    let (mut row, eff, _) = load_or_freeze_day(db, cfg, &day_key);
+    let (mut row, eff, _) = load_or_freeze_day(db, cfg, now_utc, tz_offset_mins);
     if realized_today > row.peak_pnl {
         row.peak_pnl = (realized_today * 100.0).round() / 100.0;
     }
@@ -223,8 +273,7 @@ pub fn override_lock(
     realized_today: f64,
     phrase: &str,
 ) -> Result<GuardSnapshot, String> {
-    let (day_key, _) = local_day_bounds(now_utc, tz_offset_mins);
-    let (mut row, eff, _) = load_or_freeze_day(db, cfg, &day_key);
+    let (mut row, eff, _) = load_or_freeze_day(db, cfg, now_utc, tz_offset_mins);
     // Check TODAY'S FROZEN `allow_override` so flipping allow_override mid-session cannot bypass a lock!
     if !eff.allow_override {
         return Err("Manual override is disabled for today (changes take effect next trading day).".into());
@@ -424,6 +473,87 @@ mod tests {
         let p = std::env::temp_dir().join(format!("aurum_test_{}_{}.db", name, std::process::id()));
         let _ = std::fs::remove_file(&p);
         Database::open(&p).unwrap()
+    }
+
+    // 2026-12-09 20:00 at UTC+7. That day runs from DAY_START to DAY_END (UTC+7 midnights).
+    const EVENING: i64 = 1_796_821_200;
+    const DAY_START: i64 = 1_796_749_200;
+    const DAY_END: i64 = 1_796_835_600;
+
+    #[test]
+    fn a_timezone_change_inside_a_locked_day_keeps_the_lock() {
+        let db = temp_db("tz_inside");
+        let cfg = DisciplineConfig::default(); // loss limit 100, override off
+        let locked = update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
+        assert_eq!(locked.state, GuardStateKind::Locked);
+
+        // Settings -> UTC+14 (a new date there) and UTC-12. The day and its start do not move,
+        // and even a smaller realized figure cannot open it.
+        for tz in [840, -720] {
+            assert_eq!(current_day_start(&db, &cfg, EVENING, tz), DAY_START);
+            let moved = update_and_snapshot(&db, &cfg, EVENING, tz, -20.0, 0, 0);
+            assert_eq!(moved.day_key, locked.day_key);
+            assert_eq!(moved.state, GuardStateKind::Locked);
+            assert!(!moved.can_trade);
+        }
+    }
+
+    #[test]
+    fn a_new_timezone_shapes_the_next_day_starting_where_today_ended() {
+        let db = temp_db("tz_next");
+        let cfg = DisciplineConfig::default();
+        update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
+
+        // One minute after today's end, now on UTC+14: tomorrow opens, starting at today's end
+        // (not at the earlier UTC+14 midnight) and ending at the next UTC+14 midnight.
+        let next = DAY_END + 60;
+        assert_eq!(current_day_start(&db, &cfg, next, 840), DAY_END);
+        let row = db.latest_discipline_day().unwrap();
+        assert_eq!(row.day_end_utc, Some(1_796_896_800));
+        assert!(update_and_snapshot(&db, &cfg, next, 840, 0.0, 0, 0).can_trade);
+    }
+
+    #[test]
+    fn moving_the_timezone_back_across_midnight_opens_a_new_day_under_a_new_key() {
+        let db = temp_db("tz_back");
+        let cfg = DisciplineConfig::default();
+        let today = update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
+
+        // After today ends, UTC-12 still calls it 2026-12-09: a separate day, starting at today's end.
+        let next = DAY_END + 1800;
+        let s = update_and_snapshot(&db, &cfg, next, -720, 0.0, 0, 0);
+        assert_ne!(s.day_key, today.day_key);
+        assert_eq!(current_day_start(&db, &cfg, next, -720), DAY_END);
+        assert!(s.can_trade);
+        // And the finished day keeps its lock.
+        assert!(db.load_discipline_day(&today.day_key).unwrap().locked);
+    }
+
+    #[test]
+    fn setting_the_clock_back_keeps_the_lock() {
+        let db = temp_db("clock_back");
+        let cfg = DisciplineConfig::default();
+        update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
+        let earlier = update_and_snapshot(&db, &cfg, EVENING - 3 * 86_400, 420, 0.0, 0, 0);
+        assert_eq!(earlier.state, GuardStateKind::Locked);
+    }
+
+    #[test]
+    fn a_day_saved_before_windows_existed_keeps_its_lock() {
+        let db = temp_db("pre_window");
+        let cfg = DisciplineConfig::default();
+        let mut old = default_row("2026-12-09", serde_json::to_string(&cfg).unwrap(), 0, 0);
+        old.day_start_utc = None;
+        old.day_end_utc = None;
+        old.locked = true;
+        old.lock_reason = Some("Daily loss limit reached".into());
+        db.save_discipline_day(&old);
+
+        let s = update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
+        assert_eq!(s.state, GuardStateKind::Locked);
+        assert_eq!(current_day_start(&db, &cfg, EVENING, 420), DAY_START);
+        let moved = update_and_snapshot(&db, &cfg, EVENING, 840, -20.0, 0, 0);
+        assert_eq!(moved.state, GuardStateKind::Locked);
     }
 
     #[test]

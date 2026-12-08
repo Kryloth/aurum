@@ -5,7 +5,7 @@ use crate::analytics::{
 use crate::config::{db_path, load_config, save_config, AppConfig};
 use crate::db::{Candle, Database, Headline};
 use crate::discipline::{
-    check_order_allowed, local_day_bounds, manual_lock_day, override_lock, update_and_snapshot,
+    check_order_allowed, current_day_start, local_day_bounds, manual_lock_day, override_lock, update_and_snapshot,
     GuardSnapshot, GuardStateKind,
 };
 use crate::indicators::{build_setup_radar, SetupRadar};
@@ -308,7 +308,9 @@ impl Engine {
                 st.config.sound_enabled,
             )
         };
-        let (_, day_start) = local_day_bounds(now, tz_off);
+        // Today's closed trades are summed from the guard's saved day start, so a timezone
+        // change cannot shrink the losses the guard counts.
+        let day_start = current_day_start(&self.db, &cfg_disc, now, tz_off);
 
         let Ok(desk) = self.bridge.fetch_desk(day_start) else {
             let mut st = self.state.write();

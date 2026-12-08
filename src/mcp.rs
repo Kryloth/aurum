@@ -126,7 +126,8 @@ fn dispatch_tool(
             serde_json::to_value(radar).unwrap_or(Value::Null)
         }
         "get_iron_guard_status" => {
-            let row = db.load_discipline_day(&day_key);
+            // The day the guard is actually on, even if the timezone setting changed since.
+            let row = db.latest_discipline_day().filter(|r| r.day_end_utc.is_some_and(|end| now < end));
             json!({ "day_key": day_key, "rules": cfg.discipline, "state": row })
         }
         "get_upcoming_news" => {

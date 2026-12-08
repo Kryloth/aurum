@@ -118,6 +118,8 @@ impl Database {
             .map_err(|e| format!("Schema init failed: {e}"))?;
         // Safe migration for pre-existing databases lacking effective_rules_json
         let _ = conn.execute("ALTER TABLE discipline_days ADD COLUMN effective_rules_json TEXT", []);
+        let _ = conn.execute("ALTER TABLE discipline_days ADD COLUMN day_start_utc INTEGER", []);
+        let _ = conn.execute("ALTER TABLE discipline_days ADD COLUMN day_end_utc INTEGER", []);
         let db = Self {
             conn: Mutex::new(conn),
         };
@@ -467,26 +469,45 @@ impl Database {
         iter.filter_map(Result::ok).collect()
     }
 
+    fn discipline_row(r: &rusqlite::Row) -> rusqlite::Result<DisciplineDayRow> {
+        Ok(DisciplineDayRow {
+            day_key: r.get(0)?,
+            peak_pnl: r.get(1)?,
+            locked: r.get::<_, i32>(2)? != 0,
+            lock_reason: r.get(3)?,
+            locked_at_utc: r.get(4)?,
+            override_count: r.get(5)?,
+            cooldown_until_utc: r.get(6)?,
+            cooldown_reason: r.get(7)?,
+            last_seen_loss_utc: r.get(8)?,
+            effective_rules_json: r.get(9)?,
+            day_start_utc: r.get(10)?,
+            day_end_utc: r.get(11)?,
+        })
+    }
+
     pub fn load_discipline_day(&self, day_key: &str) -> Option<DisciplineDayRow> {
         let conn = self.conn.lock();
         conn.query_row(
-            "SELECT day_key, peak_pnl, locked, lock_reason, locked_at_utc, override_count, cooldown_until_utc, cooldown_reason, last_seen_loss_utc, effective_rules_json
-             FROM discipline_days WHERE day_key = ?1",
+            &format!("SELECT {DISCIPLINE_COLS} FROM discipline_days WHERE day_key = ?1"),
             [day_key],
-            |r| {
-                Ok(DisciplineDayRow {
-                    day_key: r.get(0)?,
-                    peak_pnl: r.get(1)?,
-                    locked: r.get::<_, i32>(2)? != 0,
-                    lock_reason: r.get(3)?,
-                    locked_at_utc: r.get(4)?,
-                    override_count: r.get(5)?,
-                    cooldown_until_utc: r.get(6)?,
-                    cooldown_reason: r.get(7)?,
-                    last_seen_loss_utc: r.get(8)?,
-                    effective_rules_json: r.get(9)?,
-                })
-            },
+            Self::discipline_row,
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    /// The trading day with the latest saved window, whatever timezone it was opened under.
+    pub fn latest_discipline_day(&self) -> Option<DisciplineDayRow> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            &format!(
+                "SELECT {DISCIPLINE_COLS} FROM discipline_days WHERE day_end_utc IS NOT NULL
+                 ORDER BY day_end_utc DESC LIMIT 1"
+            ),
+            [],
+            Self::discipline_row,
         )
         .optional()
         .ok()
@@ -495,11 +516,14 @@ impl Database {
 
     pub fn save_discipline_day(&self, row: &DisciplineDayRow) {
         let conn = self.conn.lock();
+        // A day's window and frozen rules are written once and never changed afterwards.
         let _ = conn.execute(
             "INSERT INTO discipline_days
-             (day_key, peak_pnl, locked, lock_reason, locked_at_utc, override_count, cooldown_until_utc, cooldown_reason, last_seen_loss_utc, effective_rules_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             (day_key, peak_pnl, locked, lock_reason, locked_at_utc, override_count, cooldown_until_utc, cooldown_reason, last_seen_loss_utc, effective_rules_json, day_start_utc, day_end_utc)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
              ON CONFLICT(day_key) DO UPDATE SET
+               day_start_utc=COALESCE(discipline_days.day_start_utc, excluded.day_start_utc),
+               day_end_utc=COALESCE(discipline_days.day_end_utc, excluded.day_end_utc),
                peak_pnl=excluded.peak_pnl,
                locked=excluded.locked,
                lock_reason=excluded.lock_reason,
@@ -520,10 +544,15 @@ impl Database {
                 row.cooldown_reason,
                 row.last_seen_loss_utc,
                 row.effective_rules_json,
+                row.day_start_utc,
+                row.day_end_utc,
             ],
         );
     }
 }
+
+const DISCIPLINE_COLS: &str = "day_key, peak_pnl, locked, lock_reason, locked_at_utc, override_count, \
+    cooldown_until_utc, cooldown_reason, last_seen_loss_utc, effective_rules_json, day_start_utc, day_end_utc";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DisciplineDayRow {
@@ -537,4 +566,9 @@ pub struct DisciplineDayRow {
     pub cooldown_reason: Option<String>,
     pub last_seen_loss_utc: i64,
     pub effective_rules_json: Option<String>,
+    /// The day's window in UTC, fixed when the day opens, so a later timezone change cannot move it.
+    #[serde(default)]
+    pub day_start_utc: Option<i64>,
+    #[serde(default)]
+    pub day_end_utc: Option<i64>,
 }
