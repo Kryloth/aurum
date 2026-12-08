@@ -41,6 +41,8 @@ pub fn render_topbar(
                 theme::TEXT_MUTED
             };
             ui.label(RichText::new(format!("Sp ${spread:.2}")).monospace().size(11.0).color(sp_col));
+        } else if let Some(ref setup_msg) = snap.bootstrap_status {
+            theme::pill(ui, setup_msg, theme::GOLD, theme::AMBER_BG);
         } else {
             ui.label(RichText::new("MT5 Offline").size(11.5).color(theme::TEXT_MUTED));
             if ui

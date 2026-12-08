@@ -130,6 +130,54 @@ def _mt5_terminal_running() -> bool:
         return True
 
 
+_GOLD_PREFERRED = (
+    "XAUUSD",
+    "XAUUSDm",
+    "XAUUSD247",
+    "XAUUSDc",
+    "XAUUSD.raw",
+    "XAUUSD.pro",
+    "XAUUSD.a",
+    "XAUUSD+",
+    "GOLD",
+    "GOLDm",
+)
+
+
+def pick_gold_symbol(symbols, preferred: str = "") -> str | None:
+    """Pick the best tradeable Gold symbol from an MT5 symbols list for any broker."""
+    if not symbols:
+        return None
+    tradeable = []
+    for s in symbols:
+        name = getattr(s, "name", None) if not isinstance(s, str) else s
+        if not name:
+            continue
+        mode = getattr(s, "trade_mode", 4) if not isinstance(s, str) else 4
+        if mode == 0:  # SYMBOL_TRADE_MODE_DISABLED
+            continue
+        tradeable.append(str(name))
+    if not tradeable:
+        return None
+    by_lower = {n.lower(): n for n in tradeable}
+    if preferred and preferred.lower() in by_lower:
+        return by_lower[preferred.lower()]
+    for cand in _GOLD_PREFERRED:
+        if cand.lower() in by_lower:
+            return by_lower[cand.lower()]
+    # Any symbol starting with XAUUSD (prefer shortest, e.g. XAUUSD_i over XAUUSD_micro_test)
+    starts_xauusd = sorted((n for n in tradeable if n.upper().startswith("XAUUSD")), key=len)
+    if starts_xauusd:
+        return starts_xauusd[0]
+    has_xau_usd = sorted((n for n in tradeable if "XAU" in n.upper() and "USD" in n.upper()), key=len)
+    if has_xau_usd:
+        return has_xau_usd[0]
+    starts_gold = sorted((n for n in tradeable if n.upper().startswith("GOLD")), key=len)
+    if starts_gold:
+        return starts_gold[0]
+    return None
+
+
 class Bridge:
     def __init__(self, symbol: str):
         self.symbol = symbol
@@ -159,8 +207,13 @@ class Bridge:
             self.connected = False
             return False
         if not mt5.symbol_select(self.symbol, True):
-            self.connected = False
-            return False
+            # Auto-detect broker's Gold symbol (XAUUSD, XAUUSDm, GOLD, etc.) for zero-config setup
+            detected = pick_gold_symbol(mt5.symbols_get() or (), self.symbol)
+            if not detected or not mt5.symbol_select(detected, True):
+                self.connected = False
+                return False
+            self.symbol = detected
+            self._values.clear()
         self.connected = True
         self._detect_offset()
         return True

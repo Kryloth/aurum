@@ -4,7 +4,9 @@
 
 ## Why Aurum Exists
 
-1. **Zero Terminal Clutter:** Compiled as a native Windows GUI binary (`windows_subsystem = "windows"`). Closing Aurum automatically terminates its hidden MT5 bridge process via a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+1. **Zero-Setup Single `.exe` Distribution & Clean Exit:**
+   - Send `Aurum.exe` to any Windows PC with MetaTrader 5 installed — on first launch it automatically sets up its private `MetaTrader5` bridge runtime (using system Python or downloading official portable Python 3.12 if Python isn't installed), discovers broker-branded MT5 folders via `origin.txt`, compiles & registers `AurumTickPush.ex5` + `AurumCalendar.ex5`, and auto-detects the broker's Gold symbol (`XAUUSD`, `XAUUSDm`, `XAUUSD247`, `GOLD`, etc.).
+   - Compiled as a native Windows GUI binary (`windows_subsystem = "windows"`). Closing Aurum automatically terminates its hidden MT5 bridge process via a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
 2. **Iron Guard Discipline Engine (Persisted & Frozen Per Day in SQLite):**
    - **No Mid-Session Loosening:** At the start of each trading day, your active Iron Guard limits (`daily_loss_limit`, `peak_giveback_limit`, `peak_lock_arm_at`, `daily_profit_ceiling`, lot caps, `allow_override`) are frozen into SQLite (`discipline_days.effective_rules_json`). Any changes saved during the session are queued and only take effect on the **next trading day**.
    - **Daily Profit Target Warning** & **Hard Daily Profit Ceiling Auto-Lock**

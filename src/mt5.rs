@@ -285,9 +285,53 @@ impl Mt5Bridge {
         Ok(path)
     }
 
-    fn find_python_with_mt5() -> Option<PathBuf> {
+    fn probe_python_has_mt5(py: &Path) -> bool {
+        if py != Path::new("python") && py != Path::new("python3") && !py.is_file() {
+            return false;
+        }
+        let mut cmd = Command::new(py);
+        cmd.args(["-c", "import MetaTrader5"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        cmd.status().map(|s| s.success()).unwrap_or(false)
+    }
+
+    /// Finds a system Python 3.8..=3.13 capable of creating a venv and installing MetaTrader5.
+    fn find_compatible_system_python() -> Option<PathBuf> {
+        for cand in [PathBuf::from("python"), PathBuf::from("python3")] {
+            let mut cmd = Command::new(&cand);
+            cmd.args([
+                "-c",
+                "import sys, venv; sys.exit(0 if (3,8) <= sys.version_info[:2] <= (3,13) else 1)",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+            if cmd.status().map(|s| s.success()).unwrap_or(false) {
+                return Some(cand);
+            }
+        }
+        None
+    }
+
+    pub fn find_python_with_mt5() -> Option<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
+        // 1. Aurum's own private venv or portable embedded Python (100% self-contained)
         candidates.push(data_dir().join("venv").join("Scripts").join("python.exe"));
+        candidates.push(data_dir().join("python").join("python.exe"));
+        // 2. System Python in PATH
+        candidates.push(PathBuf::from("python"));
+        candidates.push(PathBuf::from("python3"));
+        // 3. Legacy gold-mcp venv fallback if present
         if let Some(docs) = dirs::document_dir() {
             candidates.push(
                 docs.join("gold-mcp")
@@ -297,38 +341,188 @@ impl Mt5Bridge {
                     .join("python.exe"),
             );
         }
-        if let Some(home) = dirs::home_dir() {
-            candidates.push(
-                home.join("Projects")
-                    .join("gold-mcp")
-                    .join("backend")
-                    .join(".venv")
-                    .join("Scripts")
-                    .join("python.exe"),
-            );
-        }
-        candidates.push(PathBuf::from("python"));
 
         for cand in candidates {
-            if cand != Path::new("python") && !cand.is_file() {
-                continue;
-            }
-            let mut cmd = Command::new(&cand);
-            cmd.args(["-c", "import MetaTrader5"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-            }
-            if let Ok(status) = cmd.status() {
-                if status.success() {
-                    return Some(cand);
-                }
+            if Self::probe_python_has_mt5(&cand) {
+                return Some(cand);
             }
         }
         None
+    }
+
+    /// Automatic first-run setup: ensures a private Python runtime with `MetaTrader5` exists.
+    /// Fast-paths in ~30ms when already installed; otherwise silently creates `%LOCALAPPDATA%\Aurum\venv`
+    /// (using system Python 3.8-3.13) OR downloads the official Windows portable Python 3.12 embeddable zip.
+    pub async fn ensure_python_runtime<F>(self: &Arc<Self>, report: F) -> Result<PathBuf, String>
+    where
+        F: Fn(String) + Send + Sync + 'static,
+    {
+        if let Some(existing) = Self::find_python_with_mt5() {
+            *self.python_path.lock() = Some(existing.clone());
+            return Ok(existing);
+        }
+
+        // Path A: Compatible system Python 3.8-3.13 available -> create private venv & pip install MetaTrader5
+        if let Some(sys_py) = Self::find_compatible_system_python() {
+            report("First-run setup: creating private MT5 bridge environment…".into());
+            let venv_dir = data_dir().join("venv");
+            let venv_py = venv_dir.join("Scripts").join("python.exe");
+            let sys_py_clone = sys_py.clone();
+            let venv_dir_clone = venv_dir.clone();
+            let ok_venv = tokio::task::spawn_blocking(move || {
+                run_hidden(&sys_py_clone, &["-m", "venv", &venv_dir_clone.to_string_lossy()])
+            })
+            .await
+            .unwrap_or(false);
+            if ok_venv && venv_py.is_file() {
+                report("First-run setup: installing MetaTrader5 bridge package…".into());
+                let vp = venv_py.clone();
+                let ok_pip = tokio::task::spawn_blocking(move || {
+                    run_hidden(
+                        &vp,
+                        &[
+                            "-m",
+                            "pip",
+                            "install",
+                            "--disable-pip-version-check",
+                            "--no-warn-script-location",
+                            "--quiet",
+                            "MetaTrader5",
+                        ],
+                    )
+                })
+                .await
+                .unwrap_or(false);
+                if ok_pip && Self::probe_python_has_mt5(&venv_py) {
+                    *self.python_path.lock() = Some(venv_py.clone());
+                    return Ok(venv_py);
+                }
+            }
+        }
+
+        // Path B: No compatible Python installed -> download official Windows x64 embeddable Python 3.12.10
+        let py_dir = data_dir().join("python");
+        let _ = std::fs::create_dir_all(&py_dir);
+        let embed_py = py_dir.join("python.exe");
+        let zip_path = py_dir.join("python-embed.zip");
+        let get_pip_path = py_dir.join("get-pip.py");
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .user_agent("Aurum/1.0")
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+
+        if !embed_py.is_file() {
+            report("First-run setup: downloading portable Python 3.12 runtime (~11 MB)…".into());
+            let resp = client
+                .get("https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip")
+                .send()
+                .await
+                .map_err(|e| format!("Could not download Python runtime: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Python download failed (HTTP {})", resp.status()));
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| format!("Python download interrupted: {e}"))?;
+            std::fs::write(&zip_path, &bytes).map_err(|e| format!("Failed saving zip: {e}"))?;
+
+            report("First-run setup: extracting portable Python runtime…".into());
+            let zp = zip_path.clone();
+            let pd = py_dir.clone();
+            let extracted = tokio::task::spawn_blocking(move || {
+                let ps_cmd = format!(
+                    "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                    zp.to_string_lossy().replace('\'', "''"),
+                    pd.to_string_lossy().replace('\'', "''"),
+                );
+                run_hidden(
+                    Path::new("powershell"),
+                    &["-NoProfile", "-NonInteractive", "-Command", &ps_cmd],
+                )
+            })
+            .await
+            .unwrap_or(false);
+            let _ = std::fs::remove_file(&zip_path);
+            if !extracted || !embed_py.is_file() {
+                return Err("Could not extract portable Python runtime.".into());
+            }
+
+            // Enable `import site` in python312._pth so pip & site-packages work cleanly
+            let pth = py_dir.join("python312._pth");
+            if let Ok(text) = std::fs::read_to_string(&pth) {
+                let updated = text.replace("#import site", "import site");
+                let _ = std::fs::write(&pth, updated);
+            }
+        }
+
+        // Bootstrap pip inside portable Python if missing
+        let has_pip = {
+            let ep = embed_py.clone();
+            tokio::task::spawn_blocking(move || run_hidden(&ep, &["-m", "pip", "--version"]))
+                .await
+                .unwrap_or(false)
+        };
+        if !has_pip {
+            report("First-run setup: installing pip into portable runtime…".into());
+            let resp = client
+                .get("https://bootstrap.pypa.io/get-pip.py")
+                .send()
+                .await
+                .map_err(|e| format!("Could not download get-pip.py: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("get-pip download failed (HTTP {})", resp.status()));
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| format!("get-pip download interrupted: {e}"))?;
+            std::fs::write(&get_pip_path, &bytes)
+                .map_err(|e| format!("Failed writing get-pip.py: {e}"))?;
+
+            let ep = embed_py.clone();
+            let gp = get_pip_path.clone();
+            let ok_gp = tokio::task::spawn_blocking(move || {
+                run_hidden(
+                    &ep,
+                    &[&gp.to_string_lossy(), "--no-warn-script-location", "--quiet"],
+                )
+            })
+            .await
+            .unwrap_or(false);
+            let _ = std::fs::remove_file(&get_pip_path);
+            if !ok_gp {
+                return Err("Failed installing pip into portable Python.".into());
+            }
+        }
+
+        report("First-run setup: installing MetaTrader5 package…".into());
+        let ep = embed_py.clone();
+        let ok_mt5 = tokio::task::spawn_blocking(move || {
+            run_hidden(
+                &ep,
+                &[
+                    "-m",
+                    "pip",
+                    "install",
+                    "--disable-pip-version-check",
+                    "--no-warn-script-location",
+                    "--quiet",
+                    "MetaTrader5",
+                ],
+            )
+        })
+        .await
+        .unwrap_or(false);
+
+        if ok_mt5 && Self::probe_python_has_mt5(&embed_py) {
+            *self.python_path.lock() = Some(embed_py.clone());
+            Ok(embed_py)
+        } else {
+            Err("Automatic MetaTrader5 setup failed. Check your internet connection and restart Aurum.".into())
+        }
     }
 
     fn spawn_proc(&self) -> Result<BridgeProc, String> {
@@ -721,17 +915,48 @@ pub fn close_mt5_terminal() -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
+/// Runs a subprocess completely hidden (CREATE_NO_WINDOW) and returns whether exit status == 0.
+fn run_hidden(exe: &Path, args: &[&str]) -> bool {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
 /// Launches MetaTrader 5 terminal64.exe detached (outside Aurum's Job Object).
+/// Discovers broker-branded MT5 folders from AppData `origin.txt` as well as standard paths.
 pub fn launch_mt5_terminal() -> bool {
     if is_mt5_running() {
         return true;
     }
-    let candidates = [
-        PathBuf::from(r"C:\Program Files\MetaTrader 5\terminal64.exe"),
-        PathBuf::from(r"C:\Program Files\MetaTrader 5 EXNESS\terminal64.exe"),
-        PathBuf::from(r"C:\Program Files (x86)\MetaTrader 5\terminal64.exe"),
-    ];
-    let Some(exe) = candidates.into_iter().find(|p| p.exists()) else {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(roaming) = dirs::config_dir() {
+        let term_root = roaming.join("MetaQuotes").join("Terminal");
+        if let Ok(entries) = std::fs::read_dir(&term_root) {
+            for entry in entries.flatten() {
+                let origin_file = entry.path().join("origin.txt");
+                if origin_file.is_file() {
+                    if let Some(origin) = read_utf16_or_utf8(&origin_file) {
+                        let clean = origin.trim().trim_matches('\0');
+                        if !clean.is_empty() {
+                            candidates.push(PathBuf::from(clean).join("terminal64.exe"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    candidates.push(PathBuf::from(r"C:\Program Files\MetaTrader 5\terminal64.exe"));
+    candidates.push(PathBuf::from(r"C:\Program Files\MetaTrader 5 EXNESS\terminal64.exe"));
+    candidates.push(PathBuf::from(r"C:\Program Files (x86)\MetaTrader 5\terminal64.exe"));
+
+    let Some(exe) = candidates.into_iter().find(|p| p.is_file()) else {
         return false;
     };
     let mut cmd = Command::new(exe);

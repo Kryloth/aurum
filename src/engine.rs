@@ -49,6 +49,7 @@ pub struct LiveSnapshot {
     pub history_trades: Vec<ClosedTrade>,
     pub history_stats: Option<HistoryAnalytics>,
     pub service_status: String,
+    pub bootstrap_status: Option<String>,
     pub notice: Option<Notice>,
     pub busy_trade: bool,
 }
@@ -135,6 +136,7 @@ impl Engine {
             history_trades: Vec::new(),
             history_stats: None,
             service_status: "Checking MT5 services…".into(),
+            bootstrap_status: Some("Checking MT5 bridge runtime…".into()),
             notice: None,
             busy_trade: false,
         }));
@@ -160,6 +162,27 @@ impl Engine {
     }
 
     fn spawn_loops(self: &Arc<Self>) {
+        // 0. Automatic first-run Python/MetaTrader5 bridge setup (fast-paths in ~30ms when present)
+        let me_boot = self.clone();
+        self.rt.spawn(async move {
+            let st_cb = me_boot.clone();
+            let res = me_boot
+                .bridge
+                .ensure_python_runtime(move |msg| {
+                    st_cb.state.write().bootstrap_status = Some(msg);
+                })
+                .await;
+            match res {
+                Ok(_) => {
+                    me_boot.state.write().bootstrap_status = None;
+                }
+                Err(err) => {
+                    me_boot.state.write().bootstrap_status = None;
+                    me_boot.set_notice(err, true);
+                }
+            }
+        });
+
         // 1. AurumTickPush TCP listener (1ms push when installed)
         let br = self.bridge.clone();
         self.rt.spawn(async move {
@@ -256,6 +279,9 @@ impl Engine {
     }
 
     fn tick_and_desk_step(&self, do_desk: bool) {
+        if self.state.read().bootstrap_status.is_some() {
+            return;
+        }
         let now = Utc::now().timestamp();
         let tick = self.bridge.poll_tick();
         {
@@ -290,6 +316,24 @@ impl Engine {
             st.tick_live = false;
             return;
         };
+
+        // Auto-sync broker Gold symbol if the bridge resolved a different name (e.g. XAUUSD / XAUUSDm / GOLD)
+        if desk.connected && !desk.symbol.is_empty() {
+            let current_sym = self.state.read().config.symbol.clone();
+            if desk.symbol != current_sym {
+                let resolved = desk.symbol.clone();
+                self.bridge.set_symbol(resolved.clone());
+                let new_cfg = {
+                    let mut st = self.state.write();
+                    st.config.symbol = resolved.clone();
+                    st.config.clone()
+                };
+                let _ = save_config(&new_cfg);
+                let msg = install_mt5_services(&resolved);
+                self.state.write().service_status = msg;
+                self.set_notice(format!("Auto-detected broker Gold symbol: {resolved}"), false);
+            }
+        }
 
         // Detect newly closed positions -> play win/loss chime
         if desk.connected {
@@ -403,6 +447,9 @@ impl Engine {
     }
 
     fn sync_candles_step(&self, initial: bool) {
+        if self.state.read().bootstrap_status.is_some() {
+            return;
+        }
         let counts: &[(&str, usize)] = &[
             ("M1", 1500),
             ("M5", 1000),
