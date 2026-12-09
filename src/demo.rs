@@ -58,11 +58,22 @@ impl Lcg {
     }
 }
 
-/// `BARS_PER_TIMEFRAME` bars ending with the bar that contains `now`, whose close is `BID`.
-fn candles(tf: &str, seed: u64, now: i64) -> Vec<Candle> {
-    let step = tf_seconds(tf);
-    let sigma = 0.32 * ((step / 60) as f64).sqrt();
-    let mut rng = Lcg(seed);
+/// The spread of one bar's move: $0.32 a minute, growing with the square root of its length.
+fn sigma(step: i64) -> f64 {
+    0.32 * ((step / 60) as f64).sqrt()
+}
+
+/// A bar's tick volume: 40-180 a minute.
+fn volume(rng: &mut Lcg, step: i64) -> i64 {
+    (40.0 + 140.0 * rng.next()) as i64 * (step / 60).max(1)
+}
+
+/// `BARS_PER_TIMEFRAME` one-minute bars ending with the one that contains `now`, whose close is
+/// `BID`. Every other timeframe is built from these (`coarser`).
+fn minute_bars(now: i64) -> Vec<Candle> {
+    let step = 60;
+    let sigma = sigma(step);
+    let mut rng = Lcg(1000);
     let last_t = now / step * step;
     let first_t = last_t - step * (BARS_PER_TIMEFRAME as i64 - 1);
     let mut price = 0.0;
@@ -74,15 +85,7 @@ fn candles(tf: &str, seed: u64, now: i64) -> Vec<Candle> {
             let high = open.max(close) + sigma * 0.6 * rng.next();
             let low = open.min(close) - sigma * 0.6 * rng.next();
             price = close;
-            Candle {
-                time: first_t + step * i as i64,
-                open,
-                high,
-                low,
-                close,
-                tick_volume: (40.0 + 140.0 * rng.next()) as i64 * (step / 60).max(1).min(60),
-                spread: 14,
-            }
+            Candle { time: first_t + step * i as i64, open, high, low, close, tick_volume: volume(&mut rng, step), spread: 14 }
         })
         .collect();
     let shift = BID - price;
@@ -92,12 +95,55 @@ fn candles(tf: &str, seed: u64, now: i64) -> Vec<Candle> {
         b.low += shift;
         b.close += shift;
     }
-    if tf == "M1" {
-        // The newest minute jumps $2.80 on the report at the last quarter hour: the spike note.
-        let last = bars.last_mut().expect("bars");
-        (last.open, last.low, last.high) = (BID - 2.80, BID - 3.15, BID + 0.25);
-    }
+    // The newest minute jumps $2.80 on the report at the last quarter hour: the spike note.
+    let last = bars.last_mut().expect("bars");
+    (last.open, last.low, last.high) = (BID - 2.80, BID - 3.15, BID + 0.25);
     bars
+}
+
+/// `BARS_PER_TIMEFRAME` bars of `tf` ending with the one that contains `now`, telling the same
+/// story as the finer bars `fine` (so the demo's timeframes never contradict each other): where
+/// `fine` covers a bar, the bar is made of them; the bar holding `fine`'s first bar starts a
+/// little before it; older bars walk on backwards from there.
+fn coarser(fine: &[Candle], tf: &str, seed: u64) -> Vec<Candle> {
+    let step = tf_seconds(tf);
+    let sigma = sigma(step);
+    let mut rng = Lcg(seed);
+    let mut made: Vec<Candle> = Vec::new();
+    for b in fine {
+        let t = b.time.div_euclid(step) * step;
+        match made.last_mut() {
+            Some(c) if c.time == t => {
+                c.high = c.high.max(b.high);
+                c.low = c.low.min(b.low);
+                c.close = b.close;
+                c.tick_volume += b.tick_volume;
+            }
+            _ => made.push(Candle { time: t, ..*b }),
+        }
+    }
+    if let Some(c) = made.first_mut().filter(|c| c.time < fine[0].time) {
+        let part = (fine[0].time - c.time) as f64 / step as f64;
+        c.open -= sigma * part.sqrt() * rng.gauss();
+        c.high = c.high.max(c.open);
+        c.low = c.low.min(c.open);
+    }
+    let older = BARS_PER_TIMEFRAME.saturating_sub(made.len());
+    let mut price = made[0].open;
+    let mut out: Vec<Candle> = (1..=older)
+        .map(|k| {
+            let cycle = (k as f64 / 140.0).sin() * 0.25 + (k as f64 / 37.0).cos() * 0.12;
+            let close = price;
+            let open = close - sigma * (cycle + rng.gauss());
+            price = open;
+            let high = open.max(close) + sigma * 0.6 * rng.next();
+            let low = open.min(close) - sigma * 0.6 * rng.next();
+            Candle { time: made[0].time - k as i64 * step, open, high, low, close, tick_volume: volume(&mut rng, step), spread: 14 }
+        })
+        .collect();
+    out.reverse();
+    out.extend(made);
+    out.split_off(out.len().saturating_sub(BARS_PER_TIMEFRAME))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -329,11 +375,15 @@ fn guard_inputs(state: DemoState, now: i64) -> (f64, i64, i32) {
     }
 }
 
-/// Every timeframe's generated bars, as the engine's store holds them (the chart starts on M1).
+/// Every timeframe's generated bars, as the engine's store holds them (the chart starts on M1):
+/// one-minute bars, each timeframe built from the one before.
 pub fn candle_store(now: i64) -> CandleStore {
     let mut store = CandleStore::default();
-    for (i, tf) in TIMEFRAMES.iter().enumerate() {
-        store.replace(tf, candles(tf, 1000 + i as u64, now));
+    let mut bars = minute_bars(now);
+    store.replace(TIMEFRAMES[0], bars.clone());
+    for (i, tf) in TIMEFRAMES.iter().enumerate().skip(1) {
+        bars = coarser(&bars, tf, 1000 + i as u64);
+        store.replace(tf, bars.clone());
     }
     store
 }
@@ -529,6 +579,36 @@ mod tests {
         // The Iron Guard's list comes from the same releases: only USD or big ones, none out yet.
         assert!(!snap.upcoming.is_empty());
         assert!(snap.upcoming.iter().all(|u| u.event.actual.is_none() && (u.event.currency == "USD" || u.event.importance >= 3)));
+    }
+
+    #[test]
+    fn every_timeframe_tells_the_same_price_story() {
+        // Each timeframe against the next finer one: a bar whose time the finer bars cover whole
+        // is their open, high, low, close and volume; the bar holding the finer series' first
+        // bar closes where they do and spans them.
+        let store = candle_store(NOW);
+        for pair in TIMEFRAMES.windows(2) {
+            let (fine, coarse) = (store.bars(pair[0]), store.bars(pair[1]));
+            let step = tf_seconds(pair[1]);
+            let mut whole = 0;
+            for c in coarse.iter() {
+                let (a, b) = (fine.partition_point(|b| b.time < c.time), fine.partition_point(|b| b.time < c.time + step));
+                let inside: Vec<&Candle> = fine[a..b].iter().collect();
+                let Some(first) = inside.first() else { continue };
+                let last = inside.last().unwrap();
+                let hi = inside.iter().map(|b| b.high).fold(f64::MIN, f64::max);
+                let lo = inside.iter().map(|b| b.low).fold(f64::MAX, f64::min);
+                assert_eq!(c.close, last.close, "{} bar {} close", pair[1], c.time);
+                if first.time == c.time {
+                    whole += 1;
+                    let volume: i64 = inside.iter().map(|b| b.tick_volume).sum();
+                    assert_eq!((c.open, c.high, c.low, c.tick_volume), (first.open, hi, lo, volume), "{} bar {}", pair[1], c.time);
+                } else {
+                    assert!(c.high >= hi && c.low <= lo, "{} bar {} spans the finer bars", pair[1], c.time);
+                }
+            }
+            assert!(whole as i64 >= BARS_PER_TIMEFRAME as i64 * tf_seconds(pair[0]) / step - 1, "{pair:?}: {whole} whole bars");
+        }
     }
 
     #[test]
