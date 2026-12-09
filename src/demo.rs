@@ -169,11 +169,11 @@ fn history(now: i64) -> Vec<ClosedTrade> {
     (0..14)
         .map(|i| {
             let close_utc = now - 1800 - i as i64 * 9_700;
-            let held = 20 + (rng.next() * 900.0) as i64;
+            let held = [6, 40, 95, 150, 260, 600, 1500][i % 7] + (rng.next() * 30.0) as i64;
             let sell = i % 3 == 1;
             let volume = [0.05, 0.03, 0.02][i % 3];
             let open_price = BID - 12.0 + rng.next() * 24.0;
-            let moved = (rng.next() - 0.42) * 6.0;
+            let moved = (rng.next() - 0.45) * 7.0;
             let close_price = if sell { open_price - moved } else { open_price + moved };
             let costs = -0.35 * volume / 0.05;
             let net = ((moved * volume * VALUE_PER_LOT + costs) * 100.0).round() / 100.0;
@@ -198,11 +198,13 @@ fn history(now: i64) -> Vec<ClosedTrade> {
 }
 
 fn calendar(now: i64) -> Vec<UpcomingItem> {
+    // Releases fall on the quarter hour, as real ones do.
+    let quarter_hour = (now / 900 + 1) * 900;
     let ev = |id: i64, mins: i64, ccy: &str, name: &str, imp: i32, unit: &str, f: Option<f64>, p: Option<f64>, typ: Option<f64>| UpcomingItem {
         event: CalendarEvent {
             value_id: id,
             event_id: id * 10,
-            time_utc: now + mins * 60,
+            time_utc: quarter_hour + mins * 60,
             country: ccy[..2].into(),
             currency: ccy.into(),
             name: name.into(),
