@@ -237,7 +237,7 @@ impl Shell {
             .show_inside(ui, |ui| {
                 let plot = ui.max_rect();
                 SlotRegistry::record(ui.ctx(), "chart.plot", plot);
-                let out = chart::render_chart(ui, &mut self.chart, snap, &candles, preview.as_ref());
+                let out = chart::render_chart(ui, &mut self.chart, snap, &candles, preview.as_ref(), chrono::Utc::now().timestamp());
                 // Both refused in demo mode, which has all its bars already.
                 if out.wants_older {
                     let _ = engine.load_older(&self.chart.tf);
@@ -254,11 +254,20 @@ impl Shell {
                     }
                     Some(chart::ChartAction::SetTicketAmount { level, dollars }) => self.cockpit.set_amount(level, dollars),
                     Some(chart::ChartAction::Refused(why)) => engine.set_notice(why, true),
+                    // A news click: the dock shows those releases.
+                    Some(chart::ChartAction::OpenReleases(ids)) => self.open_releases(ids),
                     // Handled inside the chart.
                     Some(chart::ChartAction::ClearSpan) | None => {}
                 }
                 toast(ui.ctx(), engine, snap, plot);
             });
+    }
+
+    /// Shows `ids` (value ids, the first highlighted on the chart) in the release desk and
+    /// switches the dock to it (design: selecting a release switches the dock).
+    pub fn open_releases(&mut self, ids: Vec<i64>) {
+        self.chart.releases = ids;
+        self.dock_tab = DockTab::ReleaseDesk;
     }
 
     /// The armed ticket as the chart previews it: the lots the order would go out with (none

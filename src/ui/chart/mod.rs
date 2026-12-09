@@ -77,6 +77,12 @@ pub struct ChartState {
     range_asked: Option<RangeAsked>,
     /// The newest bar of the data last drawn, to tell how many bars arrived since.
     newest: Option<(String, u64, i64)>,
+    /// The releases the release desk shows (value ids); the first is highlighted (C2.14).
+    pub releases: Vec<i64>,
+    /// The release the view was last zoomed to (timeframe and value id), so it zooms once.
+    zoomed_release: Option<String>,
+    /// Where a press on the plot began, to tell a click (under 4 px) from a pan.
+    press: Option<Pos2>,
 }
 
 impl Default for ChartState {
@@ -94,6 +100,9 @@ impl Default for ChartState {
             zoomed_to: None,
             range_asked: None,
             newest: None,
+            releases: Vec::new(),
+            zoomed_release: None,
+            press: None,
         }
     }
 }
@@ -163,15 +172,16 @@ pub struct ChartOutput {
 }
 
 /// Draws the chart in all the space `ui` has, from `data` (the snapshot's chart candles, or a
-/// fresher copy after a timeframe change this frame).
+/// fresher copy after a timeframe change this frame), as of `now` (UTC seconds; countdowns,
+/// the news banner and the spike note read it).
 pub fn render_chart(
     ui: &mut egui::Ui,
     chart: &mut ChartState,
     snap: &LiveSnapshot,
     data: &ChartCandles,
     preview: Option<&OrderPreview>,
+    now: i64,
 ) -> ChartOutput {
-    let now = chrono::Utc::now().timestamp();
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
     let plot = Rect::from_min_max(
@@ -236,7 +246,9 @@ pub fn render_chart(
     }
     chart.newest = Some(newest);
     let wants_range = zoom_to_selection(chart, snap, &bars, bar_secs, data, now, width);
+    zoom_to_release(chart, snap, &bars, bar_secs, width);
     let pointer = ui.input(|i| i.pointer.hover_pos());
+    let click = plot_click(ui, chart, &plot_resp);
     if plot_resp.dragged() {
         let d = plot_resp.drag_delta();
         chart.time.pan(d.x);
@@ -321,6 +333,8 @@ pub fn render_chart(
         focus: chart.focus,
         span: chart.span.as_ref(),
         preview,
+        releases: &chart.releases,
+        click,
         tz_offset_secs: snap.config.timezone_offset_mins as i64 * 60,
         ema20: &ema20,
         ema50: &ema50,
@@ -338,7 +352,7 @@ pub fn render_chart(
     crosshair_lines(&f);
     let hud_cells = hud_cells(&f, crosshair_bar(&f).unwrap_or(n - 1));
     f.labels.reserve(hud_rect(&f, &hud_cells));
-    overlays::paint_over(&f, &chart.overlay_state);
+    let news_hits = overlays::paint_over(&f, &chart.overlay_state);
     price_tags(&f);
     crosshair_tags(&f, &painter);
     // Every price tag, stacked as one column, over the grid's labels.
@@ -347,6 +361,7 @@ pub fn render_chart(
     labels::paint_axis(&f.axis_painter, &tags);
     paint_hud(&f, &hud_cells);
     auto_button(&painter, corner, chart.price.is_auto(), corner_resp.hovered());
+    chart.overlay_state.news = news_hits;
     corner_resp.on_hover_text("Fit the price scale to the candles (A). Drag the price axis to set it yourself.");
 
     // Near the oldest loaded bar: ask once per oldest bar.
@@ -411,6 +426,39 @@ fn zoom_to_selection(
     chart.price.set_auto();
     chart.zoomed_to = Some(key);
     None
+}
+
+/// A click on the plot this frame: the press began on the plot itself (not on a grip or card an
+/// overlay registered over it) and the release came within 4 px of it (hit priority and the
+/// threshold: design, Settled). A wider move was a pan.
+fn plot_click(ui: &egui::Ui, chart: &mut ChartState, plot_resp: &egui::Response) -> Option<Pos2> {
+    let (pressed, released, pos) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.interact_pos()));
+    if pressed {
+        chart.press = pos.filter(|_| plot_resp.is_pointer_button_down_on());
+    }
+    if !released {
+        return None;
+    }
+    let from = chart.press.take()?;
+    pos.filter(|p| p.distance(from) <= overlays::DRAG_START_PX)
+}
+
+/// Zooms the view once (per timeframe) onto the selected release: four hours before it to
+/// eight after (C2.14).
+fn zoom_to_release(chart: &mut ChartState, snap: &LiveSnapshot, bars: &BarView, bar_secs: i64, width: f32) {
+    let Some(e) = chart.releases.first().and_then(|id| snap.news.get(*id)) else {
+        chart.zoomed_release = None;
+        return;
+    };
+    let key = format!("{}:{}", chart.tf, e.event.value_id);
+    if chart.zoomed_release.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    let t = e.event.time_utc;
+    let (a, b) = (bars.position_of_time(t - 4 * 3600, bar_secs), bars.position_of_time(t + 8 * 3600, bar_secs));
+    chart.time = TimeScale::fit(a, b, (bars.len() - 1) as f32, width);
+    chart.price.set_auto();
+    chart.zoomed_release = Some(key);
 }
 
 /// Grid lines; returns the time ticks as (slot index, label) for the axis labels.
@@ -517,7 +565,7 @@ fn price_tags(f: &ChartFrame) {
     if let Some(t) = &f.snap.tick {
         f.labels.axis_tag(AxisTag { weight: WEIGHT_PRICE / 2.0, ..AxisTag::new(f.y(t.ask), theme::fmt_price(t.ask), theme::UP, theme::TEXT_ON_ACCENT) });
     }
-    let countdown = ticks::bar_countdown(last.time, f.bar_secs, chrono::Utc::now().timestamp());
+    let countdown = ticks::bar_countdown(last.time, f.bar_secs, f.now);
     f.labels.axis_tag(AxisTag {
         second: countdown,
         weight: WEIGHT_PRICE,
@@ -668,7 +716,7 @@ mod tests {
     fn run(chart: &mut ChartState, snap: &LiveSnapshot, h: &mut Harness, frames: Vec<Vec<Event>>) -> ChartOutput {
         let mut out = ChartOutput::default();
         for events in frames {
-            h.frame_with(events, |ui| out = render_chart(ui, chart, snap, &snap.chart, None));
+            h.frame_with(events, |ui| out = render_chart(ui, chart, snap, &snap.chart, None, NOW));
         }
         out
     }
@@ -776,7 +824,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut mid = None;
         for (i, events) in frames.into_iter().enumerate() {
-            h.frame_with(events, |ui| actions.extend(render_chart(ui, chart, snap, &snap.chart, preview).action));
+            h.frame_with(events, |ui| actions.extend(render_chart(ui, chart, snap, &snap.chart, preview, NOW).action));
             if i == 4 {
                 mid = chart.overlay_state.drag.clone();
             }
@@ -1034,6 +1082,102 @@ mod tests {
         assert_eq!(chart.span, None);
     }
 
+    /// Runs `frames` at `now`; returns every action passed out.
+    fn actions_at(chart: &mut ChartState, snap: &LiveSnapshot, h: &mut Harness, now: i64, frames: Vec<Vec<Event>>) -> Vec<ChartAction> {
+        let mut actions = Vec::new();
+        for events in frames {
+            h.frame_with(events, |ui| actions.extend(render_chart(ui, chart, snap, &snap.chart, None, now).action));
+        }
+        actions
+    }
+
+    fn click_at(at: Pos2) -> Vec<Vec<Event>> {
+        vec![vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]]
+    }
+
+    /// Screen x of bar `i` in the current view.
+    fn bar_x(chart: &ChartState, snap: &LiveSnapshot, i: usize) -> f32 {
+        chart_rect().left() + chart.time.x_of(i as f32, (snap.chart.bars.len() - 1) as f32, plot_width())
+    }
+
+    /// The demo's ADP release sits on the 1-minute bar at the last quarter hour.
+    fn adp_bar(snap: &LiveSnapshot) -> usize {
+        let t = NOW / 900 * 900;
+        snap.chart.bars.iter().position(|b| b.time == t).unwrap()
+    }
+
+    #[test]
+    fn a_click_on_a_candle_opens_its_releases_and_a_pan_does_not() {
+        let (mut chart, snap, mut h) = setup();
+        let at = Pos2::new(bar_x(&chart, &snap, adp_bar(&snap)), 400.0);
+        let actions = actions_at(&mut chart, &snap, &mut h, NOW, click_at(at));
+        assert_eq!(actions, vec![ChartAction::OpenReleases(vec![9000])], "ADP, value id 90 x 100");
+        // A 2 px wiggle (under the 4 px threshold, inside the 5.9 px bar) is still a click; a
+        // 20 px drag is a pan.
+        let moved = at + Vec2::new(2.0, 0.0);
+        let wiggle = vec![vec![Event::PointerMoved(at)], vec![press(at, true)], vec![Event::PointerMoved(moved)], vec![press(moved, false)], vec![]];
+        let (mut chart, snap, mut h) = setup();
+        let got = actions_at(&mut chart, &snap, &mut h, NOW, wiggle);
+        assert_eq!(got.len(), 1, "{got:?} press {:?}", chart.press);
+        assert_eq!(actions_at(&mut chart, &snap, &mut h, NOW, drag(at, at + Vec2::new(20.0, 0.0))), vec![]);
+        // 5 px is past the threshold even before egui calls it a drag (6 px): not a click.
+        let (mut chart, snap, mut h) = setup();
+        let far = at + Vec2::new(0.0, 5.0);
+        let nudge = vec![vec![Event::PointerMoved(at)], vec![press(at, true)], vec![Event::PointerMoved(far)], vec![press(far, false)], vec![]];
+        assert_eq!(actions_at(&mut chart, &snap, &mut h, NOW, nudge), vec![]);
+        // A candle with no release: nothing.
+        let (mut chart, snap, mut h) = setup();
+        let quiet = Pos2::new(bar_x(&chart, &snap, adp_bar(&snap) - 3), 400.0);
+        assert_eq!(actions_at(&mut chart, &snap, &mut h, NOW, click_at(quiet)), vec![]);
+    }
+
+    #[test]
+    fn the_banner_shows_15_minutes_ahead_and_opens_the_releases_due_together() {
+        let (mut chart, snap, mut h) = setup();
+        actions_at(&mut chart, &snap, &mut h, NOW, vec![vec![]]);
+        let (rect, lead) = chart.overlay_state.news.banner.expect("CPI is due at the next quarter hour, 500 s ahead");
+        let actions = actions_at(&mut chart, &snap, &mut h, NOW, click_at(rect.center()));
+        assert_eq!(actions, vec![ChartAction::OpenReleases(snap.news.bundle(lead))]);
+        assert_eq!(snap.news.bundle(lead).len(), 3, "CPI, Core CPI and retail sales");
+        // An hour earlier nothing is due within 15 minutes.
+        actions_at(&mut chart, &snap, &mut h, NOW - 3600, vec![vec![]]);
+        assert_eq!(chart.overlay_state.news.banner, None);
+    }
+
+    #[test]
+    fn a_dot_click_wins_over_the_candle_under_it() {
+        let (mut chart, snap, mut h) = setup();
+        actions_at(&mut chart, &snap, &mut h, NOW, vec![vec![]]);
+        let hits = chart.overlay_state.news.clone();
+        let (dots, bar) = hits.dots.iter().find(|(_, t)| *t == NOW / 900 * 900).cloned().expect("ADP's dot on screen");
+        // 6 px right of the dots' centre is the next candle (5.9 px apart), which has no release:
+        // only the dot can open ADP there.
+        let actions = actions_at(&mut chart, &snap, &mut h, NOW, click_at(dots.center() + Vec2::new(6.0, 0.0)));
+        assert_eq!(actions, vec![ChartAction::OpenReleases(snap.news.in_bar(bar, 60))]);
+    }
+
+    #[test]
+    fn a_selected_release_zooms_once_to_four_hours_before_and_eight_after() {
+        let (mut chart, snap, mut h) = setup();
+        let engine = crate::demo::engine(DemoState::Normal, NOW);
+        let snap = LiveSnapshot { chart: engine.select_timeframe("M15"), ..snap };
+        chart.tf = "M15".into();
+        // Nonfarm payrolls, eight hours ago (value id 20 x 100).
+        chart.releases = vec![2000];
+        let t = snap.news.get(2000).unwrap().event.time_utc;
+        actions_at(&mut chart, &snap, &mut h, NOW, vec![vec![]]);
+        let bars = BarView::new(&snap.chart.bars, None);
+        let last = (snap.chart.bars.len() - 1) as f32;
+        let (left, right) = (chart.time.index_at(0.0, last, plot_width()), chart.time.index_at(plot_width(), last, plot_width()));
+        let (a, b) = (bars.position_of_time(t - 4 * 3600, 900), bars.position_of_time(t + 8 * 3600, 900));
+        assert!((left - a).abs() < 1.0 && (right - b).abs() < 1.0, "{left}..{right} vs {a}..{b}");
+        // Once: a pan afterwards stays.
+        chart.time.right_offset -= 20.0;
+        let panned = chart.time;
+        actions_at(&mut chart, &snap, &mut h, NOW, vec![vec![]]);
+        assert_eq!(chart.time, panned);
+    }
+
     #[test]
     fn an_overlay_rect_registered_after_the_chart_takes_the_drag() {
         let (mut chart, snap, mut h) = setup();
@@ -1042,7 +1186,7 @@ mod tests {
         let mut dragged = false;
         for events in drag(grip.center(), grip.center() + Vec2::new(150.0, 0.0)) {
             h.frame_with(events, |ui| {
-                render_chart(ui, &mut chart, &snap, &snap.chart, None);
+                render_chart(ui, &mut chart, &snap, &snap.chart, None, NOW);
                 // What an overlay does from `overlays::interact`.
                 dragged |= ui.interact(grip, egui::Id::new("test_grip"), Sense::drag()).dragged();
             });

@@ -126,6 +126,10 @@ pub struct ChartFrame<'a> {
     pub focus: Option<ChartFocus>,
     pub span: Option<&'a ChartSpan>,
     pub preview: Option<&'a OrderPreview>,
+    /// The releases the desk shows (value ids; the first is highlighted).
+    pub releases: &'a [i64],
+    /// A click on the plot this frame: a press there released within 4 px (`render_chart`).
+    pub click: Option<Pos2>,
     pub tz_offset_secs: i64,
     /// EMA 20 / 50 of the chart timeframe, one value per bar (live bar included).
     pub ema20: &'a [f64],
@@ -250,6 +254,8 @@ mod tests {
             focus: None,
             span: None,
             preview: None,
+            releases: &[],
+            click: None,
             tz_offset_secs: 0,
             ema20: &[],
             ema50: &[],

@@ -12,13 +12,15 @@
 //! - `orders`: order lines, the selected order's ladder and zone, a closed trade, the ticket
 //!   preview and the draggable target and stop grips (C2.20-C2.23); the lines as data in
 //!   `order_lines`.
-//! - `news`: today's news markers and banner, carried over until Phase 4 replaces them.
+//! - `news`: release dots, names, stems, the selected release's highlight and one-hour move,
+//!   the big-news banner, and clicks that open releases (C2.10-C2.14, C2.25).
+//! - `spike`: the spike note on the newest candle and the report that explains it (C2.16).
 
 pub mod day;
 pub mod dayfit;
 mod draw;
 mod levels;
-mod news;
+pub mod news;
 pub mod order_lines;
 mod orders;
 pub mod sessions;
@@ -70,6 +72,8 @@ pub struct OverlayState {
     pub drag: Option<Drag>,
     /// Where each grip's tag was this frame (tests drag them).
     pub grips: Vec<(Grip, egui::Rect)>,
+    /// Where the clickable news items were last frame.
+    pub news: news::Hits,
 }
 
 impl OverlayState {
@@ -101,6 +105,8 @@ pub enum ChartAction {
     Refused(String),
     /// The readout card's close button: drop the day shading.
     ClearSpan,
+    /// A news click: show these releases in the release desk (value ids, the first highlighted).
+    OpenReleases(Vec<i64>),
 }
 
 /// Behind the volume and candles, over the grid: shading.
@@ -115,21 +121,28 @@ pub fn paint_under(f: &ChartFrame) {
 /// furniture (the "Now" chip, the readout card), which reserves its place; then the labels,
 /// most important first, each taking a free place or left out. Price-axis tags are handed to
 /// the board, which the chart stacks and paints last.
-pub fn paint_over(f: &ChartFrame, state: &OverlayState) {
+///
+/// Returns where the clickable news items went, for the next frame's clicks.
+pub fn paint_over(f: &ChartFrame, state: &OverlayState) -> news::Hits {
+    let mut hits = news::Hits::default();
     series::paint(f);
     levels::paint_lines(f);
     day::paint_fit(f);
     orders::paint_lines(f, state);
-    news::paint(f);
+    news::paint_lines(f);
 
     sessions::paint_now_chip(f);
     day::paint_readout(f);
+    news::paint_dots(f, &mut hits);
+    news::paint_banner(f, &mut hits);
 
     orders::paint_tags(f, state);
+    news::paint_labels(f);
     sessions::paint_captions(f);
     levels::paint_labels(f);
     day::paint_fit_labels(f);
     orders::paint_zone_label(f);
+    hits
 }
 
 /// Pointer input for overlays, called after the chart registered its own responses, so a rect
@@ -139,5 +152,7 @@ pub fn paint_over(f: &ChartFrame, state: &OverlayState) {
 pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> Option<ChartAction> {
     let card = day::interact(ui, f);
     let grips = orders::interact(ui, f, state);
-    card.or(grips)
+    // A click on news only counts when the press was on the plot itself (not a grip or card).
+    let news = news::click(f, &state.news);
+    card.or(grips).or(news)
 }
