@@ -195,8 +195,8 @@ impl Default for UiState {
             timeframe: "M1".into(),
             overlays: ChartOverlays::default(),
             tab: "trade".into(),
-            dock_height: 260.0,
-            panel_width: 380.0,
+            dock_height: crate::ui::theme::DOCK_DEFAULT_H,
+            panel_width: crate::ui::theme::PANEL_DEFAULT_W,
         }
     }
 }
@@ -325,10 +325,6 @@ impl ConfigDraft {
     pub fn saved(&mut self) {
         self.base = self.edit.clone();
     }
-
-    pub fn is_edited(&self) -> bool {
-        self.edit != self.base
-    }
 }
 
 fn to_value(cfg: &AppConfig) -> serde_json::Value {
@@ -424,6 +420,5 @@ mod tests {
         let saved_live = AppConfig { discipline: draft.edit.discipline.sanitized(), ..draft.edit.clone() };
         draft.sync(&saved_live);
         assert_eq!(draft.edit, saved_live);
-        assert!(!draft.is_edited());
     }
 }

@@ -39,14 +39,17 @@ impl SlotRegistry {
     }
 
     /// The slots drawn so far this frame.
+    #[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
     pub fn current(ctx: &egui::Context) -> SlotRegistry {
         ctx.data(|d| d.get_temp::<SlotRegistry>(Self::id()).unwrap_or_default())
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
     pub fn get(&self, name: &str) -> Option<Rect> {
         self.rects.get(name).copied()
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.rects.keys().map(String::as_str)
     }
@@ -79,6 +82,7 @@ pub fn tinted_frame(fill: Color32, border: Color32) -> egui::Frame {
 }
 
 /// A card: the card surface, border, 8 px corners and 14 px padding.
+#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     card_frame()
         .show(ui, |ui| {
@@ -179,6 +183,7 @@ pub fn handle_escape(ctx: &egui::Context) -> Escape {
 
 /// Draws a scrim (~80%) over `rect` and `add`'s content on it, in a layer above the panels, so
 /// the section underneath stays laid out but receives no clicks, drags or hovers.
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn overlay<R>(ui: &Ui, id_salt: &str, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
     let visible = rect.intersect(ui.clip_rect());
     egui::Area::new(ui.id().with(("aurum.overlay", id_salt)))
@@ -200,6 +205,7 @@ pub fn overlay<R>(ui: &Ui, id_salt: &str, rect: Rect, add: impl FnOnce(&mut Ui) 
 // =============================================================================================
 
 /// A row of equal segments filling `size`; returns true when the selection changed.
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, size: Vec2, value: &mut T, options: &[(T, &str)]) -> bool {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
@@ -228,6 +234,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, size: Vec2, value: &mut T, op
 }
 
 /// An on/off switch (32 x 18); returns its response (`changed()` when flipped).
+#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), Sense::click());
     if resp.clicked() {
@@ -250,6 +257,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub enum StepUnit {
     Lots,
     Dollars,
@@ -257,6 +265,7 @@ pub enum StepUnit {
 
 /// How a stepper moves a value: one step, and the clamp range.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub struct StepRule {
     pub step: f64,
     pub min: f64,
@@ -264,6 +273,7 @@ pub struct StepRule {
     pub unit: StepUnit,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 impl StepRule {
     /// Lots: one step is the broker's `volume_step` (0.01 here, never a whole lot), clamped to
     /// the broker minimum and today's frozen Iron Guard per-order cap.
@@ -313,11 +323,13 @@ impl StepRule {
 }
 
 /// The buttons a stepper shows, in order around the value.
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub const STEPPER_STEPS: [i32; 4] = [-5, -1, 1, 5];
 
 /// `−5 −1 [value] +1 +5`; returns true when a button was pressed (the value may stay the same
 /// at a clamp; a TP/SL caller still turns its band on). Fixed size: buttons 30 px, the value
 /// cell `value_width`, all `theme::CONTROL_H` high.
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn stepper(ui: &mut Ui, id_salt: &str, rule: &StepRule, value: &mut f64, value_width: f32) -> bool {
     let shown = rule.format(*value);
     let pressed = ui
@@ -440,17 +452,16 @@ pub fn progress_bar(ui: &mut Ui, size: Vec2, fraction: f64, color: Color32) -> R
     resp
 }
 
-/// A small rounded label chip.
+/// A small rounded label chip, exactly as big as its text plus padding (it never stretches to
+/// the row it sits in).
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
-    egui::Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.45)))
-        .corner_radius(CornerRadius::same(theme::RADIUS_S))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(fg).font(theme::font_semibold(theme::FONT_SMALL)));
-        })
-        .response
+    let galley = ui.painter().layout_no_wrap(text.to_string(), theme::font_semibold(theme::FONT_SMALL), fg);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(16.0, 6.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), bg);
+    painter.rect_stroke(rect, CornerRadius::same(theme::RADIUS_S), Stroke::new(1.0_f32, fg.gamma_multiply(0.45)), StrokeKind::Inside);
+    painter.galley(rect.center() - galley.size() / 2.0, galley, fg);
+    resp
 }
 
 /// A painted dot in a square cell (no font glyph).
@@ -466,6 +477,7 @@ pub fn dot(ui: &mut Ui, color: Color32, radius: f32) -> Response {
 // ---------------------------------------------------------------------------------------------
 
 /// ▲ centred on `center`, `size` wide.
+#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub fn triangle_up(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let h = size * 0.5;
     let pts = vec![
@@ -477,6 +489,7 @@ pub fn triangle_up(painter: &Painter, center: Pos2, size: f32, color: Color32) {
 }
 
 /// ▼ centred on `center`, `size` wide.
+#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub fn triangle_down(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let h = size * 0.5;
     let pts = vec![
@@ -500,6 +513,7 @@ pub fn diamond(painter: &Painter, center: Pos2, size: f32, color: Color32) {
 }
 
 /// → from `from` to `to` with a filled head.
+#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub fn arrow(painter: &Painter, from: Pos2, to: Pos2, stroke: Stroke) {
     let dir = (to - from).normalized();
     let head = (stroke.width * 3.0).max(5.0);
@@ -507,13 +521,6 @@ pub fn arrow(painter: &Painter, from: Pos2, to: Pos2, stroke: Stroke) {
     painter.line_segment([from, base], stroke);
     let normal = Vec2::new(-dir.y, dir.x) * head * 0.6;
     painter.add(egui::Shape::convex_polygon(vec![to, base + normal, base - normal], stroke.color, Stroke::NONE));
-}
-
-/// Allocates a `size` square and paints a shape in it (for shapes inside layouts).
-pub fn shape_cell(ui: &mut Ui, size: f32, paint: impl FnOnce(&Painter, Rect)) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    paint(ui.painter(), rect);
-    resp
 }
 
 #[cfg(test)]

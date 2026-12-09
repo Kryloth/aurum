@@ -4,7 +4,7 @@ use crate::engine::LiveSnapshot;
 use crate::indicators::ema_series;
 use crate::ui::theme;
 use chrono::{Datelike, FixedOffset, TimeZone, Timelike, Utc};
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 pub struct ChartState {
     pub tf: String,
@@ -129,7 +129,7 @@ pub fn render_chart(
             plot.center(),
             Align2::CENTER_CENTER,
             "Waiting for MetaTrader 5 candles…\nOpen MetaTrader 5 and log in to start streaming.",
-            FontId::proportional(14.0),
+            theme::font(theme::FONT_TITLE),
             theme::TEXT_MUTED,
         );
         return;
@@ -142,8 +142,7 @@ pub fn render_chart(
             .clamp(-100.0, (bars.len() as f32) + 30.0);
     }
     if resp.double_clicked() {
-        chart.right_offset_bars = 10.0;
-        chart.bar_px = 9.0;
+        chart.reset_view();
     }
     if resp.hovered() {
         let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
@@ -259,7 +258,7 @@ pub fn render_chart(
             Pos2::new(plot.max.x + 6.0, y),
             Align2::LEFT_CENTER,
             format!("{g:.2}"),
-            FontId::monospace(10.5),
+            theme::font_numbers(theme::FONT_SMALL),
             theme::TEXT_MUTED,
         );
         g += nice_step;
@@ -285,7 +284,7 @@ pub fn render_chart(
                 Pos2::new(x, plot.max.y + axis_bottom_h * 0.5),
                 Align2::CENTER_CENTER,
                 txt,
-                FontId::monospace(10.0),
+                theme::font_numbers(theme::FONT_SMALL),
                 theme::TEXT_MUTED,
             );
         }
@@ -331,7 +330,7 @@ pub fn render_chart(
                             Pos2::new(plot.min.x + 6.0, y - 2.0),
                             Align2::LEFT_BOTTOM,
                             format!("{tag} {p:.2}"),
-                            FontId::monospace(9.5),
+                            theme::font_numbers(theme::FONT_SMALL),
                             col,
                         );
                     }
@@ -476,7 +475,7 @@ pub fn render_chart(
                 );
                 let badge = Rect::from_min_size(Pos2::new(plot.max.x - 134.0, y - 9.0), Vec2::new(130.0, 17.0));
                 plot_painter.rect_filled(badge, 3.0, if sell { theme::DOWN_BG } else { theme::UP_BG });
-                plot_painter.text(badge.center(), Align2::CENTER_CENTER, lbl, FontId::monospace(10.0), col);
+                plot_painter.text(badge.center(), Align2::CENTER_CENTER, lbl, theme::font_numbers(theme::FONT_SMALL), col);
             }
             if p.tp > 0.0 && p.tp >= y_lo && p.tp <= y_hi {
                 let y = y_of(p.tp);
@@ -485,7 +484,7 @@ pub fn render_chart(
                     Pos2::new(plot.max.x - 6.0, y - 2.0),
                     Align2::RIGHT_BOTTOM,
                     format!("TP {:.2}", p.tp),
-                    FontId::monospace(9.5),
+                    theme::font_numbers(theme::FONT_SMALL),
                     theme::EMA20,
                 );
             }
@@ -496,7 +495,7 @@ pub fn render_chart(
                     Pos2::new(plot.max.x - 6.0, y - 2.0),
                     Align2::RIGHT_BOTTOM,
                     format!("SL {:.2}", p.sl),
-                    FontId::monospace(9.5),
+                    theme::font_numbers(theme::FONT_SMALL),
                     theme::WARNING,
                 );
             }
@@ -514,7 +513,7 @@ pub fn render_chart(
                         Pos2::new(plot.min.x + 8.0, y - 3.0),
                         Align2::LEFT_BOTTOM,
                         format!("COMBINED BE {:.2} ({:.2}L)", avg_entry, total_vol),
-                        FontId::monospace(10.0),
+                        theme::font_numbers(theme::FONT_SMALL),
                         theme::GOLD,
                     );
                 }
@@ -539,7 +538,7 @@ pub fn render_chart(
                     Pos2::new(plot.min.x + 8.0, y - 2.0),
                     Align2::LEFT_BOTTOM,
                     format!("PREVIEW TP {:.2} (+${:.0})", tp_px, tp_pts * 100.0 * prev.lots),
-                    FontId::monospace(9.5),
+                    theme::font_numbers(theme::FONT_SMALL),
                     theme::EMA20,
                 );
             }
@@ -554,7 +553,7 @@ pub fn render_chart(
                     Pos2::new(plot.min.x + 8.0, y - 2.0),
                     Align2::LEFT_BOTTOM,
                     format!("PREVIEW SL {:.2} (-${:.0})", sl_px, sl_pts * 100.0 * prev.lots),
-                    FontId::monospace(9.5),
+                    theme::font_numbers(theme::FONT_SMALL),
                     theme::WARNING,
                 );
             }
@@ -580,7 +579,7 @@ pub fn render_chart(
             tag.center(),
             Align2::CENTER_CENTER,
             format!("{last_px:.2}"),
-            FontId::monospace(10.5),
+            theme::font_numbers(theme::FONT_SMALL),
             Color32::BLACK,
         );
     }
@@ -631,7 +630,7 @@ pub fn render_chart(
                         Vec2::new(34.0, 14.0),
                     );
                     plot_painter.rect_filled(badge, 3.0, if ev.importance >= 3 { theme::DOWN_BG } else { theme::WARNING_BG });
-                    plot_painter.text(badge.center(), Align2::CENTER_CENTER, &ev.currency, FontId::monospace(8.5), col);
+                    plot_painter.text(badge.center(), Align2::CENTER_CENTER, &ev.currency, theme::font_numbers(theme::FONT_SMALL), col);
                 }
             }
         }
@@ -654,7 +653,7 @@ pub fn render_chart(
                 pill_rect.center(),
                 Align2::CENTER_CENTER,
                 warn,
-                FontId::proportional(11.5),
+                theme::font(theme::FONT_SMALL),
                 theme::GOLD,
             );
         }
@@ -673,7 +672,7 @@ pub fn render_chart(
             let hp = price_of_y(pos.y);
             let p_tag = Rect::from_min_size(Pos2::new(plot.max.x + 2.0, pos.y - 9.0), Vec2::new(axis_right_w - 4.0, 18.0));
             painter.rect_filled(p_tag, 3.0, theme::BG_RAISED);
-            painter.text(p_tag.center(), Align2::CENTER_CENTER, format!("{hp:.2}"), FontId::monospace(10.0), theme::TEXT);
+            painter.text(p_tag.center(), Align2::CENTER_CENTER, format!("{hp:.2}"), theme::font_numbers(theme::FONT_SMALL), theme::TEXT);
 
             let approx_idx = (right_idx as f32 - (plot.max.x - pos.x) / chart.bar_px).round() as isize;
             if approx_idx >= start_i as isize && approx_idx <= end_i as isize {
@@ -688,7 +687,7 @@ pub fn render_chart(
                         t_tag.center(),
                         Align2::CENTER_CENTER,
                         dt.format("%m-%d %H:%M").to_string(),
-                        FontId::monospace(10.0),
+                        theme::font_numbers(theme::FONT_SMALL),
                         theme::TEXT,
                     );
                 }
@@ -709,7 +708,7 @@ pub fn render_chart(
         e20[hud_idx],
         e50[hud_idx]
     );
-    let galley = plot_painter.layout_no_wrap(hud_text, FontId::monospace(10.5), theme::TEXT);
+    let galley = plot_painter.layout_no_wrap(hud_text, theme::font_numbers(theme::FONT_SMALL), theme::TEXT);
     let hud_w = (galley.size().x + 16.0).min(plot.width() - 16.0);
     let hud_bg = Rect::from_min_size(Pos2::new(plot.min.x + 8.0, plot.min.y + 6.0), Vec2::new(hud_w, 22.0));
     plot_painter.rect_filled(hud_bg, 4.0, Color32::from_rgba_unmultiplied(8, 10, 15, 215));
@@ -718,4 +717,48 @@ pub fn render_chart(
         galley,
         theme::TEXT,
     );
+}
+
+impl ChartState {
+    /// Back to the latest bars at the default zoom (R, double-click, "Go to latest").
+    pub fn reset_view(&mut self) {
+        self.right_offset_bars = 10.0;
+        self.bar_px = 9.0;
+    }
+}
+
+/// Timeframe labels, in toolbar order.
+pub const TIMEFRAME_LABELS: [(&str, &str); 7] =
+    [("M1", "1m"), ("M5", "5m"), ("M15", "15m"), ("M30", "30m"), ("H1", "1h"), ("H4", "4h"), ("D1", "1D")];
+
+/// The chart toolbar (40 px): "Each candle =" timeframes, overlay toggles, "Go to latest".
+/// Phase 2 rebuilds it (EMA menu, legend toggle).
+pub fn render_toolbar(ui: &mut egui::Ui, chart: &mut ChartState) {
+    use crate::ui::topbar::toggle_chip;
+    use egui::RichText;
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(RichText::new("Each candle =").color(theme::TEXT_MUTED));
+        for (tf, label) in TIMEFRAME_LABELS {
+            let selected = chart.tf == tf;
+            let text = RichText::new(label).color(if selected { theme::TEXT_ON_ACCENT } else { theme::TEXT_SECONDARY });
+            let btn = egui::Button::new(text).fill(if selected { theme::GOLD } else { theme::BG_RAISED });
+            if ui.add(btn).clicked() {
+                chart.tf = tf.to_string();
+            }
+        }
+        ui.add_space(theme::SPACE_M);
+        let o = &mut chart.overlays;
+        toggle_chip(ui, "EMA", &mut o.show_ema, theme::EMA20);
+        toggle_chip(ui, "15m EMA", &mut o.show_m15_ema, theme::EMA50);
+        toggle_chip(ui, "VWAP", &mut o.show_vwap, theme::VWAP);
+        toggle_chip(ui, "Levels", &mut o.show_levels, theme::UP);
+        toggle_chip(ui, "Sessions", &mut o.show_sessions, theme::GOLD);
+        toggle_chip(ui, "News", &mut o.show_news, theme::NEWS_BIG);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Go to latest").on_hover_text("Back to the newest candles (R)").clicked() {
+                chart.reset_view();
+            }
+        });
+    });
 }

@@ -19,6 +19,7 @@ pub const CHART_GRID: Color32 = Color32::from_rgb(0x16, 0x1b, 0x23);
 /// Hover fill for interactive surfaces.
 pub const BG_HOVER: Color32 = mix(BG_RAISED, TEXT, 0.06);
 /// Blocked-section scrim: BG_BASE at 80% (premultiplied).
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(10, 12, 16, 204);
 
 // ---------------------------------------------------------------------------------------------
@@ -52,6 +53,7 @@ pub const EMA50: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x3e);
 /// VWAP keeps the old violet; the design names no colour for it.
 pub const VWAP: Color32 = Color32::from_rgb(0xb3, 0x8b, 0xf5);
 pub const NEWS_BIG: Color32 = Color32::from_rgb(0xa8, 0x55, 0xf7);
+#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub const NEWS_MEDIUM: Color32 = Color32::from_rgb(0xfa, 0xcc, 0x15);
 
 /// `a` moved towards `b` by `t` (0..1), opaque.
@@ -96,6 +98,7 @@ pub fn font_numbers(size: f32) -> FontId {
 pub const SPACE_XS: f32 = 4.0;
 pub const SPACE_S: f32 = 8.0;
 pub const SPACE_M: f32 = 12.0;
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub const SPACE_L: f32 = 16.0;
 pub const CARD_PADDING: i8 = 14;
 pub const RADIUS_S: u8 = 6;
@@ -231,6 +234,7 @@ pub fn fmt_price(v: f64) -> String {
 }
 
 /// An order level (entry, TP, SL), 3 dp as the old app: `3,773.460`.
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn fmt_level(v: f64) -> String {
     fmt_number(v, 3, Sign::NegativeOnly, "")
 }
@@ -246,6 +250,7 @@ pub fn fmt_signed_money(v: f64) -> String {
 }
 
 /// A signed number, 2 dp: `+1.25` / `−1,234.50`.
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn fmt_signed(v: f64) -> String {
     fmt_number(v, 2, Sign::Always, "")
 }
@@ -264,6 +269,7 @@ pub fn fmt_duration(secs: i64) -> String {
 
 /// Splits `total` into whole `big` units and the remainder rounded to `small` units, carrying a
 /// remainder that rounds up to a whole `big` unit (1h 59m 40s is `2h`, never `1h 60m`).
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 fn split_rounded(total: i64, big: i64, small: i64) -> (i64, i64) {
     let mut whole = total / big;
     let mut rest = ((total % big) as f64 / small as f64).round() as i64;
@@ -275,6 +281,7 @@ fn split_rounded(total: i64, big: i64, small: i64) -> (i64, i64) {
 }
 
 /// Short duration, as the old app's history "held": `45s`, `12m`, `1h 5m`, `2d 3h`.
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn fmt_duration_short(secs: i64) -> String {
     let s = secs.max(0);
     if s < 60 {
@@ -297,6 +304,7 @@ pub fn fmt_duration_short(secs: i64) -> String {
 }
 
 /// Age, as the old app's order rows: `5m ago`, `1h 20m ago`, `2d ago` (at least `1m ago`).
+#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn fmt_age(elapsed_secs: i64) -> String {
     let s = elapsed_secs.max(0);
     if s < 3600 {
@@ -308,55 +316,6 @@ pub fn fmt_age(elapsed_secs: i64) -> String {
         return format!("{h}h {m}m ago");
     }
     format!("{}d ago", s / 86_400)
-}
-
-// --- Legacy frame and shape helpers, moved to `ui::widgets` in the next step. ---
-
-pub fn card_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .corner_radius(CornerRadius::same(RADIUS_M))
-        .inner_margin(Margin::same(10))
-}
-
-pub fn tinted_frame(fill: Color32, border: Color32) -> egui::Frame {
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(RADIUS_M))
-        .inner_margin(Margin::same(10))
-}
-
-pub fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
-    egui::Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.45)))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).color(fg).size(FONT_SMALL).strong());
-        });
-}
-
-pub fn dot(ui: &mut egui::Ui, color: Color32, radius: f32) -> egui::Response {
-    let size = (radius * 2.0 + 2.0).max(8.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), radius, color);
-    resp
-}
-
-pub fn diamond(ui: &mut egui::Ui, color: Color32, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let c = rect.center();
-    let r = size * 0.45;
-    let pts = vec![
-        egui::pos2(c.x, c.y - r),
-        egui::pos2(c.x + r, c.y),
-        egui::pos2(c.x, c.y + r),
-        egui::pos2(c.x - r, c.y),
-    ];
-    ui.painter().add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
 #[cfg(test)]

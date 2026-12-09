@@ -1,210 +1,137 @@
+//! The top strip (56 px): market facts in fixed-width slots. Phase 1 moves today's items here
+//! as they were; Phase 5 rebuilds the strip per the design (24h, Today, Week, Spread, ...).
+
 use crate::discipline::GuardStateKind;
-use crate::engine::{LiveSnapshot, TIMEFRAMES};
+use crate::engine::{Engine, LiveSnapshot};
 use crate::indicators::SessionQuality;
-use crate::ui::chart::ChartState;
 use crate::ui::cockpit::DeskTab;
 use crate::ui::theme;
-use egui::{Color32, RichText};
+use crate::ui::widgets::{self, slot};
+use egui::{Align2, Color32, Layout, Pos2, RichText, Vec2};
+use std::sync::Arc;
 
-pub fn render_topbar(
-    ui: &mut egui::Ui,
-    snap: &LiveSnapshot,
-    chart: &mut ChartState,
-    active_tab: &mut DeskTab,
-) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+const BRAND_W: f32 = 132.0;
+const PRICE_W: f32 = 230.0;
+const SESSION_W: f32 = 190.0;
+const GUARD_W: f32 = 210.0;
 
-        // Brand + Live indicator (GPU vector shapes — zero missing glyph boxes)
-        let live_col = if snap.tick_live { theme::UP } else { theme::DOWN };
-        theme::diamond(ui, theme::GOLD, 12.0);
-        ui.label(RichText::new("AURUM").color(theme::GOLD).strong().size(14.0));
-        theme::dot(ui, live_col, 4.0).on_hover_text(if snap.tick_live {
-            "MT5 live prices connected"
-        } else {
-            "Disconnected from MetaTrader 5"
-        });
-
-        // Big live price or Open MT5 button when offline
-        if let Some(ref tick) = snap.tick {
-            ui.label(
-                RichText::new(format!("${:.2}", tick.bid))
-                    .monospace()
-                    .strong()
-                    .color(theme::TEXT)
-                    .size(16.0),
-            );
-            let spread = tick.ask - tick.bid;
-            let sp_col = if spread > snap.config.discipline.max_spread_warn {
-                theme::DOWN
-            } else {
-                theme::TEXT_MUTED
-            };
-            ui.label(RichText::new(format!("Sp ${spread:.2}")).monospace().size(11.0).color(sp_col));
-        } else if let Some(ref setup_msg) = snap.bootstrap_status {
-            theme::pill(ui, setup_msg, theme::GOLD, theme::WARNING_BG);
-        } else {
-            ui.label(RichText::new("MT5 Offline").size(11.5).color(theme::TEXT_MUTED));
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Open MT5").size(10.5).color(theme::GOLD))
-                        .fill(theme::BG_RAISED),
-                )
-                .on_hover_text("Launch MetaTrader 5 terminal")
-                .clicked()
-            {
-                crate::mt5::launch_mt5_terminal();
-            }
-        }
-
-        ui.separator();
-
-        // Session Quality Pill
-        if let Some(ref radar) = snap.radar {
-            let (fg, bg) = match radar.session.quality {
-                SessionQuality::Prime => (theme::UP, theme::UP_BG),
-                SessionQuality::Normal => (theme::EMA20, Color32::from_rgb(14, 34, 52)),
-                SessionQuality::Caution => (theme::WARNING, theme::WARNING_BG),
-                SessionQuality::Danger => (theme::DOWN, theme::DOWN_BG),
-            };
-            theme::pill(ui, &radar.session.label, fg, bg);
-        }
-
-        // Account HUD
-        if let Some(acct) = snap.desk.as_ref().and_then(|d| d.account.as_ref()) {
-            ui.separator();
-            ui.label(RichText::new("Bal").size(10.5).color(theme::TEXT_MUTED));
-            ui.label(
-                RichText::new(theme::fmt_money(acct.balance))
-                    .monospace()
-                    .strong()
-                    .color(theme::TEXT)
-                    .size(12.0),
-            );
-
-            ui.label(RichText::new("Eq").size(10.5).color(theme::TEXT_MUTED));
-            let eq_col = if acct.equity < acct.balance {
-                theme::DOWN
-            } else if acct.equity > acct.balance {
-                theme::UP
-            } else {
-                theme::TEXT
-            };
-            ui.label(
-                RichText::new(theme::fmt_money(acct.equity))
-                    .monospace()
-                    .strong()
-                    .color(eq_col)
-                    .size(12.0),
-            );
-
-            ui.label(RichText::new("Today").size(10.5).color(theme::TEXT_MUTED));
-            let td_col = if acct.realized_today > 0.0 {
-                theme::UP
-            } else if acct.realized_today < 0.0 {
-                theme::DOWN
-            } else {
-                theme::TEXT_SECONDARY
-            };
-            ui.label(
-                RichText::new(theme::fmt_signed_money(acct.realized_today))
-                    .monospace()
-                    .strong()
-                    .color(td_col)
-                    .size(12.0),
-            );
-        }
-
-        // Iron Guard Status Pill (clickable -> opens Guard tab)
-        if let Some(ref g) = snap.guard {
-            ui.separator();
-            let (label, fg, bg) = match g.state {
-                GuardStateKind::Open => (
-                    if let Some(fl) = g.peak_lock_floor {
-                        format!("GUARD · Floor +${fl:.0}")
-                    } else {
-                        "GUARD OPEN".into()
-                    },
-                    theme::UP,
-                    theme::UP_BG,
-                ),
-                GuardStateKind::TargetReached => (
-                    format!("TARGET HIT (+${:.0})", g.realized_today),
-                    theme::GOLD,
-                    theme::WARNING_BG,
-                ),
-                GuardStateKind::Cooldown => (
-                    format!("COOLDOWN {}", theme::fmt_duration(g.cooldown_remaining_secs)),
-                    theme::WARNING,
-                    theme::WARNING_BG,
-                ),
-                GuardStateKind::Locked => ("LOCKED TODAY".into(), theme::DOWN, theme::DOWN_BG),
-            };
-            let btn = egui::Button::new(RichText::new(label).color(fg).strong().size(11.0))
-                .fill(bg)
-                .stroke(egui::Stroke::new(1.0_f32, fg.gamma_multiply(0.6)));
-            if ui.add(btn).clicked() {
-                *active_tab = DeskTab::Guard;
-            }
-        }
-
-        // Right-aligned Timeframe & Overlay controls
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            for &tf in TIMEFRAMES.iter().rev() {
-                let selected = chart.tf == tf;
-                let lbl = match tf {
-                    "M1" => "1m",
-                    "M5" => "5m",
-                    "M15" => "15m",
-                    "M30" => "30m",
-                    "H1" => "1h",
-                    "H4" => "4h",
-                    _ => "1D",
+pub fn render_top_strip(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, active_tab: &mut DeskTab) {
+    let h = ui.available_height();
+    ui.spacing_mut().item_spacing.x = theme::SPACE_M;
+    ui.horizontal(|ui| {
+        slot(ui, "top.brand", Vec2::new(BRAND_W, h), |ui| brand(ui, snap.tick_live));
+        slot(ui, "top.price", Vec2::new(PRICE_W, h), |ui| price(ui, engine, snap));
+        slot(ui, "top.session", Vec2::new(SESSION_W, h), |ui| {
+            if let Some(ref radar) = snap.radar {
+                let (fg, bg) = match radar.session.quality {
+                    SessionQuality::Prime => (theme::UP, theme::UP_BG),
+                    SessionQuality::Normal => (theme::TEXT_SECONDARY, theme::BG_RAISED),
+                    SessionQuality::Caution => (theme::WARNING, theme::WARNING_BG),
+                    SessionQuality::Danger => (theme::DOWN, theme::DOWN_BG),
                 };
-                let btn = egui::Button::new(
-                    RichText::new(lbl)
-                        .size(11.0)
-                        .strong()
-                        .color(if selected { Color32::BLACK } else { theme::TEXT_SECONDARY }),
-                )
-                .fill(if selected { theme::GOLD } else { theme::BG_RAISED });
-                if ui.add(btn).clicked() {
-                    chart.tf = tf.to_string();
-                }
+                ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
+                    widgets::pill(ui, &radar.session.label, fg, bg);
+                });
             }
-
-            ui.separator();
-
-            toggle_chip(ui, "News", &mut chart.overlays.show_news, theme::DOWN);
-            toggle_chip(ui, "Sess", &mut chart.overlays.show_sessions, theme::GOLD);
-            toggle_chip(ui, "Lvl", &mut chart.overlays.show_levels, theme::UP);
-            toggle_chip(ui, "VWAP", &mut chart.overlays.show_vwap, theme::VWAP);
-            toggle_chip(ui, "15m", &mut chart.overlays.show_m15_ema, theme::WARNING);
-            toggle_chip(ui, "EMA", &mut chart.overlays.show_ema, theme::EMA20);
         });
+        let spacer = ui.available_width() - GUARD_W - theme::SPACE_M;
+        ui.add_space(spacer.max(0.0));
+        slot(ui, "top.guard", Vec2::new(GUARD_W, h), |ui| guard_chip(ui, snap, active_tab));
     });
 }
 
-fn toggle_chip(ui: &mut egui::Ui, label: &str, flag: &mut bool, accent: Color32) {
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .size(10.5)
-            .color(if *flag { accent } else { theme::TEXT_MUTED }),
-    )
-    .fill(if *flag {
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 24)
+fn brand(ui: &mut egui::Ui, live: bool) {
+    let rect = ui.max_rect();
+    let cy = rect.center().y;
+    let painter = ui.painter();
+    widgets::diamond(painter, Pos2::new(rect.left() + 7.0, cy), 13.0, theme::GOLD);
+    painter.text(
+        Pos2::new(rect.left() + 20.0, cy),
+        Align2::LEFT_CENTER,
+        "Aurum",
+        theme::font_semibold(theme::FONT_TITLE + 2.0),
+        theme::GOLD,
+    );
+    let dot = Pos2::new(rect.left() + 86.0, cy);
+    painter.circle_filled(dot, 4.0, if live { theme::UP } else { theme::DOWN });
+    let hover = egui::Rect::from_center_size(dot, Vec2::splat(12.0));
+    ui.interact(hover, ui.id().with("live_dot"), egui::Sense::hover()).on_hover_text(if live {
+        "MT5 live prices connected"
     } else {
-        theme::BG_CARD
-    })
-    .stroke(egui::Stroke::new(
-        1.0_f32,
-        if *flag {
-            accent.gamma_multiply(0.6)
+        "Disconnected from MetaTrader 5"
+    });
+}
+
+fn price(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) {
+    ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
+        if let Some(ref tick) = snap.tick {
+            let spread = tick.ask - tick.bid;
+            let sp_col = if spread > snap.config.discipline.max_spread_warn { theme::DOWN } else { theme::TEXT_MUTED };
+            ui.vertical(|ui| {
+                ui.add_space(5.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new(theme::fmt_price(tick.bid)).font(theme::font_numbers(theme::FONT_PRICE)).color(theme::TEXT));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let small = theme::font_numbers(theme::FONT_SMALL);
+                    ui.label(RichText::new(format!("Ask {}", theme::fmt_price(tick.ask))).font(small.clone()).color(theme::TEXT_SECONDARY));
+                    ui.label(RichText::new(format!("· Spread {spread:.2}")).font(small).color(sp_col));
+                });
+            });
+        } else if let Some(ref setup_msg) = snap.bootstrap_status {
+            widgets::pill(ui, setup_msg, theme::GOLD, theme::GOLD_BG);
         } else {
-            theme::BORDER
-        },
-    ));
+            ui.label(RichText::new("MT5 offline").color(theme::TEXT_MUTED));
+            if ui
+                .add(egui::Button::new(RichText::new("Open MT5").color(theme::GOLD)))
+                .on_hover_text("Launch MetaTrader 5 terminal")
+                .clicked()
+            {
+                let _ = engine.launch_mt5_terminal();
+            }
+        }
+    });
+}
+
+fn guard_chip(ui: &mut egui::Ui, snap: &LiveSnapshot, active_tab: &mut DeskTab) {
+    let Some(ref g) = snap.guard else { return };
+    let (label, fg, bg) = match g.state {
+        GuardStateKind::Open => (
+            match g.peak_lock_floor {
+                Some(fl) => format!("GUARD · Floor +${fl:.0}"),
+                None => "GUARD OPEN".into(),
+            },
+            theme::UP,
+            theme::UP_BG,
+        ),
+        GuardStateKind::TargetReached => (format!("TARGET HIT (+${:.0})", g.realized_today), theme::GOLD, theme::GOLD_BG),
+        GuardStateKind::Cooldown => (
+            format!("COOLDOWN {}", theme::fmt_duration(g.cooldown_remaining_secs)),
+            theme::WARNING,
+            theme::WARNING_BG,
+        ),
+        GuardStateKind::Locked => ("LOCKED TODAY".into(), theme::DOWN, theme::DOWN_BG),
+    };
+    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+        let btn = egui::Button::new(RichText::new(label).color(fg).font(theme::font_semibold(theme::FONT_SMALL)))
+            .fill(bg)
+            .stroke(egui::Stroke::new(1.0_f32, fg.gamma_multiply(0.6)))
+            .min_size(Vec2::new(GUARD_W, theme::CONTROL_H));
+        if ui.add(btn).clicked() {
+            *active_tab = DeskTab::Guard;
+        }
+    });
+}
+
+/// A toggle chip for the chart toolbar.
+pub fn toggle_chip(ui: &mut egui::Ui, label: &str, flag: &mut bool, accent: Color32) {
+    let btn = egui::Button::new(RichText::new(label).color(if *flag { accent } else { theme::TEXT_MUTED }))
+        .fill(if *flag {
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 24)
+        } else {
+            theme::BG_CARD
+        })
+        .stroke(egui::Stroke::new(1.0_f32, if *flag { accent.gamma_multiply(0.6) } else { theme::BORDER }));
     if ui.add(btn).clicked() {
         *flag = !*flag;
     }

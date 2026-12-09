@@ -1,6 +1,7 @@
 pub mod chart;
 pub mod cockpit;
 pub mod fonts;
+pub mod shell;
 pub mod theme;
 pub mod topbar;
 pub mod widgets;
