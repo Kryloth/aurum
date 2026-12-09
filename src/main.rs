@@ -35,6 +35,11 @@ struct Args {
     dump_frame: Option<String>,
     /// `--tab trade|history|guard|market|news|settings`.
     tab: Option<DeskTab>,
+    /// `--tf 1m|5m|15m|30m|1h|4h|1D` (or `M1` .. `D1`): the chart timeframe.
+    tf: Option<String>,
+    /// `--demo-chart spacing=12,offset=-300,price=3760:3790,pointer=600:400`: a zoomed, panned
+    /// or manual-price view and a pointer position, for screenshots.
+    demo_chart: Option<DemoChart>,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -63,6 +68,16 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 let v = value(arg, &mut it)?;
                 out.tab = Some(DeskTab::from_id(&v).ok_or_else(|| format!("--tab {v}: unknown tab"))?);
             }
+            "--tf" => {
+                let v = value(arg, &mut it)?;
+                let tf = ui::chart::TIMEFRAME_LABELS.iter().find(|(id, label)| *id == v || *label == v);
+                out.tf = Some(tf.ok_or_else(|| format!("--tf {v}: use 1m, 5m, 15m, 30m, 1h, 4h or 1D"))?.0.to_string());
+            }
+            "--demo-chart" => {
+                let v = value(arg, &mut it)?;
+                out.demo_chart = Some(DemoChart::parse(&v).map_err(|e| format!("--demo-chart {v}: {e}"))?);
+                out.demo = out.demo.or(Some(DemoState::Normal));
+            }
             // Stop on anything unknown: falling through would start the live engine.
             other => return Err(format!("unknown argument {other}")),
         }
@@ -70,15 +85,65 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(out)
 }
 
+/// The chart view `--demo-chart` asks for; a key left out keeps its default (spacing 6 px,
+/// offset 8 bars, price auto, no pointer).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct DemoChart {
+    /// Bar spacing in px.
+    spacing: Option<f32>,
+    /// Right offset in bars (negative: scrolled into history).
+    offset: Option<f32>,
+    /// A manual price range `lo:hi`.
+    price: Option<(f64, f64)>,
+    /// Pointer position `x:y` in window points (the crosshair and HUD follow it).
+    pointer: Option<(f32, f32)>,
+}
+
+impl DemoChart {
+    fn parse(s: &str) -> Result<Self, String> {
+        let num = |v: &str| v.parse::<f64>().map_err(|_| format!("{v} is not a number"));
+        let pair = |v: &str| -> Result<(f64, f64), String> {
+            let (a, b) = v.split_once(':').ok_or_else(|| format!("{v}: use a:b"))?;
+            Ok((num(a)?, num(b)?))
+        };
+        let mut out = Self::default();
+        for part in s.split(',') {
+            let (key, v) = part.split_once('=').ok_or_else(|| format!("{part}: use key=value"))?;
+            match key {
+                "spacing" => out.spacing = Some(num(v)? as f32),
+                "offset" => out.offset = Some(num(v)? as f32),
+                "price" => {
+                    let (lo, hi) = pair(v)?;
+                    if lo >= hi {
+                        return Err("price needs lo:hi with lo below hi".into());
+                    }
+                    out.price = Some((lo, hi));
+                }
+                "pointer" => out.pointer = Some(pair(v).map(|(x, y)| (x as f32, y as f32))?),
+                other => return Err(format!("unknown key {other}")),
+            }
+        }
+        Ok(out)
+    }
+}
+
 struct AurumApp {
     engine: Arc<Engine>,
     shell: Shell,
     dump_frame_path: Option<String>,
+    /// `--demo-chart pointer=x:y`: the pointer is held there on every frame.
+    demo_pointer: Option<egui::Pos2>,
     frame_count: u32,
     screenshot_requested: bool,
 }
 
 impl eframe::App for AurumApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(p) = self.demo_pointer {
+            raw_input.events.push(egui::Event::PointerMoved(p));
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_count = self.frame_count.saturating_add(1);
         if let Some(ref out_path) = self.dump_frame_path {
@@ -148,7 +213,23 @@ fn main() -> eframe::Result<()> {
     if let Some(tab) = args.tab {
         ui_state.tab = tab.id().into();
     }
-    let shell = Shell::new(ui_state, args.demo_open);
+    if let Some(tf) = &args.tf {
+        ui_state.timeframe = tf.clone();
+    }
+    let mut shell = Shell::new(ui_state, args.demo_open);
+    if let Some(view) = args.demo_chart {
+        let candles = engine.select_timeframe(&shell.chart.tf);
+        let time = ui::chart::scale::TimeScale {
+            bar_spacing: view.spacing.unwrap_or(6.0),
+            right_offset: view.offset.unwrap_or(ui::chart::scale::LATEST_RIGHT_OFFSET),
+        };
+        let price = match view.price {
+            Some((lo, hi)) => ui::chart::scale::PriceScale::Manual { lo, hi },
+            None => ui::chart::scale::PriceScale::Auto,
+        };
+        shell.chart.set_view(time, price, &candles);
+    }
+    let demo_pointer = args.demo_chart.and_then(|v| v.pointer).map(|(x, y)| egui::pos2(x, y));
     let title = if engine.is_demo() { "Aurum — Gold Trading Desk (demo)" } else { "Aurum — Gold Trading Desk" };
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -180,6 +261,7 @@ fn main() -> eframe::Result<()> {
                 engine,
                 shell,
                 dump_frame_path,
+                demo_pointer,
                 frame_count: 0,
                 screenshot_requested: false,
             }))
@@ -220,5 +302,21 @@ mod tests {
         assert!(parse(&["--dump-frame", "--demo"]).is_err());
         assert!(parse(&["--demo-open", "nowhere"]).is_err());
         assert!(parse(&["stray"]).is_err());
+        assert!(parse(&["--tf", "2m"]).is_err());
+        assert!(parse(&["--demo-chart", "zoom=3"]).is_err());
+        assert!(parse(&["--demo-chart", "price=3790:3760"]).is_err());
+        assert!(parse(&["--demo-chart", "spacing=wide"]).is_err());
+    }
+
+    #[test]
+    fn chart_screenshot_flags_parse_and_mean_demo() {
+        assert_eq!(parse(&["--tf", "15m"]).unwrap().tf.as_deref(), Some("M15"));
+        assert_eq!(parse(&["--tf", "D1"]).unwrap().tf.as_deref(), Some("D1"));
+        let a = parse(&["--demo-chart", "spacing=12,offset=-300,price=3760:3790.5,pointer=600:400"]).unwrap();
+        assert_eq!(a.demo, Some(DemoState::Normal));
+        assert_eq!(
+            a.demo_chart,
+            Some(DemoChart { spacing: Some(12.0), offset: Some(-300.0), price: Some((3760.0, 3790.5)), pointer: Some((600.0, 400.0)) })
+        );
     }
 }
