@@ -231,7 +231,7 @@ impl Shell {
         self.dock_height = dock.response.rect.height();
         SlotRegistry::record(ui.ctx(), "dock", dock.response.rect);
 
-        let preview = self.order_preview();
+        let preview = self.order_preview(snap);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::BG_BASE))
             .show_inside(ui, |ui| {
@@ -261,11 +261,15 @@ impl Shell {
             });
     }
 
-    fn order_preview(&self) -> Option<OrderPreview> {
+    /// The armed ticket as the chart previews it: the lots the order would go out with (none
+    /// when the ticket would refuse them), so the preview's levels are the order's real ones.
+    fn order_preview(&self, snap: &LiveSnapshot) -> Option<OrderPreview> {
         let c = &self.cockpit;
+        let step = snap.desk.as_ref().and_then(|d| d.spec.as_ref()).map_or(0.01, |s| s.volume_step);
+        let lots = c.order_lots(step)?;
         c.ticket_armed.then(|| OrderPreview {
             buy: c.side_buy,
-            lots: c.lots_str.trim().parse::<f64>().unwrap_or(0.05),
+            lots,
             target_usd: if c.use_tp { c.tp_str.trim().parse::<f64>().ok() } else { None },
             stop_usd: if c.use_sl { c.sl_str.trim().parse::<f64>().ok() } else { None },
         })
@@ -524,6 +528,25 @@ mod tests {
     use crate::ui::test_support::Harness;
 
     const NOW: i64 = 1_796_800_000; // 2026-12-09 07:06 UTC
+
+    #[test]
+    fn the_preview_uses_the_lots_the_order_would_send() {
+        let snap = demo::snapshot(DemoState::Normal, NOW);
+        let mut shell = Shell::new(UiState::default(), Some(OpenAtStart::Ticket));
+        shell.cockpit.tp_str = "25".into();
+        // 0.057 lots: the order goes out as 0.06 (step 0.01, half up), so its target sits at
+        // the ask 3,773.60 + 25 / (0.06 x 100) = 3,777.7667, snapped to 3,777.77.
+        shell.cockpit.lots_str = "0.057".into();
+        let p = shell.order_preview(&snap).expect("armed with valid lots");
+        assert_eq!(p.lots, 0.06);
+        let level = crate::order_math::level_for_amount(true, p.lots, 3773.60, 25.0, crate::order_math::Level::Target, 100.0, 0.01);
+        assert!((level - 3777.77).abs() < 1e-9, "{level}");
+        // Lots the ticket would refuse draw no preview at all.
+        for bad in ["", "abc", "0", "-0.05"] {
+            shell.cockpit.lots_str = bad.into();
+            assert_eq!(shell.order_preview(&snap), None, "lots {bad:?}");
+        }
+    }
 
     /// How much data the sample carries.
     #[derive(Debug, Clone, Copy)]

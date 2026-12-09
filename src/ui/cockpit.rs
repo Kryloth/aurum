@@ -116,6 +116,16 @@ impl CockpitState {
         }
     }
 
+    /// The lots an order from the ticket goes out with: the typed lots snapped half up to the
+    /// broker's volume step, or `None` when they are not a positive number (the ticket refuses
+    /// to send). The chart's preview uses the same figure, so it shows the real levels.
+    pub fn order_lots(&self, volume_step: f64) -> Option<f64> {
+        let raw = self.lots_str.trim().parse::<f64>().ok()?;
+        (volume_step > 0.0 && raw > 0.0)
+            .then(|| (((raw / volume_step) + 0.5).floor() * volume_step * 1e8).round() / 1e8)
+            .filter(|v| *v > 0.0)
+    }
+
     /// Brings the shared settings draft in line with the live config (call every frame).
     pub fn sync_draft(&mut self, snap: &LiveSnapshot) {
         self.draft
@@ -463,12 +473,7 @@ fn render_trade_tab(
                     .and_then(|d| d.spec.as_ref())
                     .map(|s| s.value_per_lot)
                     .unwrap_or(100.0);
-                let raw_vol = state.lots_str.trim().parse::<f64>().unwrap_or(0.0);
-                let snapped_vol = if step > 0.0 && raw_vol > 0.0 {
-                    (((raw_vol / step) + 0.5).floor() * step * 1e8).round() / 1e8
-                } else {
-                    0.0
-                };
+                let snapped_vol = state.order_lots(step).unwrap_or(0.0);
                 let tp_val = if state.use_tp {
                     state.tp_str.trim().parse::<f64>().ok().filter(|&v| v > 0.0)
                 } else {
