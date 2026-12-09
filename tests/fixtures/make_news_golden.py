@@ -13,7 +13,7 @@ Reactions (`reactions_golden.json`): the old `analytics.compute_event_reactions`
 rules forbid installing them). So this file carries a line-for-line transliteration of those three
 into plain Python (`_Series`, `compute_reactions`, `stats`, `_dist` below), keeping pandas'
 semantics: NaN skipped, sums as numpy adds them (`_np_sum`), `quantile` with numpy's linear
-interpolation (`_lerp`), `std(ddof=0)`,
+interpolation (`_lerp`) for p10/p90, `median` as the mean of the middle two, `std(ddof=0)`,
 comparisons with NaN false. The input candles and events are generated here (fixed seed) and
 written into the fixture, so the Rust test reads the same data.
 """
@@ -258,6 +258,12 @@ def _quantile(sorted_v, p):
     return _lerp(sorted_v[lo], sorted_v[hi], idx - lo)
 
 
+def _median(sorted_v):
+    # pandas' Series.median(): the middle value, or the mean of the middle two.
+    m = len(sorted_v) // 2
+    return sorted_v[m] if len(sorted_v) % 2 else (sorted_v[m - 1] + sorted_v[m]) / 2
+
+
 def _dist(values):
     v = [x for x in values if not isnan(x)]
     if not v:
@@ -267,10 +273,10 @@ def _dist(values):
     return {
         "n": len(v),
         "mean": round(float(_np_sum(v) / len(v)), 2),
-        "median": round(float(_quantile(s, 0.5)), 2),
+        "median": round(float(_median(s)), 2),
         "p10": round(float(_quantile(s, 0.1)), 2),
         "p90": round(float(_quantile(s, 0.9)), 2),
-        "median_abs": round(float(_quantile(a, 0.5)), 2),
+        "median_abs": round(float(_median(a)), 2),
         "pct_up": round(float(sum(1 for x in v if x > 0) / len(v) * 100), 1),
     }
 

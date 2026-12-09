@@ -281,6 +281,17 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
     lerp(sorted[lo], sorted[hi], idx - lo as f64)
 }
 
+/// The median of sorted values, as pandas' `median`: the middle one, or the mean of the middle
+/// two (not `quantile(0.5)`, whose lerp can differ in the last bit).
+fn median(sorted: &[f64]) -> f64 {
+    let m = sorted.len() / 2;
+    if sorted.len() % 2 == 1 {
+        sorted[m]
+    } else {
+        (sorted[m - 1] + sorted[m]) / 2.0
+    }
+}
+
 /// The distribution of the values that are there (`_dist`); `None` when none are.
 pub fn dist(values: impl IntoIterator<Item = Option<f64>>) -> Option<Dist> {
     let v: Vec<f64> = values.into_iter().flatten().collect();
@@ -295,10 +306,10 @@ pub fn dist(values: impl IntoIterator<Item = Option<f64>>) -> Option<Dist> {
     Some(Dist {
         n,
         mean: round_dp(np_sum(v.iter().copied()) / n as f64, 2),
-        median: round_dp(quantile(&sorted, 0.5), 2),
+        median: round_dp(median(&sorted), 2),
         p10: round_dp(quantile(&sorted, 0.1), 2),
         p90: round_dp(quantile(&sorted, 0.9), 2),
-        median_abs: round_dp(quantile(&sizes, 0.5), 2),
+        median_abs: round_dp(median(&sizes), 2),
         pct_up: round_dp(v.iter().filter(|x| **x > 0.0).count() as f64 / n as f64 * 100.0, 1),
     })
 }
@@ -468,5 +479,14 @@ mod tests {
         assert_eq!(dist([None, None]), None);
         // Zero is not up: 1 of 3, 33.3%.
         assert_eq!(dist([Some(0.0), Some(1.0), Some(-1.0)]).unwrap().pct_up, 33.3);
+    }
+
+    #[test]
+    fn an_even_count_has_the_mean_of_the_middle_two_as_its_median() {
+        // pandas' median is (a + b) / 2: -0.621 and -0.229 give -0.425, whose nearest double
+        // lies just above it, so it rounds to -0.42 (sizes: 0.42 the same way). numpy's quantile
+        // lerp gives -0.42500000000000004, which would round to -0.43.
+        let d = dist([Some(-0.621), Some(-0.229)]).unwrap();
+        assert_eq!((d.median, d.median_abs), (-0.42, 0.42));
     }
 }
