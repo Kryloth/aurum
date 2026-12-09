@@ -475,11 +475,13 @@ mod tests {
         assert_eq!(engine.set_position_sltp(51_000_100, Some(3760.0), None), refused);
         assert_eq!(engine.lock_for_today(None), refused);
         assert_eq!(engine.try_override_lock("I ACCEPT THE RISK"), refused);
-        assert_eq!(engine.done_for_today(true), refused);
+        // `false`: if the demo refusal ever regressed, `true` would kill the developer's real
+        // MetaTrader 5 terminal. For the same reason this test does not call
+        // `launch_mt5_terminal` or `trigger_install_services`, which act on this machine directly;
+        // they share the same `ensure_live()` refusal as every action above.
+        assert_eq!(engine.done_for_today(false), refused);
         assert_eq!(engine.save_new_config(AppConfig::default()), refused);
         assert_eq!(engine.set_history_days(30), refused);
-        assert_eq!(engine.trigger_install_services(), refused);
-        assert_eq!(engine.launch_mt5_terminal(), refused);
         assert_eq!(engine.save_ui_state(&crate::config::UiState::default()), refused);
         // Nothing changed, and the bridge itself refuses before starting any process.
         assert!(!engine.state.read().busy_trade);
