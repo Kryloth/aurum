@@ -340,7 +340,8 @@ Minor findings left (from the Phase 2 review):
 - `ChartOutput` gained `wants_range: Option<(from, to)>`; the shell calls
   `engine.ensure_range` (its `expect(dead_code)` is gone).
 - `ChartAction`: `SetPositionSltp { tickets, sl, tp }` (one price for every position on a merged
-  line; the shell calls `set_position_sltp` per ticket), `SetTicketAmount { level, dollars }`
+  line; the shell calls `engine.set_positions_sltp`, one notice for all; see the fix pass),
+  `SetTicketAmount { level, dollars }`
   (`CockpitState::set_amount`), `Refused(text)` (shell: `engine.set_notice(text, true)`),
   `ClearSpan`.
 - `cockpit::render_tab` and `render_orders` take `&mut Option<ChartFocus>`; dock rows (gold
@@ -351,11 +352,11 @@ Minor findings left (from the Phase 2 review):
 
 ### Behaviour worth knowing
 
-- Sessions show on 1m-1h (hidden on 4h and 1D, where a session is a sliver of one candle).
-  Layout from the plot top: HUD (8), "Now" chip (36), caption rows (70, 86), cards from
+- Sessions show on every timeframe (since the fix pass; a session too narrow for its name gets
+  no caption row). Layout from the plot top: HUD (8), "Now" chip (36), caption rows (70, 86), cards from
   `sessions::BELOW_CAPTIONS` (100). The day readout card sits there at the left.
-- Order tags sit at the plot's right edge, prices on the axis (3 dp); tags that would overlap
-  are pushed down (both columns), so a merged or nearby line never hides another. Draggable tags
+- Order tags sit at the plot's right edge, prices on the axis (3 dp); both columns are stacked
+  by `labels::stack` (see the fix pass), so a merged or nearby line never hides another. Draggable tags
   carry three grip bars. Only positions move: a merged line with pending orders on it moves its
   positions only; a line with only pending orders has no grip.
 - Dragging: the line follows the pointer (keeping where it was grabbed), snapped to the tick;
@@ -399,3 +400,44 @@ Minor findings left (from the Phase 2 review):
 - The plan says EMA/VWAP/levels "as tagged lines"; only the four high/low levels carry tags
   (EMA values are in the HUD, as the old app had no EMA labels).
 - `ChartAction::SetPositionSltp` carries a ticket list (merged lines), not one ticket.
+
+### Fix pass after the Phase 3 review (1f465f8..011807c)
+
+- **Label board** (`src/ui/chart/labels.rs`, `ChartFrame::labels`). Every price-axis tag goes
+  through `f.axis_tag(..)` or `f.labels.axis_tag(AxisTag {..})`: bid (with countdown), ask,
+  crosshair, order lines, levels, ladder are one column, stacked by `stack` (weighted 1-D
+  push-apart: `WEIGHT_TAG` 1, ask 4, bid `WEIGHT_PRICE` 8, a dragged line `WEIGHT_HELD` 20, the
+  crosshair `WEIGHT_POINTER` 200, so it stays at the pointer) and painted last, above the grid's
+  price labels; a grid label under a tag is skipped. Tags far from free room drift from their
+  price (as on TradingView); the line itself stays exact.
+- In-plot order of `render_chart` / `overlays::paint_over`: lines (series, levels, day fit,
+  order lines, news, bid/ask, crosshair) -> furniture that reserves its rect (HUD via
+  `hud_rect`, "Now" chip, readout card) -> labels by priority: right-edge column (order tags +
+  "Buy (ask)", `orders::column`), session captions (name in the middle or the first free place
+  along it, rule broken around anything placed: `free_spans`), level names (`place_along`, slid
+  right past the chip/card), day-fit labels and the zone amount (`place` with up/down
+  candidates). A label with no free place is left out. **Phase 4's news names, dots and banner
+  must take their places from `f.labels` the same way** (news.rs still paints freely).
+- Grips: `Drag::Pressed` until the pointer moves `DRAG_START_PX` (4 px) — egui starts a
+  drag-only widget's drag on the press, so a click used to end a "drag" and send a modify per
+  position. A drop asks only for positions whose level changes after tick snapping (`None` when
+  none do); a preview drop that keeps the amount sets nothing.
+- A focused order is left out of the merge: its own TP (gold) and SL (2 px) are lines whose grips
+  move only it; the others stay merged ("TP ×N" moves all N when nothing is focused).
+- Draggable lines off the visible price range keep their tag, pinned to the plot edge, so they
+  can be grabbed and a drag past the edge goes on (the tag reads the landing price). The auto
+  price range is not stretched to them (stretching it during a drag would grow it every frame the pointer sits past the edge; not built).
+- `Engine::set_positions_sltp(tickets, sl, tp)` replaced `set_position_sltp`: one background
+  run, requests one after another, one notice from `sltp_notice` ("Moved TP on 2 positions." /
+  "Moved TP on 1 of 2 — #51000101: Invalid stops"). The bridge answers 10025 "No changes" on
+  `modify_sltp` as success (placement keeps its strict check).
+- `ensure_range` asks are keyed on the selection (`RangeAsked`: zoom key + generation), retried
+  after 10 s, then doubling to 5 minutes.
+- `CockpitState::order_lots(volume_step)` is the one half-up lots snap; the ticket and the
+  preview both use it, and invalid lots draw no preview. **Phase 6's ticket keeps using it.**
+- The 15m EMA applies the live bid with `candles::live_bar` (a new 15m bar once the last
+  closed), as the old `liveEmaRead`.
+- Readout card: the candle count is its own row; the footer is "High $x · low $y".
+- Sessions on 1D at the widest zoom: `bands` over 414 days took 13 ms in a debug build (called
+  twice a frame); release not measured.
+- Screenshots: only through `tools/hidden-shot.ps1` (plan, Global constraints).
