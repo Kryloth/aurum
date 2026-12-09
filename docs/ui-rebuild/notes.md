@@ -111,3 +111,19 @@ Interfaces, names and deviations each phase leaves for the next.
   the old JS did not.
 - `Mt5Bridge` gained a `disabled` flag checked in `call` and `spawn_proc` (defence in depth for
   demo mode). No other bridge or Iron Guard behaviour changed.
+
+## Phase 1 review (main session)
+
+Fixed: unknown or malformed flags now exit 2 (ea7d1b3); `OpenAtStart::parse` returns `None` for an
+unknown id, so a phase that adds pop-overs must add their ids there. The demo refusal test no longer
+calls `done_for_today(true)`, `launch_mt5_terminal` or `trigger_install_services`.
+
+Minor findings left for later phases (from the Phase 1 review):
+- Phase 5: a pop-over closes on any press outside its own area, so a dropdown or area opened from
+  inside one (the "More" pop-over, menus) closes its parent. Handle child areas.
+- Phase 6: `widgets::overlay` swallows wheel scrolling, so the Trade tab cannot scroll as a whole
+  while the pointer is over the lock overlay on a short window. Let wheel events through.
+- Phase 4: the chart colours big news with `DOWN`; use `NEWS_BIG`.
+- Final pass: `fmt_duration_short` / `fmt_age` give "24h" and "24h 0m ago" (should roll to days);
+  the config write has no `sync_all` before the rename; shrinking the window overwrites the saved
+  dock height; an unknown saved timeframe leaves the chart empty (fall back to M1).
