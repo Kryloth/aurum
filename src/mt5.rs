@@ -683,18 +683,10 @@ impl Mt5Bridge {
         Some(tick)
     }
 
-    pub fn fetch_rates(
-        &self,
-        tf: &str,
-        start_utc: Option<i64>,
-        count: usize,
-    ) -> Result<Vec<Candle>, String> {
-        let args = if let Some(s) = start_utc {
-            json!({ "tf": tf, "start_utc": s })
-        } else {
-            json!({ "tf": tf, "count": count })
-        };
-        let val = self.call("rates", args)?;
+    /// Bars of `tf` opening in `from..=to` (UTC seconds), oldest first, through the bridge
+    /// `rates` command (`copy_rates_range`).
+    pub fn fetch_rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Vec<Candle>, String> {
+        let val = self.call("rates", json!({ "tf": tf, "start_utc": from, "end_utc": to }))?;
         let rows = val
             .get("rows")
             .and_then(|v| v.as_array())

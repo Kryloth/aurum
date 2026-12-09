@@ -1,0 +1,652 @@
+//! Candles for the chart (design "Settled after a builder's read", Architecture; parity A0.8,
+//! C2.4, C2.5).
+//!
+//! The engine owns a `CandleStore`: per timeframe, one contiguous run of bars from SQLite, with
+//! a generation number that changes whenever the run is replaced wholesale. The UI asks for
+//! more history with `CandleRequest`s sent over a channel; `serve` answers one from SQLite,
+//! then from the MetaTrader 5 bridge (`RatesSource`) for what SQLite lacks, and drops the reply
+//! if the run was replaced in the meantime. `catch_up` keeps SQLite current up to now and
+//! `backfill` walks it back to about two years. The snapshot carries the active timeframe and
+//! M15 as `Arc`s (`ChartCandles`), so a frame never copies the bars; the UI forms the live bar
+//! from the bid itself (`live_bar`).
+
+use crate::db::{Candle, Database};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Bars loaded per timeframe at start and after a wholesale reload (A0.8).
+pub const INITIAL_BARS: usize = 3000;
+/// Bars one "load older" request adds (A0.8).
+pub const OLDER_BATCH: usize = 2000;
+/// Most bars one "ensure range" request loads (A0.8).
+pub const RANGE_MAX_BARS: usize = 20_000;
+/// How far back `backfill` fills SQLite.
+pub const BACKFILL_DAYS: i64 = 730;
+/// Most bars asked of the bridge in one call, so a call never holds it for long.
+const CHUNK_BARS: i64 = 10_000;
+/// Slack for weekends and holidays when a window of N bars is turned into a time span.
+const WEEKEND_SECS: i64 = 3 * 86_400;
+
+/// Seconds per bar of a timeframe id (`M1` .. `D1`).
+pub fn tf_seconds(tf: &str) -> i64 {
+    match tf {
+        "M1" => 60,
+        "M5" => 300,
+        "M15" => 900,
+        "M30" => 1800,
+        "H1" => 3600,
+        "H4" => 14_400,
+        _ => 86_400,
+    }
+}
+
+/// Where candles come from when SQLite does not have them: the bridge's `rates` command.
+pub trait RatesSource {
+    /// Bars of `tf` opening in `from..=to` (UTC seconds), oldest first.
+    fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Vec<Candle>, String>;
+}
+
+impl RatesSource for crate::mt5::Mt5Bridge {
+    fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Vec<Candle>, String> {
+        self.fetch_rates_range(tf, from, to)
+    }
+}
+
+/// `base` and `incoming` merged by bar time, oldest first; where both hold a bar, `incoming`'s
+/// wins. `incoming` need not be sorted.
+pub fn merge(base: &[Candle], incoming: &[Candle]) -> Vec<Candle> {
+    let mut inc: Vec<&Candle> = incoming.iter().collect();
+    inc.sort_by_key(|c| c.time);
+    inc.dedup_by_key(|c| c.time);
+    let mut out = Vec::with_capacity(base.len() + inc.len());
+    let (mut i, mut j) = (0, 0);
+    while i < base.len() || j < inc.len() {
+        match (base.get(i), inc.get(j)) {
+            (Some(b), Some(n)) if b.time < n.time => {
+                out.push(b.clone());
+                i += 1;
+            }
+            (Some(b), Some(n)) if b.time == n.time => {
+                out.push((*n).clone());
+                i += 1;
+                j += 1;
+            }
+            (_, Some(n)) => {
+                out.push((*n).clone());
+                j += 1;
+            }
+            (Some(b), None) => {
+                out.push(b.clone());
+                i += 1;
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+    out
+}
+
+/// What a tick does to the newest bar (C2.5).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiveBar {
+    /// The tick falls inside the newest bar: this is that bar with the tick applied.
+    Update(Candle),
+    /// The tick opened a new bar after the newest one, at the previous close (so bars join
+    /// without a gap); empty slots in between are skipped.
+    Append(Candle),
+}
+
+/// The forming bar after a tick at `tick_time` with price `bid`, or `None` when there are no
+/// bars or the tick is older than the newest bar. New bars keep the series' own alignment
+/// (daily bars open at the broker's midnight, not UTC's).
+pub fn live_bar(bars: &[Candle], bar_secs: i64, tick_time: i64, bid: f64) -> Option<LiveBar> {
+    let last = bars.last()?;
+    if tick_time < last.time {
+        return None;
+    }
+    if tick_time < last.time + bar_secs {
+        return Some(LiveBar::Update(Candle {
+            high: last.high.max(bid),
+            low: last.low.min(bid),
+            close: bid,
+            ..last.clone()
+        }));
+    }
+    let open = last.close;
+    Some(LiveBar::Append(Candle {
+        time: last.time + (tick_time - last.time) / bar_secs * bar_secs,
+        open,
+        high: open.max(bid),
+        low: open.min(bid),
+        close: bid,
+        tick_volume: 0,
+        spread: last.spread,
+    }))
+}
+
+/// One timeframe's bars: a contiguous run, everything from `covered_from` to the newest bar
+/// loaded (there may be no bar at `covered_from` itself, e.g. a weekend).
+#[derive(Debug, Clone)]
+struct Series {
+    bars: Arc<Vec<Candle>>,
+    generation: u64,
+    covered_from: i64,
+    older_exhausted: bool,
+}
+
+impl Series {
+    fn new(bars: Vec<Candle>, generation: u64) -> Self {
+        let covered_from = bars.first().map_or(i64::MAX, |b| b.time);
+        Self { bars: Arc::new(bars), generation, covered_from, older_exhausted: false }
+    }
+
+    /// Where loading older bars would start (exclusive), or `None` when nothing is left to do:
+    /// for a plain "load older", when no older bars exist; for a range down to `floor`, when
+    /// the run already reaches it.
+    fn missing_before(&self, floor: Option<i64>) -> Option<i64> {
+        if self.bars.is_empty() {
+            return None; // nothing to extend: the live sync fills an empty run
+        }
+        match floor {
+            Some(f) if f >= self.covered_from => None,
+            None if self.older_exhausted => None,
+            _ => Some(self.covered_from),
+        }
+    }
+}
+
+/// The candles a frame draws: the active timeframe and M15 (for the 15m EMA and trend).
+#[derive(Debug, Clone)]
+pub struct ChartCandles {
+    pub tf: String,
+    /// Changes when the run is replaced wholesale; the chart resets its view when it does.
+    pub generation: u64,
+    pub bars: Arc<Vec<Candle>>,
+    pub m15: Arc<Vec<Candle>>,
+    /// No older bars exist anywhere; the chart stops asking.
+    pub older_exhausted: bool,
+}
+
+impl Default for ChartCandles {
+    fn default() -> Self {
+        Self { tf: "M1".into(), generation: 0, bars: Arc::default(), m15: Arc::default(), older_exhausted: false }
+    }
+}
+
+/// A request from the UI for more history of `tf`, valid only while `tf`'s run still has
+/// `generation`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CandleRequest {
+    /// About `OLDER_BATCH` bars before the oldest loaded one (scrolling left).
+    Older { tf: String, generation: u64 },
+    /// Every bar from `from` up to the loaded run, at most `RANGE_MAX_BARS` (a shaded day or a
+    /// focused trade). `to` is the end of the span the caller needs; the run stays contiguous,
+    /// so everything between `from` and the run is loaded anyway.
+    Range { tf: String, generation: u64, from: i64, to: i64 },
+}
+
+/// Every timeframe's run, and which one the chart shows.
+#[derive(Debug)]
+pub struct CandleStore {
+    series: HashMap<String, Series>,
+    active: String,
+    last_generation: u64,
+}
+
+impl Default for CandleStore {
+    fn default() -> Self {
+        Self { series: HashMap::new(), active: "M1".into(), last_generation: 0 }
+    }
+}
+
+impl CandleStore {
+    /// The newest `INITIAL_BARS` of each timeframe in `tfs`, from SQLite.
+    pub fn load(db: &Database, tfs: &[&str]) -> Self {
+        let mut store = Self::default();
+        for &tf in tfs {
+            store.replace(tf, db.get_candles(tf, None, None, INITIAL_BARS));
+        }
+        store
+    }
+
+    /// Replaces `tf`'s run wholesale (a new generation: replies to older requests are dropped).
+    pub fn replace(&mut self, tf: &str, bars: Vec<Candle>) {
+        self.last_generation += 1;
+        self.series.insert(tf.to_string(), Series::new(bars, self.last_generation));
+    }
+
+    /// Reloads every run from SQLite (after the symbol changed).
+    pub fn reload(&mut self, db: &Database) {
+        let tfs: Vec<String> = self.series.keys().cloned().collect();
+        for tf in tfs {
+            self.replace(&tf, db.get_candles(&tf, None, None, INITIAL_BARS));
+        }
+    }
+
+    /// Merges bars from the live sync (newest end) into `tf`'s run.
+    pub fn merge_newer(&mut self, tf: &str, rows: &[Candle]) {
+        if rows.is_empty() {
+            return;
+        }
+        match self.series.get_mut(tf) {
+            Some(s) if !s.bars.is_empty() => s.bars = Arc::new(merge(&s.bars, rows)),
+            _ => self.replace(tf, merge(&[], rows)),
+        }
+    }
+
+    pub fn select(&mut self, tf: &str) {
+        self.active = tf.to_string();
+    }
+
+    pub fn active(&self) -> &str {
+        &self.active
+    }
+
+    /// `tf`'s bars (empty if none).
+    pub fn bars(&self, tf: &str) -> Arc<Vec<Candle>> {
+        self.series.get(tf).map(|s| s.bars.clone()).unwrap_or_default()
+    }
+
+    /// `tf`'s generation (0 if it has no run).
+    pub fn generation(&self, tf: &str) -> u64 {
+        self.series.get(tf).map_or(0, |s| s.generation)
+    }
+
+    /// What the chart draws now.
+    pub fn view(&self) -> ChartCandles {
+        let s = self.series.get(&self.active);
+        ChartCandles {
+            tf: self.active.clone(),
+            generation: s.map_or(0, |s| s.generation),
+            bars: s.map(|s| s.bars.clone()).unwrap_or_default(),
+            m15: self.bars("M15"),
+            older_exhausted: s.is_some_and(|s| s.older_exhausted),
+        }
+    }
+
+    /// Where a request would start loading, or `None` if it is stale or has nothing to do.
+    fn start_of(&self, req: &CandleRequest) -> Option<i64> {
+        let (tf, generation, floor) = match req {
+            CandleRequest::Older { tf, generation } => (tf, *generation, None),
+            CandleRequest::Range { tf, generation, from, .. } => (tf, *generation, Some(*from)),
+        };
+        let s = self.series.get(tf).filter(|s| s.generation == generation)?;
+        s.missing_before(floor)
+    }
+
+    /// Adds older bars loaded for a request made under `generation`; dropped (false) if the
+    /// run was replaced since.
+    fn extend_older(&mut self, tf: &str, generation: u64, loaded: Loaded) -> bool {
+        let Some(s) = self.series.get_mut(tf).filter(|s| s.generation == generation) else {
+            return false;
+        };
+        s.bars = Arc::new(merge(&loaded.rows, &s.bars));
+        s.covered_from = s.covered_from.min(loaded.covered_from);
+        s.older_exhausted |= loaded.exhausted;
+        true
+    }
+}
+
+/// Older bars found for a request.
+struct Loaded {
+    rows: Vec<Candle>,
+    covered_from: i64,
+    exhausted: bool,
+}
+
+/// Up to `max_bars` bars of `tf` before `before` (and from `floor`, if given): SQLite first,
+/// then the bridge for the part of the window SQLite lacks (saved to SQLite).
+fn load_before(db: &Database, source: &dyn RatesSource, tf: &str, before: i64, floor: Option<i64>, max_bars: usize) -> Loaded {
+    let step = tf_seconds(tf);
+    let window_start = floor.unwrap_or(before - max_bars as i64 * step * 3 / 2 - WEEKEND_SECS);
+    let mut rows = db.candles_before(tf, before, floor, max_bars);
+    let mut source_ok = true;
+    let reaches_start = rows.first().is_some_and(|r| r.time - window_start < step);
+    if rows.len() < max_bars && !reaches_start {
+        match source.rates_range(tf, window_start, before - 1) {
+            Ok(fetched) => {
+                db.upsert_candles(tf, &fetched);
+                rows = db.candles_before(tf, before, floor, max_bars);
+            }
+            Err(_) => source_ok = false,
+        }
+    }
+    let first = rows.first().map_or(before, |r| r.time);
+    let covered_from = if rows.len() >= max_bars || !source_ok { first } else { first.min(window_start) };
+    Loaded { exhausted: floor.is_none() && rows.is_empty() && source_ok, rows, covered_from }
+}
+
+/// Answers one request against `store`; true if the store changed (publish it).
+pub fn serve(store: &Mutex<CandleStore>, db: &Database, source: &dyn RatesSource, req: &CandleRequest) -> bool {
+    let Some(before) = store.lock().start_of(req) else { return false };
+    let (tf, generation, loaded) = match req {
+        CandleRequest::Older { tf, generation } => (tf, *generation, load_before(db, source, tf, before, None, OLDER_BATCH)),
+        CandleRequest::Range { tf, generation, from, .. } => {
+            (tf, *generation, load_before(db, source, tf, before, Some(*from), RANGE_MAX_BARS))
+        }
+    };
+    store.lock().extend_older(tf, generation, loaded)
+}
+
+/// `from..=to` cut into windows of at most `CHUNK_BARS` bars, oldest first.
+fn chunks(from: i64, to: i64, step: i64) -> Vec<(i64, i64)> {
+    let span = CHUNK_BARS * step;
+    let mut out = Vec::new();
+    let mut start = from;
+    while start <= to {
+        let end = (start + span - 1).min(to);
+        out.push((start, end));
+        start = end + 1;
+    }
+    out
+}
+
+/// Brings SQLite's `tf` up to `now` from the bridge: from just before the newest saved bar
+/// (refreshing the last ones, which may have still been forming), or the newest
+/// `INITIAL_BARS` when nothing is saved. Returns the bars fetched, oldest first.
+pub fn catch_up(db: &Database, source: &dyn RatesSource, tf: &str, now: i64) -> Result<Vec<Candle>, String> {
+    let step = tf_seconds(tf);
+    let floor = now - BACKFILL_DAYS * 86_400;
+    let from = match db.last_candle_time(tf) {
+        Some(last) => (last - 3 * step).max(floor),
+        None => (now - INITIAL_BARS as i64 * step * 3 / 2 - WEEKEND_SECS).max(floor),
+    };
+    let mut all = Vec::new();
+    for (start, end) in chunks(from, now + step, step) {
+        let rows = source.rates_range(tf, start, end)?;
+        db.upsert_candles(tf, &rows);
+        all.extend(rows);
+    }
+    Ok(all)
+}
+
+/// The next window `backfill` asks for, walking back from `earliest`, or `None` once `floor`
+/// is reached.
+fn next_backfill_chunk(earliest: i64, floor: i64, step: i64) -> Option<(i64, i64)> {
+    let to = earliest - 1;
+    (to > floor).then(|| ((to - CHUNK_BARS * step + 1).max(floor), to))
+}
+
+fn backfill_meta_key(tf: &str) -> String {
+    format!("candles.backfill_reached.{tf}")
+}
+
+/// Fills SQLite's `tf` back to `BACKFILL_DAYS` before `now`, one chunk at a time (calling
+/// `pause` between chunks so the bridge stays free for ticks). Stops for good where the broker
+/// has no older bars, and remembers how far it got, so a later start does not ask again.
+/// Returns the number of bars saved; an error stops it, to resume on the next start.
+pub fn backfill(db: &Database, source: &dyn RatesSource, tf: &str, now: i64, mut pause: impl FnMut()) -> Result<usize, String> {
+    let step = tf_seconds(tf);
+    let floor = now - BACKFILL_DAYS * 86_400;
+    let key = backfill_meta_key(tf);
+    let mut reached = db.get_meta(&key).and_then(|v| v.parse::<i64>().ok()).unwrap_or(i64::MAX);
+    let mut saved = 0;
+    loop {
+        let earliest = db.first_candle_time(tf).unwrap_or(now).min(reached);
+        let Some((from, to)) = next_backfill_chunk(earliest, floor, step) else { break };
+        let rows = source.rates_range(tf, from, to)?;
+        saved += db.upsert_candles(tf, &rows);
+        reached = from;
+        db.set_meta(&key, &from.to_string());
+        if rows.is_empty() {
+            // The broker's history ends here; mark the floor as reached.
+            db.set_meta(&key, &floor.to_string());
+            break;
+        }
+        pause();
+    }
+    Ok(saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const NOW: i64 = 1_796_800_000; // 2026-12-09 07:06 UTC
+
+    fn bar(time: i64, close: f64) -> Candle {
+        Candle { time, open: close, high: close + 1.0, low: close - 1.0, close, tick_volume: 10, spread: 14 }
+    }
+
+    fn bars(from: i64, n: i64, step: i64) -> Vec<Candle> {
+        (0..n).map(|i| bar(from + i * step, 100.0 + i as f64)).collect()
+    }
+
+    fn times(v: &[Candle]) -> Vec<i64> {
+        v.iter().map(|c| c.time).collect()
+    }
+
+    fn memory_db() -> Database {
+        Database::open(std::path::Path::new(":memory:")).unwrap()
+    }
+
+    /// A broker whose `tf` history starts at `history_from` and runs every `step` up to `NOW`.
+    struct FakeBroker {
+        history_from: i64,
+        step: i64,
+        fail: bool,
+        calls: RefCell<Vec<(String, i64, i64)>>,
+    }
+
+    impl FakeBroker {
+        fn new(history_from: i64, step: i64) -> Self {
+            Self { history_from, step, fail: false, calls: RefCell::default() }
+        }
+    }
+
+    impl RatesSource for FakeBroker {
+        fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Vec<Candle>, String> {
+            self.calls.borrow_mut().push((tf.to_string(), from, to));
+            if self.fail {
+                return Err("bridge down".into());
+            }
+            let first = from.max(self.history_from).div_euclid(self.step) * self.step;
+            let first = if first < from.max(self.history_from) { first + self.step } else { first };
+            let last = to.min(NOW);
+            Ok((0..).map(|i| first + i * self.step).take_while(|t| *t <= last).map(|t| bar(t, 3000.0 + (t % 97) as f64)).collect())
+        }
+    }
+
+    #[test]
+    fn merge_keeps_time_order_and_incoming_bars_win() {
+        let base = vec![bar(60, 1.0), bar(120, 2.0), bar(240, 4.0)];
+        let incoming = vec![bar(300, 5.0), bar(120, 20.0), bar(0, 0.0), bar(180, 3.0), bar(180, 3.0)];
+        let out = merge(&base, &incoming);
+        assert_eq!(times(&out), [0, 60, 120, 180, 240, 300]);
+        assert_eq!(out[2].close, 20.0, "the incoming bar replaces the stored one");
+        assert_eq!(merge(&[], &[]).len(), 0);
+        assert_eq!(times(&merge(&base, &[])), [60, 120, 240]);
+    }
+
+    #[test]
+    fn a_tick_updates_the_forming_bar_or_opens_the_next_at_the_previous_close() {
+        let series = vec![bar(0, 100.0), bar(60, 101.0)]; // last: o 101 h 102 l 100 c 101
+        // Inside the newest bar: high/low/close follow the bid.
+        let Some(LiveBar::Update(b)) = live_bar(&series, 60, 90, 103.5) else { panic!() };
+        assert_eq!((b.time, b.open, b.high, b.low, b.close), (60, 101.0, 103.5, 100.0, 103.5));
+        // The next minute: a new bar opening at the previous close.
+        let Some(LiveBar::Append(b)) = live_bar(&series, 60, 125, 100.5) else { panic!() };
+        assert_eq!((b.time, b.open, b.high, b.low, b.close), (120, 101.0, 101.0, 100.5, 100.5));
+        // Two minutes skipped: no empty bars in between.
+        let Some(LiveBar::Append(b)) = live_bar(&series, 60, 250, 101.0) else { panic!() };
+        assert_eq!(b.time, 240);
+        // Daily bars that open at 22:00 UTC keep that alignment.
+        let daily = vec![bar(22 * 3600, 100.0)];
+        let Some(LiveBar::Append(b)) = live_bar(&daily, 86_400, 22 * 3600 + 86_400 + 5, 99.0) else { panic!() };
+        assert_eq!(b.time, 22 * 3600 + 86_400);
+        // A stale tick, or no bars: nothing.
+        assert_eq!(live_bar(&series, 60, 30, 99.0), None);
+        assert_eq!(live_bar(&[], 60, 30, 99.0), None);
+    }
+
+    #[test]
+    fn a_reply_to_a_request_made_before_a_reload_is_dropped() {
+        let db = memory_db();
+        db.upsert_candles("M1", &bars(NOW - 5000 * 60, 5000, 60));
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        let generation = store.lock().generation("M1");
+        let req = CandleRequest::Older { tf: "M1".into(), generation };
+        // The run is replaced before the request is served (e.g. the symbol changed).
+        store.lock().reload(&db);
+        assert_ne!(store.lock().generation("M1"), generation);
+        let broker = FakeBroker::new(0, 60);
+        assert!(!serve(&store, &db, &broker, &req));
+        assert_eq!(store.lock().bars("M1").len(), INITIAL_BARS, "nothing merged");
+        // The extend step on its own drops a stale reply too.
+        let loaded = Loaded { rows: bars(0, 3, 60), covered_from: 0, exhausted: false };
+        assert!(!store.lock().extend_older("M1", generation, loaded));
+    }
+
+    #[test]
+    fn load_older_reads_sqlite_first_then_the_bridge() {
+        let db = memory_db();
+        // SQLite holds 3500 bars; the store loads the newest 3000.
+        let start = NOW / 60 * 60 - 3499 * 60;
+        db.upsert_candles("M1", &bars(start, 3500, 60));
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        let generation = store.lock().generation("M1");
+        let broker = FakeBroker::new(0, 60);
+        let req = CandleRequest::Older { tf: "M1".into(), generation };
+        assert!(serve(&store, &db, &broker, &req));
+        let got = store.lock().bars("M1");
+        // 500 from SQLite were not enough for a batch of 2000, so the bridge filled the window.
+        assert_eq!(broker.calls.borrow().len(), 1);
+        let (_, from, to) = broker.calls.borrow()[0].clone();
+        assert_eq!(to, start + 500 * 60 - 1, "up to the first loaded bar");
+        assert_eq!(from, to + 1 - 2000 * 60 * 3 / 2 - WEEKEND_SECS);
+        assert_eq!(got.len(), INITIAL_BARS + OLDER_BATCH);
+        assert!(got.windows(2).all(|w| w[1].time - w[0].time == 60), "contiguous, oldest first");
+        assert_eq!(got.last().unwrap().time, start + 3499 * 60);
+        // The next batch now comes from SQLite alone (the bridge saved its window there).
+        let n_calls = broker.calls.borrow().len();
+        assert!(serve(&store, &db, &broker, &req));
+        assert_eq!(broker.calls.borrow().len(), n_calls, "no second bridge call");
+        assert_eq!(store.lock().bars("M1").len(), INITIAL_BARS + 2 * OLDER_BATCH);
+    }
+
+    #[test]
+    fn range_bookkeeping_tracks_what_is_covered_and_when_history_ends() {
+        let db = memory_db();
+        let start = NOW / 60 * 60 - 2999 * 60;
+        db.upsert_candles("M1", &bars(start, 3000, 60));
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        let generation = store.lock().generation("M1");
+        // The broker's history begins 1000 bars before what is loaded.
+        let broker = FakeBroker::new(start - 1000 * 60, 60);
+        let range = |from| CandleRequest::Range { tf: "M1".into(), generation, from, to: start + 60 };
+        // A range already inside the run needs nothing.
+        assert_eq!(store.lock().start_of(&range(start)), None);
+        assert!(!serve(&store, &db, &broker, &range(start + 600)));
+        assert!(broker.calls.borrow().is_empty());
+        // A range reaching 300 bars further back loads exactly down to it.
+        assert_eq!(store.lock().start_of(&range(start - 300 * 60)), Some(start));
+        assert!(serve(&store, &db, &broker, &range(start - 300 * 60)));
+        assert_eq!(store.lock().bars("M1").first().unwrap().time, start - 300 * 60);
+        assert_eq!(store.lock().start_of(&range(start - 300 * 60)), None, "now covered");
+        // Load older until the broker runs out: then older requests stop for good.
+        let older = CandleRequest::Older { tf: "M1".into(), generation };
+        assert!(serve(&store, &db, &broker, &older));
+        assert_eq!(store.lock().bars("M1").first().unwrap().time, start - 1000 * 60);
+        assert!(serve(&store, &db, &broker, &older), "the empty reply marks history exhausted");
+        assert!(store.lock().view().older_exhausted);
+        assert_eq!(store.lock().start_of(&older), None);
+        let n = broker.calls.borrow().len();
+        assert!(!serve(&store, &db, &broker, &older));
+        assert_eq!(broker.calls.borrow().len(), n);
+    }
+
+    #[test]
+    fn a_bridge_error_keeps_what_sqlite_had_and_does_not_end_history() {
+        let db = memory_db();
+        let start = NOW / 60 * 60 - 3099 * 60;
+        db.upsert_candles("M1", &bars(start, 3100, 60));
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        let generation = store.lock().generation("M1");
+        let mut broker = FakeBroker::new(0, 60);
+        broker.fail = true;
+        let older = CandleRequest::Older { tf: "M1".into(), generation };
+        assert!(serve(&store, &db, &broker, &older));
+        assert_eq!(store.lock().bars("M1").len(), 3100);
+        assert!(!store.lock().view().older_exhausted);
+        assert_eq!(store.lock().start_of(&older), Some(start), "a later request tries again");
+    }
+
+    #[test]
+    fn the_view_carries_the_active_timeframe_and_m15_without_copying() {
+        let mut store = CandleStore::default();
+        store.replace("M1", bars(0, 5, 60));
+        store.replace("M15", bars(0, 3, 900));
+        store.replace("H1", bars(0, 2, 3600));
+        store.select("H1");
+        let v = store.view();
+        assert_eq!((v.tf.as_str(), v.bars.len(), v.m15.len()), ("H1", 2, 3));
+        assert!(Arc::ptr_eq(&v.bars, &store.bars("H1")));
+        // The live sync merges at the newest end without a new generation.
+        let g = store.generation("H1");
+        store.merge_newer("H1", &[bar(3600, 7.0), bar(7200, 8.0)]);
+        assert_eq!((store.generation("H1"), store.bars("H1").len()), (g, 3));
+    }
+
+    #[test]
+    fn catch_up_fills_from_the_newest_saved_bar_to_now_in_chunks() {
+        let db = memory_db();
+        let step = 60;
+        let last = NOW / step * step - 15_000 * step; // ~10 days behind
+        db.upsert_candles("M1", &bars(last - 99 * step, 100, step));
+        let broker = FakeBroker::new(0, step);
+        let fetched = catch_up(&db, &broker, "M1", NOW).unwrap();
+        let calls = broker.calls.borrow().clone();
+        assert_eq!(calls.len(), 2, "15,003 bars in windows of 10,000: {calls:?}");
+        assert_eq!(calls[0].1, last - 3 * step, "refreshes the last saved bars");
+        assert_eq!(calls[1].2, NOW + step);
+        assert_eq!(fetched.len(), 15_004);
+        let all = db.candles_before("M1", NOW + step, None, 20_000);
+        assert!(all.windows(2).all(|w| w[1].time - w[0].time == step), "no gap left");
+        assert_eq!(all.last().unwrap().time, NOW / step * step);
+    }
+
+    #[test]
+    fn backfill_walks_back_two_years_once_and_stops_where_the_broker_ends() {
+        let step = 3600;
+        let newest = NOW / step * step;
+        // Full history: from the newest saved bar back to 730 days in 10,000-bar windows.
+        let db = memory_db();
+        db.upsert_candles("H1", &bars(newest - 9 * step, 10, step));
+        let broker = FakeBroker::new(0, step);
+        let mut pauses = 0;
+        backfill(&db, &broker, "H1", NOW, || pauses += 1).unwrap();
+        let floor = NOW - BACKFILL_DAYS * 86_400;
+        let calls = broker.calls.borrow().clone();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0].2, newest - 9 * step - 1);
+        assert_eq!(calls[0].1, calls[0].2 - 10_000 * step + 1);
+        assert_eq!(calls[1].1, floor);
+        assert!(db.first_candle_time("H1").unwrap() - floor < step);
+        assert_eq!(pauses, 2);
+        // A second start asks for nothing.
+        backfill(&db, &broker, "H1", NOW, || {}).unwrap();
+        assert_eq!(broker.calls.borrow().len(), 2);
+
+        // A broker with only 100 days of history: one window reaches its start, the next comes
+        // back empty, and later starts do not ask again.
+        let db = memory_db();
+        db.upsert_candles("H1", &bars(newest - 9 * step, 10, step));
+        let short = FakeBroker::new(NOW - 100 * 86_400, step);
+        backfill(&db, &short, "H1", NOW, || {}).unwrap();
+        assert_eq!(short.calls.borrow().len(), 2);
+        assert!(db.first_candle_time("H1").unwrap() >= NOW - 100 * 86_400);
+        backfill(&db, &short, "H1", NOW, || {}).unwrap();
+        assert_eq!(short.calls.borrow().len(), 2, "remembered");
+
+        // A bridge error stops without marking anything; the next start resumes.
+        let db = memory_db();
+        db.upsert_candles("H1", &bars(newest - 9 * step, 10, step));
+        let mut down = FakeBroker::new(0, step);
+        down.fail = true;
+        assert!(backfill(&db, &down, "H1", NOW, || {}).is_err());
+        down.fail = false;
+        backfill(&db, &down, "H1", NOW, || {}).unwrap();
+        assert!(db.first_candle_time("H1").unwrap() - floor < step);
+    }
+}

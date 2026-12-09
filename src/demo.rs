@@ -10,11 +10,12 @@ use crate::analytics::{analyze_history, SwingEstimate, UpcomingItem};
 use crate::config::AppConfig;
 use crate::db::{CalendarEvent, Candle, Database, Headline};
 use crate::discipline::{local_day_bounds, update_and_snapshot};
-use crate::engine::{LiveSnapshot, TIMEFRAMES};
+use crate::candles::{tf_seconds, CandleStore};
+use crate::engine::{Engine, LiveSnapshot, TIMEFRAMES};
 use crate::indicators::build_setup_radar;
 use crate::mt5::{AccountInfo, AccountTrade, ClosedTrade, DeskPayload, IntradayPoint, SymbolSpec, Tick, TickFlow};
 use crate::news::RetailSentiment;
-use std::collections::HashMap;
+use std::sync::Arc;
 
 pub const BID: f64 = 3773.46;
 pub const ASK: f64 = 3773.60;
@@ -52,18 +53,6 @@ impl Lcg {
     /// Roughly normal, mean 0, sd 1 (sum of uniforms).
     fn gauss(&mut self) -> f64 {
         (0..6).map(|_| self.next()).sum::<f64>() - 3.0
-    }
-}
-
-pub fn tf_seconds(tf: &str) -> i64 {
-    match tf {
-        "M1" => 60,
-        "M5" => 300,
-        "M15" => 900,
-        "M30" => 1800,
-        "H1" => 3600,
-        "H4" => 14_400,
-        _ => 86_400,
     }
 }
 
@@ -281,17 +270,27 @@ fn guard_inputs(state: DemoState, now: i64) -> (f64, i64, i32) {
     }
 }
 
+/// Every timeframe's generated bars, as the engine's store holds them (the chart starts on M1).
+pub fn candle_store(now: i64) -> CandleStore {
+    let mut store = CandleStore::default();
+    for (i, tf) in TIMEFRAMES.iter().enumerate() {
+        store.replace(tf, candles(tf, 1000 + i as u64, now));
+    }
+    store
+}
+
+/// A demo engine serving the sample for `state` at `now`.
+pub fn engine(state: DemoState, now: i64) -> Arc<Engine> {
+    Engine::demo(snapshot(state, now), candle_store(now))
+}
+
 /// The full sample snapshot for `state` at `now` (unix seconds).
 pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
     let mut config = AppConfig::default();
     config.discipline.allow_override = true;
     let tz = config.timezone_offset_mins;
 
-    let candles: HashMap<String, Vec<Candle>> = TIMEFRAMES
-        .iter()
-        .enumerate()
-        .map(|(i, tf)| (tf.to_string(), self::candles(tf, 1000 + i as u64, now)))
-        .collect();
+    let store = candle_store(now);
 
     let (realized, last_loss, streak) = guard_inputs(state, now);
     let db = Database::open(std::path::Path::new(":memory:")).expect("in-memory DB");
@@ -361,14 +360,13 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
 
     let upcoming = calendar(now);
     let (_, day_start) = local_day_bounds(now, tz);
-    let empty = Vec::new();
-    let tf = |k: &str| candles.get(k).unwrap_or(&empty);
+    let tf = |k: &str| store.bars(k);
     let radar = build_setup_radar(
-        tf("M1"),
-        tf("M5"),
-        tf("M15"),
-        tf("H1"),
-        tf("H4"),
+        &tf("M1"),
+        &tf("M5"),
+        &tf("M15"),
+        &tf("H1"),
+        &tf("H4"),
         Some(BID),
         Some(ASK - BID),
         config.discipline.max_spread_warn,
@@ -379,7 +377,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         Some(80),
     );
     let history_trades = history(now);
-    let history_stats = Some(analyze_history(&history_trades, tf("M15")));
+    let history_stats = Some(analyze_history(&history_trades, &tf("M15")));
 
     LiveSnapshot {
         tick: Some(Tick {
@@ -411,7 +409,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
             formed_utc: now - 300,
             source: "FXSSI".into(),
         }),
-        candles,
+        chart: store.view(),
         upcoming,
         headlines: headlines(now, 18),
         outlook_1h: Some(outlook(1.0, 3764.0, 3782.0, 7.0, 0)),
@@ -432,16 +430,17 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
 mod tests {
     use super::*;
     use crate::discipline::GuardStateKind;
-    use crate::engine::Engine;
+
 
     const NOW: i64 = 1_796_800_000; // a fixed instant, 2026-12-09
 
     #[test]
     fn the_sample_is_deterministic_and_complete() {
         let a = snapshot(DemoState::Normal, NOW);
-        let b = snapshot(DemoState::Normal, NOW);
+        let (sa, sb) = (candle_store(NOW), candle_store(NOW));
+        assert_eq!((a.chart.tf.as_str(), a.chart.bars.len(), a.chart.m15.len()), ("M1", BARS_PER_TIMEFRAME, BARS_PER_TIMEFRAME));
         for tf in TIMEFRAMES {
-            let (ca, cb) = (&a.candles[*tf], &b.candles[*tf]);
+            let (ca, cb) = (&*sa.bars(tf), &*sb.bars(tf));
             assert_eq!(ca.len(), BARS_PER_TIMEFRAME, "{tf}");
             assert_eq!(ca.iter().map(|c| c.close.to_bits()).collect::<Vec<_>>(), cb.iter().map(|c| c.close.to_bits()).collect::<Vec<_>>());
             assert!((ca.last().unwrap().close - BID).abs() < 1e-9);
@@ -467,7 +466,7 @@ mod tests {
 
     #[test]
     fn demo_engine_refuses_every_action_and_never_reaches_the_bridge() {
-        let engine = Engine::demo(snapshot(DemoState::Normal, NOW));
+        let engine = engine(DemoState::Normal, NOW);
         let refused = Err(crate::engine::DEMO_REFUSAL.to_string());
         assert_eq!(engine.place_orders("buy".into(), 0.05, Some(5.0), Some(35.0), 1), refused);
         assert_eq!(engine.close_tickets(vec![51_000_100]), refused);
@@ -483,6 +482,8 @@ mod tests {
         assert_eq!(engine.save_new_config(AppConfig::default()), refused);
         assert_eq!(engine.set_history_days(30), refused);
         assert_eq!(engine.save_ui_state(&crate::config::UiState::default()), refused);
+        assert_eq!(engine.load_older("M1"), refused);
+        assert_eq!(engine.ensure_range("M1", NOW - 86_400, NOW), refused);
         // Nothing changed, and the bridge itself refuses before starting any process.
         assert!(!engine.state.read().busy_trade);
         assert_eq!(engine.state.read().guard.as_ref().unwrap().state, GuardStateKind::Open);

@@ -121,9 +121,12 @@ impl Shell {
         if let Some(OpenAtStart::Popover(id)) = self.open_at_start.take() {
             widgets::set_open_popover(ctx, Some(&id));
         }
+        self.keyboard(ctx);
+        if engine.state.read().chart.tf != self.chart.tf {
+            engine.select_timeframe(&self.chart.tf);
+        }
         let snap = engine.state.read().clone();
         self.cockpit.sync_draft(&snap);
-        self.keyboard(ctx);
 
         let top = egui::TopBottomPanel::top("top_strip")
             .exact_height(theme::TOP_STRIP_H)
@@ -519,9 +522,7 @@ mod tests {
                 snap.outlook_4h = None;
                 snap.outlook_12h = None;
                 snap.bootstrap_status = Some("Checking MT5 bridge runtime…".into());
-                for bars in snap.candles.values_mut() {
-                    bars.clear();
-                }
+                snap.chart = crate::candles::ChartCandles::default();
             }
             Data::Lots => {
                 snap.desk.as_mut().unwrap().positions = demo::positions(NOW, 8);
@@ -535,7 +536,11 @@ mod tests {
 
     /// Renders the whole window headless for a few frames and returns the slots of the last.
     fn slots(state: DemoState, data: Data, tab: DeskTab, dock_tab: DockTab) -> SlotRegistry {
-        let engine = Engine::demo(snapshot(state, data));
+        let candles = match data {
+            Data::Nothing => crate::candles::CandleStore::default(),
+            _ => demo::candle_store(NOW),
+        };
+        let engine = Engine::demo(snapshot(state, data), candles);
         let mut shell = Shell::new(UiState { tab: tab.id().into(), ..UiState::default() }, None);
         shell.dock_tab = dock_tab;
         let mut h = Harness::new(Vec2::new(1520.0, 920.0));

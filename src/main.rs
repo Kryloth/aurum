@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod analytics;
+mod candles;
 mod config;
 mod db;
 mod demo;
@@ -140,7 +141,7 @@ fn main() -> eframe::Result<()> {
     let (engine, mut ui_state) = match args.demo {
         Some(state) => {
             let now = chrono::Utc::now().timestamp();
-            (Engine::demo(demo::snapshot(state, now)), config::UiState::default())
+            (demo::engine(state, now), config::UiState::default())
         }
         None => (Engine::start(), config::load_ui_state()),
     };

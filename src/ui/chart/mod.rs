@@ -98,11 +98,7 @@ pub fn render_chart(
 
     // Build candles + merge live tick onto forming candle
     let step = tf_seconds(&chart.tf);
-    let mut bars: Vec<Candle> = snap
-        .candles
-        .get(&chart.tf)
-        .cloned()
-        .unwrap_or_default();
+    let mut bars: Vec<Candle> = if snap.chart.tf == chart.tf { snap.chart.bars.as_ref().clone() } else { Vec::new() };
 
     if let Some(ref tick) = snap.tick {
         let bar_t = (tick.time_utc / step) * step;
@@ -386,7 +382,7 @@ pub fn render_chart(
 
     // 7. Higher-TF 15m EMA 20 / 50 (dashed on M1 / M5!)
     if chart.overlays.show_m15_ema && (chart.tf == "M1" || chart.tf == "M5") {
-        if let Some(m15) = snap.candles.get("M15") {
+        { let m15 = &snap.chart.m15;
             if m15.len() >= 20 {
                 let mut m15_closes: Vec<f64> = m15.iter().map(|c| c.close).collect();
                 if let Some(ref tick) = snap.tick {

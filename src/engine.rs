@@ -2,8 +2,9 @@ use crate::analytics::{
     analyze_history, estimate_swing, upcoming_with_reactions, HistoryAnalytics, SwingEstimate,
     UpcomingItem,
 };
+use crate::candles::{backfill, catch_up, serve, CandleRequest, CandleStore, ChartCandles, INITIAL_BARS};
 use crate::config::{db_path, load_config, save_config, AppConfig};
-use crate::db::{Candle, Database, Headline};
+use crate::db::{Database, Headline};
 use crate::discipline::{
     check_order_allowed, current_day_start, local_day_bounds, manual_lock_day, override_lock, update_and_snapshot,
     GuardSnapshot, GuardStateKind,
@@ -15,10 +16,11 @@ use crate::mt5::{
 use crate::news::{fetch_fxssi_sentiment, ingest_mt5_calendar, poll_rss, RetailSentiment};
 use crate::sound::{self, SoundKind};
 use chrono::Utc;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// What every engine action returns in demo mode.
 pub const DEMO_REFUSAL: &str = "demo";
@@ -42,7 +44,8 @@ pub struct LiveSnapshot {
     pub radar: Option<SetupRadar>,
     pub flow: Option<TickFlow>,
     pub retail: Option<RetailSentiment>,
-    pub candles: HashMap<String, Vec<Candle>>,
+    /// The chart's timeframe and M15, shared with the engine's `CandleStore` (no copy per frame).
+    pub chart: ChartCandles,
     pub upcoming: Vec<UpcomingItem>,
     pub headlines: Vec<Headline>,
     pub outlook_1h: Option<SwingEstimate>,
@@ -62,6 +65,10 @@ pub struct Engine {
     pub bridge: Arc<Mt5Bridge>,
     pub state: Arc<RwLock<LiveSnapshot>>,
     pub rt: Runtime,
+    /// Every timeframe's loaded bars; the snapshot's `chart` is published from it.
+    candles: Mutex<CandleStore>,
+    /// Requests for more history, answered by the candle worker (`None` in demo mode).
+    candle_requests: Option<UnboundedSender<CandleRequest>>,
     warned_3m_tickets: parking_lot::Mutex<HashSet<i64>>,
     prev_open_tickets: parking_lot::Mutex<HashMap<i64, f64>>,
     prev_guard_locked: parking_lot::Mutex<bool>,
@@ -93,24 +100,20 @@ impl Engine {
         );
 
         // Seed initial candles, radar, guard & headlines from local SQLite immediately (<150ms)
-        let mut initial_candles = HashMap::new();
-        for &tf in TIMEFRAMES {
-            initial_candles.insert(tf.to_string(), db.get_candles(tf, None, None, 1200));
-        }
+        let store = CandleStore::load(&db, TIMEFRAMES);
         let initial_headlines = db.get_headlines(120);
         let initial_upcoming = upcoming_with_reactions(&db, 72);
         let (_, day_start) = local_day_bounds(now_utc, cfg.timezone_offset_mins);
-        let empty: Vec<Candle> = Vec::new();
         let next_high_mins = initial_upcoming
             .iter()
             .find(|u| u.event.importance >= 3 && u.event.currency == "USD" && u.event.time_utc >= now_utc - 300)
             .map(|u| (u.event.time_utc - now_utc) / 60);
         let initial_radar = Some(build_setup_radar(
-            initial_candles.get("M1").unwrap_or(&empty),
-            initial_candles.get("M5").unwrap_or(&empty),
-            initial_candles.get("M15").unwrap_or(&empty),
-            initial_candles.get("H1").unwrap_or(&empty),
-            initial_candles.get("H4").unwrap_or(&empty),
+            &store.bars("M1"),
+            &store.bars("M5"),
+            &store.bars("M15"),
+            &store.bars("H1"),
+            &store.bars("H4"),
             None,
             None,
             cfg.discipline.max_spread_warn,
@@ -131,7 +134,7 @@ impl Engine {
             radar: initial_radar,
             flow: None,
             retail: None,
-            candles: initial_candles,
+            chart: store.view(),
             upcoming: initial_upcoming,
             headlines: initial_headlines,
             outlook_1h: estimate_swing(&db, 1.0, None),
@@ -152,25 +155,29 @@ impl Engine {
             .build()
             .expect("Tokio runtime failed");
 
+        let (candle_tx, candle_rx) = unbounded_channel();
         let engine = Arc::new(Self {
             db,
             bridge,
             state,
             rt,
+            candles: Mutex::new(store),
+            candle_requests: Some(candle_tx),
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
             prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
             prev_guard_locked: parking_lot::Mutex::new(false),
             demo: false,
         });
 
-        engine.spawn_loops();
+        engine.spawn_loops(candle_rx);
         engine
     }
 
-    /// An engine for `--demo` and UI tests: serves `snapshot`, starts no threads and no bridge
-    /// process (its bridge refuses every call), uses an in-memory database, and refuses every
-    /// action with `Err(DEMO_REFUSAL)`.
-    pub fn demo(snapshot: LiveSnapshot) -> Arc<Self> {
+    /// An engine for `--demo` and UI tests: serves `snapshot` and the bars in `candles` (so
+    /// switching timeframes works), starts no threads and no bridge process (its bridge refuses
+    /// every call), uses an in-memory database, and refuses every action with
+    /// `Err(DEMO_REFUSAL)`.
+    pub fn demo(snapshot: LiveSnapshot, candles: CandleStore) -> Arc<Self> {
         let db = Arc::new(Database::open(std::path::Path::new(":memory:")).expect("in-memory DB"));
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -180,6 +187,8 @@ impl Engine {
             bridge: Mt5Bridge::disabled(snapshot.config.symbol.clone()),
             state: Arc::new(RwLock::new(snapshot)),
             rt,
+            candles: Mutex::new(candles),
+            candle_requests: None,
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
             prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
             prev_guard_locked: parking_lot::Mutex::new(false),
@@ -200,7 +209,7 @@ impl Engine {
         }
     }
 
-    fn spawn_loops(self: &Arc<Self>) {
+    fn spawn_loops(self: &Arc<Self>, mut candle_rx: UnboundedReceiver<CandleRequest>) {
         // 0. Automatic first-run Python/MetaTrader5 bridge setup (fast-paths in ~30ms when present)
         let me_boot = self.clone();
         self.rt.spawn(async move {
@@ -252,19 +261,34 @@ impl Engine {
             }
         });
 
-        // 4. Candle sync & radar loop (initial backfill + 15s tail sync)
+        // 4. Candle sync every 15 s (catch up to now); after the first pass that reaches the
+        //    bridge, one background backfill of about two years per timeframe.
         let me = self.clone();
         self.rt.spawn(async move {
-            let mut first = true;
+            let mut backfill_started = false;
             loop {
                 let m = me.clone();
-                let is_first = first;
-                first = false;
+                let synced = tokio::task::spawn_blocking(move || m.sync_candles_step()).await.unwrap_or(false);
+                if synced && !backfill_started {
+                    backfill_started = true;
+                    let m = me.clone();
+                    tokio::task::spawn_blocking(move || m.backfill_candles());
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            }
+        });
+
+        // 4b. The chart's requests for more history (scrolling left, a span to show), in order.
+        let me = self.clone();
+        self.rt.spawn(async move {
+            while let Some(req) = candle_rx.recv().await {
+                let m = me.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    m.sync_candles_step(is_first);
+                    if serve(&m.candles, &m.db, m.bridge.as_ref(), &req) {
+                        m.publish_chart();
+                    }
                 })
                 .await;
-                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
             }
         });
 
@@ -370,6 +394,7 @@ impl Engine {
                     st.config.clone()
                 };
                 let _ = save_config(&new_cfg);
+                self.reload_candles();
                 let msg = install_mt5_services(&resolved);
                 self.state.write().service_status = msg;
                 self.set_notice(format!("Auto-detected broker Gold symbol: {resolved}"), false);
@@ -447,13 +472,12 @@ impl Engine {
 
         // Recompute Setup Radar
         let radar = {
+            let (m1, m5, m15, h1, h4) = {
+                let store = self.candles.lock();
+                (store.bars("M1"), store.bars("M5"), store.bars("M15"), store.bars("H1"), store.bars("H4"))
+            };
+            let (m1, m5, m15, h1, h4) = (&*m1, &*m5, &*m15, &*h1, &*h4);
             let st = self.state.read();
-            let empty: Vec<Candle> = Vec::new();
-            let m1 = st.candles.get("M1").unwrap_or(&empty);
-            let m5 = st.candles.get("M5").unwrap_or(&empty);
-            let m15 = st.candles.get("M15").unwrap_or(&empty);
-            let h1 = st.candles.get("H1").unwrap_or(&empty);
-            let h4 = st.candles.get("H4").unwrap_or(&empty);
             let live_bid = tick.as_ref().map(|t| t.bid);
             let live_spread = tick.as_ref().map(|t| t.ask - t.bid);
             let eq = desk.account.as_ref().map(|a| a.equity);
@@ -487,43 +511,83 @@ impl Engine {
         st.radar = radar;
     }
 
-    fn sync_candles_step(&self, initial: bool) {
+    /// Brings every timeframe up to now from the bridge into SQLite and the store. True if at
+    /// least one timeframe synced.
+    fn sync_candles_step(&self) -> bool {
         if self.state.read().bootstrap_status.is_some() {
-            return;
+            return false;
         }
-        let counts: &[(&str, usize)] = &[
-            ("M1", 1500),
-            ("M5", 1000),
-            ("M15", 800),
-            ("M30", 500),
-            ("H1", 600),
-            ("H4", 400),
-            ("D1", 300),
-        ];
-        for &(tf, back_count) in counts {
-            let last = self.db.last_candle_time(tf);
-            let fetched = if initial || last.is_none() {
-                self.bridge.fetch_rates(tf, None, back_count)
+        let now = Utc::now().timestamp();
+        let mut synced = false;
+        for &tf in TIMEFRAMES {
+            let Ok(rows) = catch_up(&self.db, self.bridge.as_ref(), tf, now) else { continue };
+            synced = true;
+            let mut store = self.candles.lock();
+            if rows.len() > INITIAL_BARS {
+                // A long absence: start again from the newest bars rather than hold them all.
+                store.replace(tf, self.db.get_candles(tf, None, None, INITIAL_BARS));
             } else {
-                let step = match tf {
-                    "M1" => 60,
-                    "M5" => 300,
-                    "M15" => 900,
-                    "M30" => 1800,
-                    "H1" => 3600,
-                    "H4" => 14400,
-                    _ => 86400,
-                };
-                self.bridge.fetch_rates(tf, Some(last.unwrap() - step * 3), 200)
-            };
-            if let Ok(rows) = fetched {
-                if !rows.is_empty() {
-                    self.db.upsert_candles(tf, &rows);
-                    let latest = self.db.get_candles(tf, None, None, 1500);
-                    self.state.write().candles.insert(tf.to_string(), latest);
-                }
+                store.merge_newer(tf, &rows);
             }
         }
+        self.publish_chart();
+        synced
+    }
+
+    /// Fills SQLite back to about two years per timeframe (daily first, so the long views fill
+    /// soonest), pausing between bridge calls so ticks keep flowing.
+    fn backfill_candles(&self) {
+        let now = Utc::now().timestamp();
+        for &tf in TIMEFRAMES.iter().rev() {
+            let pause = || std::thread::sleep(std::time::Duration::from_millis(250));
+            let _ = backfill(&self.db, self.bridge.as_ref(), tf, now, pause);
+        }
+    }
+
+    /// Puts the store's view (active timeframe and M15) into the snapshot.
+    fn publish_chart(&self) {
+        let view = self.candles.lock().view();
+        self.state.write().chart = view;
+    }
+
+    /// Shows `tf` on the chart: the snapshot's `chart` switches at once, from memory. Not an
+    /// action (it reaches neither the bridge nor the account), so demo mode allows it.
+    pub fn select_timeframe(&self, tf: &str) -> ChartCandles {
+        let view = {
+            let mut store = self.candles.lock();
+            store.select(tf);
+            store.view()
+        };
+        self.state.write().chart = view.clone();
+        view
+    }
+
+    /// Asks for about 2,000 bars of `tf` older than those loaded (scrolling left). Answered in
+    /// the background: SQLite first, then the bridge; the snapshot updates when they arrive.
+    pub fn load_older(&self, tf: &str) -> Result<(), String> {
+        self.ensure_live()?;
+        let generation = self.candles.lock().generation(tf);
+        self.send_candle_request(CandleRequest::Older { tf: tf.to_string(), generation })
+    }
+
+    /// Asks for every bar of `tf` from `from` (UTC seconds) up to the loaded ones, so a span
+    /// ending at `to` can be drawn (at most 20,000 bars). Answered in the background.
+    #[cfg_attr(not(test), expect(dead_code, reason = "Phase 3 calls it for day shading and closed-trade focus"))]
+    pub fn ensure_range(&self, tf: &str, from: i64, to: i64) -> Result<(), String> {
+        self.ensure_live()?;
+        let generation = self.candles.lock().generation(tf);
+        self.send_candle_request(CandleRequest::Range { tf: tf.to_string(), generation, from, to })
+    }
+
+    fn send_candle_request(&self, req: CandleRequest) -> Result<(), String> {
+        let tx = self.candle_requests.as_ref().ok_or("no candle worker")?;
+        tx.send(req).map_err(|_| "the candle worker has stopped".to_string())
+    }
+
+    /// After the symbol changed: reload every timeframe, dropping replies still in flight.
+    fn reload_candles(&self) {
+        self.candles.lock().reload(&self.db);
+        self.publish_chart();
     }
 
     fn refresh_history_sync(&self) {
@@ -625,7 +689,8 @@ impl Engine {
         self.rt.spawn_blocking(move || {
             me.tick_and_desk_step(true);
             if sym_changed {
-                me.sync_candles_step(true);
+                me.reload_candles();
+                me.sync_candles_step();
             }
         });
         Ok(())

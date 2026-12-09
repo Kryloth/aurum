@@ -3,7 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Candle {
     pub time: i64,
     pub open: f64,
@@ -129,14 +129,6 @@ impl Database {
     /// One-time read-only seed from legacy `Documents/gold-mcp/data/gold.db` when Aurum's DB is empty,
     /// so first launch immediately displays charts, Setup Radar, calendar events, and swing outlooks.
     pub fn seed_from_legacy_db_if_empty(&self) -> bool {
-        let count: i64 = {
-            let conn = self.conn.lock();
-            conn.query_row("SELECT COUNT(*) FROM candles", [], |r| r.get(0))
-                .unwrap_or(0)
-        };
-        if count > 0 {
-            return false;
-        }
         let Some(home) = dirs::home_dir() else {
             return false;
         };
@@ -147,6 +139,21 @@ impl Database {
         let Some(src) = candidates.into_iter().find(|p| p.exists()) else {
             return false;
         };
+        self.seed_from(&src, chrono::Utc::now().timestamp())
+    }
+
+    /// The seed itself, from the legacy database at `src`, if this one holds no candles yet:
+    /// every candle of the last `BACKFILL_DAYS` (the depth the candle backfill keeps, so the
+    /// bridge has little left to fetch), the whole calendar and the latest 300 headlines.
+    fn seed_from(&self, src: &Path, now: i64) -> bool {
+        let count: i64 = {
+            let conn = self.conn.lock();
+            conn.query_row("SELECT COUNT(*) FROM candles", [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        if count > 0 {
+            return false;
+        }
         let Some(src_str) = src.to_str() else {
             return false;
         };
@@ -157,15 +164,12 @@ impl Database {
         {
             return false;
         }
-        let res = conn.execute_batch(
+        let cutoff = now - crate::candles::BACKFILL_DAYS * 86_400;
+        let res = conn.execute_batch(&format!(
             "BEGIN;
              INSERT OR IGNORE INTO candles(tf, time_utc, o, h, l, c, tick_volume, spread)
              SELECT tf, time_utc, o, h, l, c, COALESCE(tick_volume, 0), COALESCE(spread, 0)
-             FROM (
-                 SELECT tf, time_utc, o, h, l, c, tick_volume, spread,
-                        ROW_NUMBER() OVER (PARTITION BY tf ORDER BY time_utc DESC) AS rn
-                 FROM legacy.candles
-             ) WHERE rn <= 5000;
+             FROM legacy.candles WHERE time_utc >= {cutoff};
 
              INSERT OR IGNORE INTO calendar_events(
                  value_id, event_id, time_utc, country, currency, name,
@@ -181,8 +185,8 @@ impl Database {
              FROM legacy.headlines
              ORDER BY time_utc DESC
              LIMIT 300;
-             COMMIT;",
-        );
+             COMMIT;"
+        ));
         let _ = conn.execute("DETACH DATABASE legacy", []);
         res.is_ok()
     }
@@ -295,6 +299,43 @@ impl Database {
             return Vec::new();
         };
         iter.filter_map(Result::ok).collect()
+    }
+
+    /// The newest `limit` bars of `tf` opening before `before` (and at or after `floor`, if
+    /// given), oldest first.
+    pub fn candles_before(&self, tf: &str, before: i64, floor: Option<i64>, limit: usize) -> Vec<Candle> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT time_utc, o, h, l, c, tick_volume, spread FROM candles
+             WHERE tf = ?1 AND time_utc < ?2 AND time_utc >= ?3
+             ORDER BY time_utc DESC LIMIT ?4",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![tf, before, floor.unwrap_or(i64::MIN), limit as i64], |r| {
+            Ok(Candle {
+                time: r.get(0)?,
+                open: r.get(1)?,
+                high: r.get(2)?,
+                low: r.get(3)?,
+                close: r.get(4)?,
+                tick_volume: r.get(5)?,
+                spread: r.get(6)?,
+            })
+        });
+        let mut out: Vec<Candle> = match rows {
+            Ok(iter) => iter.filter_map(Result::ok).collect(),
+            Err(_) => Vec::new(),
+        };
+        out.reverse();
+        out
+    }
+
+    pub fn first_candle_time(&self, tf: &str) -> Option<i64> {
+        let conn = self.conn.lock();
+        conn.query_row("SELECT MIN(time_utc) FROM candles WHERE tf = ?1", [tf], |r| r.get::<_, Option<i64>>(0))
+            .ok()
+            .flatten()
     }
 
     pub fn last_candle_time(&self, tf: &str) -> Option<i64> {
@@ -571,4 +612,36 @@ pub struct DisciplineDayRow {
     pub day_start_utc: Option<i64>,
     #[serde(default)]
     pub day_end_utc: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_796_800_000; // 2026-12-09
+
+    fn bar(time: i64) -> Candle {
+        Candle { time, open: 1.0, high: 2.0, low: 0.5, close: 1.5, tick_volume: 1, spread: 1 }
+    }
+
+    #[test]
+    fn the_legacy_seed_copies_every_candle_of_the_last_two_years() {
+        let dir = std::env::temp_dir().join(format!("aurum-seed-test-{}", std::process::id()));
+        let path = dir.join("gold.db");
+        {
+            let legacy = Database::open(&path).unwrap();
+            // 6,000 recent M1 bars (more than the old 5,000 cap) and 10 from three years ago.
+            let recent: Vec<Candle> = (0..6000).map(|i| bar(NOW - i * 60)).collect();
+            let old: Vec<Candle> = (0..10).map(|i| bar(NOW - 3 * 365 * 86_400 - i * 60)).collect();
+            legacy.upsert_candles("M1", &recent);
+            legacy.upsert_candles("M1", &old);
+        }
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        assert!(db.seed_from(&path, NOW));
+        let count: i64 = db.conn.lock().query_row("SELECT COUNT(*) FROM candles", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 6000);
+        assert!(!db.seed_from(&path, NOW), "only into an empty database");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
