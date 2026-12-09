@@ -146,13 +146,21 @@ fn main() -> eframe::Result<()> {
     let shell = Shell::new(ui_state, args.demo_open);
     let title = if engine.is_demo() { "Aurum — Gold Trading Desk (demo)" } else { "Aurum — Gold Trading Desk" };
 
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
         .with_icon(Arc::new(load_window_icon()))
         .with_inner_size([1520.0, 920.0])
         .with_min_inner_size([1100.0, 680.0]);
+    if args.dump_frame.is_some() {
+        // A screenshot run must not flash a window at whoever is using the PC: open it far
+        // outside the desktop, out of the taskbar and without taking focus.
+        viewport = viewport.with_position([-20_000.0, -20_000.0]).with_taskbar(false).with_active(false);
+    }
     let options = eframe::NativeOptions {
         viewport,
+        // A saved window position would override the off-screen one; screenshot runs neither
+        // read nor write it.
+        persist_window: args.dump_frame.is_none(),
         ..Default::default()
     };
 
