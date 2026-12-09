@@ -17,7 +17,7 @@ pub mod scale;
 pub mod ticks;
 mod toolbar;
 
-pub use overlays::OrderPreview;
+pub use overlays::{ChartAction, OrderPreview};
 pub use toolbar::{render_legend, render_toolbar, CHART_POPOVERS};
 
 use crate::candles::{live_bar, tf_seconds, ChartCandles};
@@ -59,6 +59,8 @@ pub struct ChartState {
     /// Older bars were asked for at this oldest bar (timeframe, generation, bar time), so one
     /// scroll asks once.
     older_asked: Option<(String, u64, i64)>,
+    /// What the overlays keep between frames (`overlays::interact`).
+    pub overlay_state: overlays::OverlayState,
 }
 
 impl Default for ChartState {
@@ -70,6 +72,7 @@ impl Default for ChartState {
             overlays: ChartOverlays::default(),
             view_for: None,
             older_asked: None,
+            overlay_state: overlays::OverlayState::default(),
         }
     }
 }
@@ -99,6 +102,8 @@ impl ChartState {
 pub struct ChartOutput {
     /// The view reached the oldest loaded bars: ask the engine for older ones.
     pub wants_older: bool,
+    /// An overlay asked for this (a dragged stop released, say): make the engine call.
+    pub action: Option<ChartAction>,
 }
 
 /// Draws the chart in all the space `ui` has, from `data` (the snapshot's chart candles, or a
@@ -256,7 +261,7 @@ pub fn render_chart(
     overlays::paint_under(&f);
     volume_and_candles(&f);
     overlays::paint_over(&f, preview);
-    overlays::interact(ui, &f);
+    let action = overlays::interact(ui, &f, &mut chart.overlay_state);
     axis_labels(&f, &painter, &time_ticks);
     price_tags(&f);
     let hud_bar = crosshair(&f, &painter);
@@ -272,7 +277,7 @@ pub fn render_chart(
     if wants_older {
         chart.older_asked = Some(ask_key);
     }
-    ChartOutput { wants_older }
+    ChartOutput { wants_older, action }
 }
 
 /// Grid lines; returns the time ticks as (slot index, label) for the axis labels.
@@ -593,6 +598,29 @@ mod tests {
         assert!(out.wants_older);
         let again = run(&mut chart, &snap, &mut h, vec![vec![]]);
         assert!(!again.wants_older, "asked once for this oldest bar");
+    }
+
+    #[test]
+    fn an_overlay_keeps_its_drag_across_frames_and_its_action_reaches_the_caller() {
+        let (mut chart, snap, mut h) = setup();
+        let grip = Rect::from_center_size(Pos2::new(400.0, 200.0), Vec2::splat(20.0));
+        chart.overlay_state.probe = Some(overlays::probe::Probe { grip, dragging_to: None });
+        let before = chart.time;
+        let frames = drag(grip.center(), grip.center() + Vec2::new(0.0, 120.0));
+        let mut actions = Vec::new();
+        let mut mid_drag = None;
+        for (i, events) in frames.into_iter().enumerate() {
+            h.frame_with(events, |ui| actions.extend(render_chart(ui, &mut chart, &snap, &snap.chart, None).action));
+            if i == 4 {
+                mid_drag = chart.overlay_state.probe.as_ref().and_then(|p| p.dragging_to);
+            }
+        }
+        let mid = mid_drag.expect("the drag was kept in the chart's overlay state");
+        let [ChartAction::SetPositionSltp { ticket: 7, sl: Some(sl), tp: None }] = actions[..] else {
+            panic!("one action on release: {actions:?}")
+        };
+        assert!(sl < mid, "dragged down: a lower stop ({sl} < {mid})");
+        assert_eq!(chart.time, before, "the chart did not pan");
     }
 
     #[test]

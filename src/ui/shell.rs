@@ -241,6 +241,13 @@ impl Shell {
                     // Refused in demo mode, which has all its bars already.
                     let _ = engine.load_older(&self.chart.tf);
                 }
+                match out.action {
+                    // The engine reports the result in a notice (refused in demo mode).
+                    Some(chart::ChartAction::SetPositionSltp { ticket, sl, tp }) => {
+                        let _ = engine.set_position_sltp(ticket, sl, tp);
+                    }
+                    None => {}
+                }
                 toast(ui.ctx(), engine, snap, plot);
             });
     }
