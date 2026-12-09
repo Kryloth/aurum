@@ -132,6 +132,29 @@ class RefusedStopTests(unittest.TestCase):
         self.assertIn("target", done["warning"])
 
 
+class ModifyTests(unittest.TestCase):
+    """`modify_sltp`: moving a position's stop or target (the chart's dragged lines)."""
+
+    def modify(self, retcode, comment):
+        broker = Broker()
+        broker.open_volume = 0.05
+        mt5.positions_get = lambda ticket=None: (NS(ticket=777, symbol="XAUUSD247", sl=2640.0, tp=2660.0),)
+        mt5.order_send = lambda req: (broker.sent.append(dict(req)), NS(retcode=retcode, comment=comment))[1]
+        b = bridge.Bridge("XAUUSD247")
+        b.ensure_connected = lambda symbol=None: True
+        return broker, b.cmd_modify_sltp({"ticket": 777, "tp": 2660.0})
+
+    def test_no_changes_is_success_not_a_failure(self):
+        # MetaTrader 5 answers 10025 "No changes" when the levels are already where asked.
+        broker, done = self.modify(10025, "No changes")
+        self.assertEqual(done, {"ticket": 777, "sl": 2640.0, "tp": 2660.0})
+        self.assertEqual(len(broker.sent), 1)
+
+    def test_a_refusal_is_still_an_error(self):
+        with self.assertRaisesRegex(RuntimeError, "Invalid stops"):
+            self.modify(INVALID_STOPS, "Invalid stops")
+
+
 class RatesTests(unittest.TestCase):
     """The `rates` command: what the chart's history is built from."""
 

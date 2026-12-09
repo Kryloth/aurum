@@ -78,6 +78,8 @@ _REQUOTE = {
     if (code := getattr(mt5, name, None)) is not None
 }
 _INVALID_STOPS = getattr(mt5, "TRADE_RETCODE_INVALID_STOPS", 10016)
+# A stop/target request for levels the position already has: nothing to do, so not a failure.
+_NO_CHANGES = getattr(mt5, "TRADE_RETCODE_NO_CHANGES", 10025)
 _TIMEOUT_CODES = {
     code for name in ("TRADE_RETCODE_TIMEOUT", "TRADE_RETCODE_CONNECTION")
     if (code := getattr(mt5, name, None)) is not None
@@ -642,7 +644,7 @@ class Bridge:
                 return int(held[0].ticket)
         return order
 
-    def _apply_levels(self, position_id: int, symbol: str, sl: float, tp: float) -> None:
+    def _apply_levels(self, position_id: int, symbol: str, sl: float, tp: float, unchanged_ok: bool = False) -> None:
         moved = mt5.order_send({
             "action": mt5.TRADE_ACTION_SLTP,
             "symbol": symbol,
@@ -650,6 +652,8 @@ class Bridge:
             "sl": sl,
             "tp": tp,
         })
+        if moved is not None and unchanged_ok and moved.retcode == _NO_CHANGES:
+            return
         if moved is None or moved.retcode not in _FILLED:
             msg = getattr(moved, "comment", None) if moved is not None else None
             raise RuntimeError(msg or "Could not apply stop/target.")
@@ -840,7 +844,7 @@ class Bridge:
         pos = held[0]
         sl = float(args["sl"]) if args.get("sl") is not None else float(pos.sl or 0.0)
         tp = float(args["tp"]) if args.get("tp") is not None else float(pos.tp or 0.0)
-        self._apply_levels(int(pos.ticket), pos.symbol, sl, tp)
+        self._apply_levels(int(pos.ticket), pos.symbol, sl, tp, unchanged_ok=True)
         return {"ticket": int(pos.ticket), "sl": sl, "tp": tp}
 
     def _close_unprotected(self, res, side: str, volume: float, fill: float, why: str) -> None:
