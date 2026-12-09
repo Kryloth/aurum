@@ -1,127 +1,145 @@
+//! The price chart (design "The chart (TradingView behaviour)").
+//!
+//! - `scale`: the time and price scales (pure maths).
+//! - `ticks`: grid steps and axis labels (pure).
+//! - `frame`: `ChartFrame`, everything an overlay needs for one frame.
+//! - `overlays`: what is drawn on the plot besides candles, volume, grid, tags and crosshair.
+//! - `toolbar`: the toolbar, the EMA menu and the legend strip.
+//!
+//! Interaction: wheel zooms around the cursor; drag pans (and pans price once the price scale
+//! is manual); dragging the time axis zooms; dragging the price axis scales price and turns
+//! auto-fit off; double-click on the price axis, the "A" corner button or the A key restore it;
+//! double-click on the plot goes to the latest bar.
+
+pub mod frame;
+pub mod overlays;
 pub mod scale;
 pub mod ticks;
+mod toolbar;
+
+pub use overlays::OrderPreview;
+pub use toolbar::{render_legend, render_toolbar, CHART_POPOVERS};
+
+use crate::candles::{live_bar, tf_seconds, ChartCandles};
 use crate::config::ChartOverlays;
-use crate::db::Candle;
 use crate::engine::LiveSnapshot;
 use crate::indicators::ema_series;
 use crate::ui::theme;
-use chrono::{Datelike, FixedOffset, TimeZone, Timelike, Utc};
-use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
+use frame::{tag_rect, BarView, ChartFrame, TAG_H};
+use scale::{future_slots, PriceMap, PriceScale, TimeScale};
 
+/// Price labels and grid lines at least this far apart.
+const PRICE_LABEL_MIN_PX: f32 = 44.0;
+/// Time labels at least this far apart.
+const TIME_LABEL_MIN_PX: f32 = 90.0;
+/// Volume fills the bottom 15% of the plot (C2.2).
+const VOLUME_SHARE: f32 = 0.15;
+/// One mouse-wheel notch (egui reports 50 points) zooms by this factor.
+const WHEEL_NOTCH_ZOOM: f32 = 1.12;
+
+/// Timeframe labels, in toolbar order.
+pub const TIMEFRAME_LABELS: [(&str, &str); 7] =
+    [("M1", "1m"), ("M5", "5m"), ("M15", "15m"), ("M30", "30m"), ("H1", "1h"), ("H4", "4h"), ("D1", "1D")];
+
+/// The short label ("1m") of a timeframe id ("M1").
+pub fn tf_label(tf: &str) -> &str {
+    TIMEFRAME_LABELS.iter().find(|(id, _)| *id == tf).map_or(tf, |(_, l)| l)
+}
+
+/// The chart's view and choices.
 pub struct ChartState {
     pub tf: String,
-    pub bar_px: f32,
-    pub right_offset_bars: f32,
+    pub time: TimeScale,
+    pub price: PriceScale,
     pub overlays: ChartOverlays,
+    /// The timeframe and generation the view was set up for; when the data differs (a new
+    /// timeframe, or a reload), the next frame applies the first-load view.
+    view_for: Option<(String, u64)>,
+    /// Older bars were asked for at this oldest bar (timeframe, generation, bar time), so one
+    /// scroll asks once.
+    older_asked: Option<(String, u64, i64)>,
 }
 
 impl Default for ChartState {
     fn default() -> Self {
         Self {
             tf: "M1".to_string(),
-            bar_px: 9.0,
-            right_offset_bars: 10.0,
+            time: TimeScale::first_load(1000.0),
+            price: PriceScale::Auto,
             overlays: ChartOverlays::default(),
+            view_for: None,
+            older_asked: None,
         }
     }
 }
 
-fn tf_seconds(tf: &str) -> i64 {
-    match tf {
-        "M1" => 60,
-        "M5" => 300,
-        "M15" => 900,
-        "M30" => 1800,
-        "H1" => 3600,
-        "H4" => 14400,
-        _ => 86400,
+impl ChartState {
+    /// R: the first-load view again (last 140 bars and 30 future slots, price auto).
+    pub fn reset_view(&mut self) {
+        self.view_for = None;
+    }
+
+    /// "Go to latest" and a double-click on the plot: back to the newest bar, zoom kept.
+    pub fn go_to_latest(&mut self) {
+        self.time.go_to_latest();
+    }
+
+    /// Sets the view as if the user had zoomed and panned there (screenshot runs); the
+    /// first-load view no longer replaces it for the current data.
+    pub fn set_view(&mut self, time: TimeScale, price: PriceScale, data: &ChartCandles) {
+        self.time = time;
+        self.price = price;
+        self.view_for = Some((data.tf.clone(), data.generation));
     }
 }
 
-fn draw_dashed_hline(painter: &egui::Painter, x0: f32, x1: f32, y: f32, dash: f32, gap: f32, stroke: Stroke) {
-    let mut x = x0;
-    while x < x1 {
-        let end = (x + dash).min(x1);
-        painter.line_segment([Pos2::new(x, y), Pos2::new(end, y)], stroke);
-        x += dash + gap;
-    }
+/// What the chart needs from its caller after a frame.
+#[derive(Debug, Default, PartialEq)]
+pub struct ChartOutput {
+    /// The view reached the oldest loaded bars: ask the engine for older ones.
+    pub wants_older: bool,
 }
 
-fn draw_dashed_polyline(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
-    for pair in pts.chunks(2) {
-        if pair.len() == 2 {
-            painter.line_segment([pair[0], pair[1]], stroke);
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct OrderPreview {
-    pub side_buy: bool,
-    pub lots: f64,
-    pub tp_pts: Option<f64>,
-    pub sl_pts: Option<f64>,
-}
-
+/// Draws the chart in all the space `ui` has, from `data` (the snapshot's chart candles, or a
+/// fresher copy after a timeframe change this frame).
 pub fn render_chart(
     ui: &mut egui::Ui,
     chart: &mut ChartState,
     snap: &LiveSnapshot,
+    data: &ChartCandles,
     preview: Option<&OrderPreview>,
-) {
-    let available = ui.available_size();
-    let (full_rect, resp) = ui.allocate_exact_size(available, Sense::click_and_drag());
-    let painter = ui.painter_at(full_rect);
-
-    // Background
-    painter.rect_filled(full_rect, 0.0, theme::BG_BASE);
-
-    let axis_right_w = 72.0;
-    let axis_bottom_h = 24.0;
+) -> ChartOutput {
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, Sense::hover());
     let plot = Rect::from_min_max(
-        full_rect.min,
+        rect.min,
         Pos2::new(
-            (full_rect.max.x - axis_right_w).max(full_rect.min.x + 120.0),
-            (full_rect.max.y - axis_bottom_h).max(full_rect.min.y + 120.0),
+            (rect.right() - theme::PRICE_AXIS_W).max(rect.left() + 120.0),
+            (rect.bottom() - theme::TIME_AXIS_H).max(rect.top() + 120.0),
         ),
     );
+    let price_axis = Rect::from_min_max(Pos2::new(plot.right(), rect.top()), Pos2::new(rect.right(), plot.bottom()));
+    let time_axis = Rect::from_min_max(Pos2::new(rect.left(), plot.bottom()), Pos2::new(plot.right(), rect.bottom()));
+    let corner = Rect::from_min_max(plot.right_bottom(), rect.right_bottom());
 
-    // Axis borders
-    painter.line_segment(
-        [Pos2::new(plot.max.x, full_rect.min.y), Pos2::new(plot.max.x, full_rect.max.y)],
-        Stroke::new(1.0_f32, theme::BORDER),
-    );
-    painter.line_segment(
-        [Pos2::new(full_rect.min.x, plot.max.y), Pos2::new(full_rect.max.x, plot.max.y)],
-        Stroke::new(1.0_f32, theme::BORDER),
-    );
+    // The chart's own pointer regions, registered before any overlay's (overlays win).
+    let id = ui.id().with("chart");
+    let plot_resp = ui.interact(plot, id.with("plot"), Sense::click_and_drag());
+    let price_resp = ui.interact(price_axis, id.with("price_axis"), Sense::click_and_drag());
+    let time_resp = ui.interact(time_axis, id.with("time_axis"), Sense::drag());
+    let corner_resp = ui.interact(corner, id.with("auto"), Sense::click());
 
-    // Build candles + merge live tick onto forming candle
-    let step = tf_seconds(&chart.tf);
-    let mut bars: Vec<Candle> = if snap.chart.tf == chart.tf { snap.chart.bars.as_ref().clone() } else { Vec::new() };
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::BG_BASE);
+    let border = Stroke::new(1.0_f32, theme::BORDER);
+    painter.vline(plot.right(), rect.y_range(), border);
+    painter.hline(rect.x_range(), plot.bottom(), border);
 
-    if let Some(ref tick) = snap.tick {
-        let bar_t = (tick.time_utc / step) * step;
-        if let Some(last) = bars.last_mut() {
-            if bar_t == last.time {
-                last.high = last.high.max(tick.bid);
-                last.low = last.low.min(tick.bid);
-                last.close = tick.bid;
-            } else if bar_t > last.time {
-                let prev_c = last.close;
-                bars.push(Candle {
-                    time: bar_t,
-                    open: prev_c,
-                    high: prev_c.max(tick.bid),
-                    low: prev_c.min(tick.bid),
-                    close: tick.bid,
-                    tick_volume: 1,
-                    spread: ((tick.ask - tick.bid) * 1000.0) as i64,
-                });
-            }
-        }
-    }
-
+    let base: &[crate::db::Candle] = if data.tf == chart.tf { &data.bars } else { &[] };
+    let bar_secs = tf_seconds(&chart.tf);
+    let live = snap.tick.as_ref().and_then(|t| live_bar(base, bar_secs, t.time_utc, t.bid));
+    let bars = BarView::new(base, live);
     if bars.is_empty() {
         painter.text(
             plot.center(),
@@ -130,633 +148,467 @@ pub fn render_chart(
             theme::font(theme::FONT_TITLE),
             theme::TEXT_MUTED,
         );
-        return;
+        return ChartOutput::default();
     }
 
-    // Handle pan & zoom interactions
-    if resp.dragged() {
-        let dx = resp.drag_delta().x;
-        chart.right_offset_bars = (chart.right_offset_bars - dx / chart.bar_px)
-            .clamp(-100.0, (bars.len() as f32) + 30.0);
-    }
-    if resp.double_clicked() {
-        chart.reset_view();
-    }
-    if resp.hovered() {
-        let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
-        if scroll_y.abs() > 0.1 {
-            let factor = if scroll_y > 0.0 { 1.12 } else { 1.0 / 1.12 };
-            chart.bar_px = (chart.bar_px * factor).clamp(3.0, 28.0);
-        }
+    // A new timeframe or a reload: the first-load view.
+    let key = (chart.tf.clone(), data.generation);
+    if chart.view_for.as_ref() != Some(&key) {
+        chart.time = TimeScale::first_load(plot.width());
+        chart.price.set_auto();
+        chart.view_for = Some(key);
+        chart.older_asked = None;
     }
 
+    // Time axis: pan, zoom, axis drag.
     let n = bars.len();
-    let visible_slots = (plot.width() / chart.bar_px).ceil() as isize + 2;
-    let right_idx = (n as f32 - 1.0 + chart.right_offset_bars).round() as isize;
-    let left_idx = right_idx - visible_slots;
-    let start_i = left_idx.max(0) as usize;
-    let end_i = right_idx.clamp(0, (n as isize) - 1) as usize;
-    if start_i > end_i {
-        chart.right_offset_bars = 10.0;
-        return;
+    let last = (n - 1) as f32;
+    let width = plot.width();
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    if plot_resp.dragged() {
+        let d = plot_resp.drag_delta();
+        chart.time.pan(d.x);
+        chart.price.pan(d.y, plot.height());
     }
-
-    let x_of = |idx: isize| -> f32 {
-        plot.max.x - ((right_idx - idx) as f32 + 0.5) * chart.bar_px
-    };
-
-    // Compute visible Y price range
-    let mut hi = f64::NEG_INFINITY;
-    let mut lo = f64::INFINITY;
-    let mut max_vol: i64 = 1;
-    for b in &bars[start_i..=end_i] {
-        hi = hi.max(b.high);
-        lo = lo.min(b.low);
-        max_vol = max_vol.max(b.tick_volume);
+    if plot_resp.double_clicked() {
+        chart.go_to_latest();
     }
-    if let Some(ref tick) = snap.tick {
-        if end_i + 1 >= n {
-            hi = hi.max(tick.ask);
-            lo = lo.min(tick.bid);
+    if time_resp.dragged() {
+        if let Some(p) = time_resp.interact_pointer_pos() {
+            let to = p.x - plot.left();
+            chart.time.drag_axis(to - time_resp.drag_delta().x, to, width);
         }
     }
-    if !hi.is_finite() || !lo.is_finite() || (hi - lo).abs() < 0.05 {
-        hi += 2.0;
-        lo -= 2.0;
-    }
-    let pad = (hi - lo) * 0.14;
-    let y_hi = hi + pad;
-    let y_lo = lo - pad * 1.15;
-    let y_span = (y_hi - y_lo).max(0.05);
-
-    let y_of = |price: f64| -> f32 {
-        let frac = ((y_hi - price) / y_span) as f32;
-        plot.min.y + frac * plot.height()
-    };
-    let price_of_y = |y: f32| -> f64 {
-        let frac = ((y - plot.min.y) / plot.height()) as f64;
-        y_hi - frac * y_span
-    };
-
-    let plot_painter = painter.with_clip_rect(plot);
-
-    // 1. Session shading (London / NY / Asia)
-    if chart.overlays.show_sessions && step <= 3600 {
-        for i in start_i..=end_i {
-            let utc = Utc.timestamp_opt(bars[i].time, 0).single();
-            let Some(dt) = utc else { continue };
-            if matches!(dt.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
-                continue;
-            }
-            let h = dt.hour();
-            let tint = if (12..16).contains(&h) {
-                // London-NY overlap
-                Some(Color32::from_rgba_unmultiplied(245, 196, 81, 8))
-            } else if (7..12).contains(&h) {
-                // London
-                Some(Color32::from_rgba_unmultiplied(200, 30, 60, 7))
-            } else if (16..21).contains(&h) {
-                // NY
-                Some(Color32::from_rgba_unmultiplied(59, 130, 246, 8))
-            } else if h < 7 {
-                // Asia
-                Some(Color32::from_rgba_unmultiplied(45, 212, 191, 5))
-            } else {
-                None
-            };
-            if let Some(col) = tint {
-                let x = x_of(i as isize);
-                let r = Rect::from_min_max(
-                    Pos2::new(x - chart.bar_px * 0.5, plot.min.y),
-                    Pos2::new(x + chart.bar_px * 0.5, plot.max.y),
-                );
-                plot_painter.rect_filled(r, 0.0, col);
-            }
+    if plot_resp.hovered() || time_resp.hovered() {
+        let (scroll, zoom) = ui.input(|i| (i.raw_scroll_delta, i.zoom_delta()));
+        let factor = WHEEL_NOTCH_ZOOM.powf(scroll.y / 50.0) * zoom;
+        if let Some(p) = pointer.filter(|_| (factor - 1.0).abs() > 1e-4) {
+            chart.time.zoom_at(p.x - plot.left(), factor, last, width);
+        }
+        if scroll.x.abs() > 0.0 {
+            chart.time.pan(scroll.x);
         }
     }
+    chart.time.clamp(n, future_slots(bar_secs));
 
-    // 2. Horizontal price grid + right-axis price labels
-    let nice_step = {
-        let raw = y_span / 8.0;
-        let candidates = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
-        *candidates
-            .iter()
-            .find(|&&s| s >= raw)
-            .unwrap_or(&100.0)
+    let first_slot = chart.time.index_at(0.0, last, width).floor() as isize;
+    let last_slot = chart.time.index_at(width, last, width).ceil() as isize;
+    let first_bar = first_slot.clamp(0, n as isize - 1) as usize;
+    let last_bar = last_slot.clamp(0, n as isize - 1) as usize;
+
+    // Price axis: auto-fit to the visible bars, or the manual range.
+    let mut data_range = (f64::INFINITY, f64::NEG_INFINITY);
+    for i in first_bar..=last_bar {
+        let b = bars.get(i);
+        data_range = (data_range.0.min(b.low), data_range.1.max(b.high));
+    }
+    if let (Some(t), true) = (&snap.tick, last_bar + 1 == n) {
+        data_range = (data_range.0.min(t.bid), data_range.1.max(t.ask));
+    }
+    let current = chart.price.resolve(Some(data_range)).unwrap_or(data_range);
+    if price_resp.dragged() {
+        chart.price.drag_axis(current, price_resp.drag_delta().y, plot.height());
+    }
+    if price_resp.double_clicked() || corner_resp.clicked() {
+        chart.price.set_auto();
+    }
+    let (lo, hi) = chart.price.resolve(Some(data_range)).unwrap_or(current);
+
+    // Cursors.
+    if plot_resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if plot_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+    } else if price_resp.hovered() || price_resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+    } else if time_resp.hovered() || time_resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+    }
+
+    let (ema20, ema50) = if chart.overlays.show_ema {
+        let closes = bars.closes();
+        (ema_series(&closes, 20), ema_series(&closes, 50))
+    } else {
+        (Vec::new(), Vec::new())
     };
-    let first_grid = (y_lo / nice_step).ceil() * nice_step;
-    let mut g = first_grid;
-    while g <= y_hi {
-        let y = y_of(g);
-        plot_painter.line_segment(
-            [Pos2::new(plot.min.x, y), Pos2::new(plot.max.x, y)],
-            Stroke::new(1.0_f32, theme::CHART_GRID),
-        );
-        painter.text(
-            Pos2::new(plot.max.x + 6.0, y),
-            Align2::LEFT_CENTER,
-            format!("{g:.2}"),
-            theme::font_numbers(theme::FONT_SMALL),
-            theme::TEXT_MUTED,
-        );
-        g += nice_step;
-    }
+    let f = ChartFrame {
+        plot,
+        price_axis,
+        time_axis,
+        time: chart.time,
+        price: PriceMap { lo, hi, top: plot.top(), height: plot.height() },
+        bars: &bars,
+        tf: &chart.tf,
+        bar_secs,
+        first_bar,
+        last_bar,
+        hover: pointer.filter(|p| plot.contains(*p)),
+        snap,
+        overlays: &chart.overlays,
+        tz_offset_secs: snap.config.timezone_offset_mins as i64 * 60,
+        ema20: &ema20,
+        ema50: &ema50,
+        painter: painter.with_clip_rect(plot),
+        axis_painter: painter.with_clip_rect(price_axis),
+    };
 
-    // Bottom time labels
-    let tz_off = FixedOffset::east_opt(snap.config.timezone_offset_mins * 60)
-        .unwrap_or_else(|| FixedOffset::east_opt(7 * 3600).unwrap());
-    let label_every = ((84.0 / chart.bar_px).ceil() as usize).max(1);
-    for i in (start_i..=end_i).step_by(label_every) {
-        let x = x_of(i as isize);
-        plot_painter.line_segment(
-            [Pos2::new(x, plot.min.y), Pos2::new(x, plot.max.y)],
-            Stroke::new(1.0_f32, theme::CHART_GRID),
-        );
-        if let Some(dt) = tz_off.timestamp_opt(bars[i].time, 0).single() {
-            let txt = if step >= 86400 {
-                dt.format("%b %d").to_string()
-            } else {
-                dt.format("%H:%M").to_string()
-            };
-            painter.text(
-                Pos2::new(x, plot.max.y + axis_bottom_h * 0.5),
-                Align2::CENTER_CENTER,
-                txt,
-                theme::font_numbers(theme::FONT_SMALL),
-                theme::TEXT_MUTED,
-            );
-        }
-    }
+    let time_ticks = grid(&f, first_slot, last_slot);
+    overlays::paint_under(&f);
+    volume_and_candles(&f);
+    overlays::paint_over(&f, preview);
+    overlays::interact(ui, &f);
+    axis_labels(&f, &painter, &time_ticks);
+    price_tags(&f);
+    let hud_bar = crosshair(&f, &painter);
+    hud(&f, hud_bar.unwrap_or(n - 1));
+    auto_button(&painter, corner, chart.price.is_auto(), corner_resp.hovered());
+    corner_resp.on_hover_text("Fit the price scale to the candles (A). Drag the price axis to set it yourself.");
 
-    // 3. Volume bars (bottom 14%)
-    let vol_h = plot.height() * 0.14;
-    let body_w = (chart.bar_px * 0.66).clamp(1.5, 18.0);
-    for i in start_i..=end_i {
-        let b = &bars[i];
-        let x = x_of(i as isize);
-        let h = (b.tick_volume as f32 / max_vol as f32) * vol_h;
-        let col = if b.close >= b.open {
-            Color32::from_rgba_unmultiplied(34, 197, 94, 42)
-        } else {
-            Color32::from_rgba_unmultiplied(239, 68, 68, 42)
-        };
-        plot_painter.rect_filled(
-            Rect::from_min_max(
-                Pos2::new(x - body_w * 0.5, plot.max.y - h),
-                Pos2::new(x + body_w * 0.5, plot.max.y),
-            ),
-            0.0,
-            col,
-        );
+    // Near the oldest loaded bar: ask once per oldest bar.
+    let oldest = bars.get(0).time;
+    let ask_key = (chart.tf.clone(), data.generation, oldest);
+    let wants_older =
+        chart.time.wants_older(last, width) && !data.older_exhausted && chart.older_asked.as_ref() != Some(&ask_key);
+    if wants_older {
+        chart.older_asked = Some(ask_key);
     }
+    ChartOutput { wants_older }
+}
 
-    // 4. Key levels (Yesterday & Today H/L)
-    if chart.overlays.show_levels {
-        if let Some(ref radar) = snap.radar {
-            let levels: [(&str, Option<f64>, Color32); 4] = [
-                ("YH", radar.yesterday_high, Color32::from_rgba_unmultiplied(251, 113, 133, 150)),
-                ("YL", radar.yesterday_low, Color32::from_rgba_unmultiplied(74, 222, 128, 150)),
-                ("TH", radar.today_high, Color32::from_rgba_unmultiplied(245, 196, 81, 130)),
-                ("TL", radar.today_low, Color32::from_rgba_unmultiplied(56, 189, 248, 130)),
-            ];
-            for (tag, lvl, col) in levels {
-                if let Some(p) = lvl {
-                    if p >= y_lo && p <= y_hi {
-                        let y = y_of(p);
-                        draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 5.0, 5.0, Stroke::new(1.0_f32, col));
-                        plot_painter.text(
-                            Pos2::new(plot.min.x + 6.0, y - 2.0),
-                            Align2::LEFT_BOTTOM,
-                            format!("{tag} {p:.2}"),
-                            theme::font_numbers(theme::FONT_SMALL),
-                            col,
-                        );
-                    }
-                }
-            }
-        }
+/// Grid lines; returns the time ticks as (slot index, label) for the axis labels.
+fn grid(f: &ChartFrame, first_slot: isize, last_slot: isize) -> Vec<(isize, String)> {
+    let stroke = Stroke::new(1.0_f32, theme::CHART_GRID);
+    for p in ticks::price_ticks(f.price.lo, f.price.hi, f.plot.height(), PRICE_LABEL_MIN_PX) {
+        let y = f.y(p).round() + 0.5;
+        f.painter.hline(f.plot.x_range(), y, stroke);
     }
+    // One slot before the view, so its first slot can carry a label.
+    let start = (first_slot - 1).max(0);
+    let times: Vec<i64> = (start..=last_slot.max(start)).map(|i| f.time_of_index(i)).collect();
+    let ticks: Vec<(isize, String)> =
+        ticks::time_ticks(&times, f.tz_offset_secs, f.bar_secs, f.time.bar_spacing, TIME_LABEL_MIN_PX)
+            .into_iter()
+            .map(|t| (start + t.index as isize, t.text))
+            .collect();
+    for (i, _) in &ticks {
+        let x = f.x(*i as f32).round() + 0.5;
+        f.painter.vline(x, f.plot.y_range(), stroke);
+    }
+    ticks
+}
 
-    // 5. Candlesticks
-    for i in start_i..=end_i {
-        let b = &bars[i];
-        let x = x_of(i as isize);
+/// Volume in the bottom 15%, then the candles over it.
+fn volume_and_candles(f: &ChartFrame) {
+    let s = f.time.bar_spacing;
+    let half = (s * 0.35).floor().max(0.0);
+    let max_vol = (f.first_bar..=f.last_bar).map(|i| f.bars.get(i).tick_volume).max().unwrap_or(1).max(1) as f32;
+    let vol_h = f.plot.height() * VOLUME_SHARE;
+    for i in f.first_bar..=f.last_bar {
+        let b = f.bars.get(i);
+        let cx = f.x(i as f32).round();
         let up = b.close >= b.open;
-        let col = if up { theme::UP } else { theme::DOWN };
-        let y_h = y_of(b.high);
-        let y_l = y_of(b.low);
-        let y_o = y_of(b.open);
-        let y_c = y_of(b.close);
-
-        plot_painter.line_segment(
-            [Pos2::new(x, y_h), Pos2::new(x, y_l)],
-            Stroke::new(1.2_f32, col),
-        );
-        let top = y_o.min(y_c);
-        let bot = y_o.max(y_c).max(top + 1.2);
-        plot_painter.rect_filled(
-            Rect::from_min_max(Pos2::new(x - body_w * 0.5, top), Pos2::new(x + body_w * 0.5, bot)),
-            1.0,
-            col,
-        );
+        let h = b.tick_volume as f32 / max_vol * vol_h;
+        let vol = Rect::from_min_max(Pos2::new(cx - half, f.plot.bottom() - h), Pos2::new(cx + 1.0 + half, f.plot.bottom()));
+        f.painter.rect_filled(vol, 0.0, if up { theme::UP } else { theme::DOWN }.gamma_multiply(0.28));
     }
-
-    // 6. EMA 20 / EMA 50 (solid)
-    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
-    let e20 = ema_series(&closes, 20);
-    let e50 = ema_series(&closes, 50);
-    if chart.overlays.show_ema {
-        let pts20: Vec<Pos2> = (start_i..=end_i)
-            .map(|i| Pos2::new(x_of(i as isize), y_of(e20[i])))
-            .collect();
-        let pts50: Vec<Pos2> = (start_i..=end_i)
-            .map(|i| Pos2::new(x_of(i as isize), y_of(e50[i])))
-            .collect();
-        if pts20.len() >= 2 {
-            plot_painter.add(egui::Shape::line(pts20, Stroke::new(1.8_f32, theme::EMA20)));
-        }
-        if pts50.len() >= 2 {
-            plot_painter.add(egui::Shape::line(pts50, Stroke::new(1.8_f32, theme::EMA50)));
-        }
+    for i in f.first_bar..=f.last_bar {
+        let b = f.bars.get(i);
+        let cx = f.x(i as f32).round();
+        let color = if b.close >= b.open { theme::UP } else { theme::DOWN };
+        f.painter.vline(cx + 0.5, f.y(b.high)..=f.y(b.low), Stroke::new(1.0_f32, color));
+        let (yo, yc) = (f.y(b.open), f.y(b.close));
+        let top = yo.min(yc).round();
+        let bottom = yo.max(yc).round().max(top + 1.0);
+        f.painter.rect_filled(Rect::from_min_max(Pos2::new(cx - half, top), Pos2::new(cx + 1.0 + half, bottom)), 0.0, color);
     }
+}
 
-    // 7. Higher-TF 15m EMA 20 / 50 (dashed on M1 / M5!)
-    if chart.overlays.show_m15_ema && (chart.tf == "M1" || chart.tf == "M5") {
-        { let m15 = &snap.chart.m15;
-            if m15.len() >= 20 {
-                let mut m15_closes: Vec<f64> = m15.iter().map(|c| c.close).collect();
-                if let Some(ref tick) = snap.tick {
-                    if let Some(last) = m15_closes.last_mut() {
-                        *last = tick.bid;
-                    }
-                }
-                let me20 = ema_series(&m15_closes, 20);
-                let me50 = ema_series(&m15_closes, 50);
-                let mut p20 = Vec::new();
-                let mut p50 = Vec::new();
-                let mut j = 0usize;
-                for i in start_i..=end_i {
-                    let bucket = (bars[i].time / 900) * 900;
-                    while j + 1 < m15.len() && m15[j + 1].time <= bucket {
-                        j += 1;
-                    }
-                    if m15[j].time <= bucket {
-                        let x = x_of(i as isize);
-                        p20.push(Pos2::new(x, y_of(me20[j])));
-                        p50.push(Pos2::new(x, y_of(me50[j])));
-                    }
-                }
-                draw_dashed_polyline(
-                    &plot_painter,
-                    &p20,
-                    Stroke::new(1.3_f32, theme::EMA20.gamma_multiply(0.7)),
-                );
-                draw_dashed_polyline(
-                    &plot_painter,
-                    &p50,
-                    Stroke::new(1.3_f32, theme::EMA50.gamma_multiply(0.7)),
-                );
-            }
+/// Price labels on the right axis and time labels under the plot.
+fn axis_labels(f: &ChartFrame, painter: &egui::Painter, time_ticks: &[(isize, String)]) {
+    let font = theme::font_numbers(theme::FONT_SMALL);
+    for p in ticks::price_ticks(f.price.lo, f.price.hi, f.plot.height(), PRICE_LABEL_MIN_PX) {
+        let y = f.y(p);
+        // A label the plot edge would cut in half is left out.
+        if y < f.plot.top() + 8.0 || y > f.plot.bottom() - 8.0 {
+            continue;
         }
+        f.axis_painter.text(Pos2::new(f.price_axis.left() + 8.0, y), Align2::LEFT_CENTER, theme::fmt_price(p), font.clone(), theme::TEXT_MUTED);
     }
+    let time_painter = painter.with_clip_rect(f.time_axis);
+    for (i, text) in time_ticks {
+        let x = f.x(*i as f32);
+        time_painter.text(Pos2::new(x, f.time_axis.center().y), Align2::CENTER_CENTER, text, font.clone(), theme::TEXT_MUTED);
+    }
+}
 
-    // 8. Intraday Session VWAP
-    if chart.overlays.show_vwap && step <= 3600 {
-        let now = Utc::now().timestamp();
-        let (_, day_start) =
-            crate::discipline::local_day_bounds(now, snap.config.timezone_offset_mins);
-        let mut pv = 0.0;
-        let mut vol = 0.0;
-        let mut vwap_pts = Vec::new();
-        for i in 0..=end_i {
-            if bars[i].time < day_start {
-                continue;
-            }
-            let tp = (bars[i].high + bars[i].low + bars[i].close) / 3.0;
-            let v = bars[i].tick_volume.max(1) as f64;
-            pv += tp * v;
-            vol += v;
-            if i >= start_i && vol > 0.0 {
-                vwap_pts.push(Pos2::new(x_of(i as isize), y_of(pv / vol)));
-            }
-        }
-        if vwap_pts.len() >= 2 {
-            plot_painter.add(egui::Shape::line(
-                vwap_pts,
-                Stroke::new(1.4_f32, theme::VWAP),
-            ));
-        }
+/// A dashed line across the plot at `y`.
+fn dashed_hline(f: &ChartFrame, y: f32, dash: f32, gap: f32, color: Color32) {
+    let y = y.round() + 0.5;
+    let mut x = f.plot.left();
+    while x < f.plot.right() {
+        f.painter.hline(x..=(x + dash).min(f.plot.right()), y, Stroke::new(1.0_f32, color));
+        x += dash + gap;
     }
+}
 
-    // 9. Open positions (Entry, TP, SL, Combined Breakeven)
-    if let Some(ref desk) = snap.desk {
-        let sym_pos: Vec<_> = desk
-            .positions
-            .iter()
-            .filter(|p| p.symbol == desk.symbol)
-            .collect();
-        for p in &sym_pos {
-            let sell = p.side.starts_with("sell");
-            let col = if sell { theme::DOWN } else { theme::UP };
-            if p.price >= y_lo && p.price <= y_hi {
-                let y = y_of(p.price);
-                plot_painter.line_segment(
-                    [Pos2::new(plot.min.x, y), Pos2::new(plot.max.x, y)],
-                    Stroke::new(1.5_f32, col),
-                );
-                let live_pl = p.profit.unwrap_or(0.0);
-                let lbl = format!(
-                    "{} {:.2} {}",
-                    if sell { "SELL" } else { "BUY" },
-                    p.volume,
-                    theme::fmt_signed_money(live_pl)
-                );
-                let badge = Rect::from_min_size(Pos2::new(plot.max.x - 134.0, y - 9.0), Vec2::new(130.0, 17.0));
-                plot_painter.rect_filled(badge, 3.0, if sell { theme::DOWN_BG } else { theme::UP_BG });
-                plot_painter.text(badge.center(), Align2::CENTER_CENTER, lbl, theme::font_numbers(theme::FONT_SMALL), col);
-            }
-            if p.tp > 0.0 && p.tp >= y_lo && p.tp <= y_hi {
-                let y = y_of(p.tp);
-                draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 4.0, 4.0, Stroke::new(1.2_f32, theme::EMA20));
-                plot_painter.text(
-                    Pos2::new(plot.max.x - 6.0, y - 2.0),
-                    Align2::RIGHT_BOTTOM,
-                    format!("TP {:.2}", p.tp),
-                    theme::font_numbers(theme::FONT_SMALL),
-                    theme::EMA20,
-                );
-            }
-            if p.sl > 0.0 && p.sl >= y_lo && p.sl <= y_hi {
-                let y = y_of(p.sl);
-                draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 4.0, 4.0, Stroke::new(1.2_f32, theme::WARNING));
-                plot_painter.text(
-                    Pos2::new(plot.max.x - 6.0, y - 2.0),
-                    Align2::RIGHT_BOTTOM,
-                    format!("SL {:.2}", p.sl),
-                    theme::font_numbers(theme::FONT_SMALL),
-                    theme::WARNING,
-                );
-            }
-        }
-        // Combined Breakeven line when >= 2 positions on same side!
-        if sym_pos.len() >= 2 {
-            let total_vol: f64 = sym_pos.iter().map(|p| p.volume).sum();
-            let same_side = sym_pos.iter().all(|p| p.side == sym_pos[0].side);
-            if same_side && total_vol > 0.0 {
-                let avg_entry: f64 = sym_pos.iter().map(|p| p.price * p.volume).sum::<f64>() / total_vol;
-                if avg_entry >= y_lo && avg_entry <= y_hi {
-                    let y = y_of(avg_entry);
-                    draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 7.0, 4.0, Stroke::new(1.5_f32, theme::GOLD));
-                    plot_painter.text(
-                        Pos2::new(plot.min.x + 8.0, y - 3.0),
-                        Align2::LEFT_BOTTOM,
-                        format!("COMBINED BE {:.2} ({:.2}L)", avg_entry, total_vol),
-                        theme::font_numbers(theme::FONT_SMALL),
-                        theme::GOLD,
-                    );
-                }
-            }
-        }
-    }
+/// The ask (Buy) line and tag, then the bid line and the last-price tag with the countdown to
+/// the bar's close (C2.6, design "Last price tag").
+fn price_tags(f: &ChartFrame) {
+    let Some(last) = f.bars.last() else { return };
+    let bid = f.snap.tick.as_ref().map_or(last.close, |t| t.bid);
+    let y_bid = f.y(bid);
+    let font = theme::font_numbers(theme::FONT_SMALL);
+    // The last-price tag: the price, and under it the time left in the bar.
+    let countdown = ticks::bar_countdown(last.time, f.bar_secs, chrono::Utc::now().timestamp());
+    let bid_h = if countdown.is_some() { TAG_H * 2.0 - 2.0 } else { TAG_H };
+    let bid_rect = tag_rect(f.price_axis, y_bid - TAG_H * 0.5 + bid_h * 0.5, bid_h);
 
-    // 9b. Armed Order Preview Lines (TP & SL before clicking Buy/Sell)
-    if let Some(prev) = preview {
-        let ref_px = if prev.side_buy {
-            snap.tick.as_ref().map(|t| t.ask).unwrap_or_else(|| bars.last().unwrap().close)
-        } else {
-            snap.tick.as_ref().map(|t| t.bid).unwrap_or_else(|| bars.last().unwrap().close)
-        };
-        if let Some(tp_pts) = prev.tp_pts.filter(|&v| v > 0.0) {
-            let tp_px = if prev.side_buy { ref_px + tp_pts } else { ref_px - tp_pts };
-            if tp_px >= y_lo && tp_px <= y_hi {
-                let y = y_of(tp_px);
-                let col = Color32::from_rgba_unmultiplied(56, 189, 248, 170);
-                draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 6.0, 4.0, Stroke::new(1.2_f32, col));
-                plot_painter.text(
-                    Pos2::new(plot.min.x + 8.0, y - 2.0),
-                    Align2::LEFT_BOTTOM,
-                    format!("PREVIEW TP {:.2} (+${:.0})", tp_px, tp_pts * 100.0 * prev.lots),
-                    theme::font_numbers(theme::FONT_SMALL),
-                    theme::EMA20,
-                );
-            }
-        }
-        if let Some(sl_pts) = prev.sl_pts.filter(|&v| v > 0.0) {
-            let sl_px = if prev.side_buy { ref_px - sl_pts } else { ref_px + sl_pts };
-            if sl_px >= y_lo && sl_px <= y_hi {
-                let y = y_of(sl_px);
-                let col = Color32::from_rgba_unmultiplied(245, 158, 11, 170);
-                draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 6.0, 4.0, Stroke::new(1.2_f32, col));
-                plot_painter.text(
-                    Pos2::new(plot.min.x + 8.0, y - 2.0),
-                    Align2::LEFT_BOTTOM,
-                    format!("PREVIEW SL {:.2} (-${:.0})", sl_px, sl_pts * 100.0 * prev.lots),
-                    theme::font_numbers(theme::FONT_SMALL),
-                    theme::WARNING,
-                );
-            }
-        }
-    }
-
-    // 10. Live Bid & Ask lines + right-axis live price badges
-    let last_px = snap.tick.as_ref().map(|t| t.bid).unwrap_or_else(|| bars.last().unwrap().close);
-    let y_bid = y_of(last_px);
-    if y_bid >= plot.min.y && y_bid <= plot.max.y {
-        draw_dashed_hline(
-            &plot_painter,
-            plot.min.x,
-            plot.max.x,
-            y_bid,
-            3.0,
-            3.0,
-            Stroke::new(1.1_f32, theme::GOLD),
-        );
-        let tag = Rect::from_min_size(Pos2::new(plot.max.x + 2.0, y_bid - 9.0), Vec2::new(axis_right_w - 4.0, 18.0));
-        painter.rect_filled(tag, 3.0, theme::GOLD);
-        painter.text(
-            tag.center(),
-            Align2::CENTER_CENTER,
-            format!("{last_px:.2}"),
-            theme::font_numbers(theme::FONT_SMALL),
-            Color32::BLACK,
-        );
-    }
-    if let Some(ref tick) = snap.tick {
-        let y_ask = y_of(tick.ask);
-        if y_ask >= plot.min.y && y_ask <= plot.max.y {
-            draw_dashed_hline(
-                &plot_painter,
-                plot.min.x,
-                plot.max.x,
-                y_ask,
-                2.0,
-                3.0,
-                Stroke::new(1.0_f32, theme::UP),
-            );
-        }
-    }
-
-    // 11. News upcoming warning banner + on-chart event markers
-    let now = Utc::now().timestamp();
-    if chart.overlays.show_news {
-        let t_min = bars[start_i].time;
-        let t_max = bars[end_i].time + step;
-        let mut last_marker_x = f32::NEG_INFINITY;
-        for u in &snap.upcoming {
-            let ev = &u.event;
-            if ev.importance < 2 || ev.time_utc < t_min || ev.time_utc > t_max {
-                continue;
-            }
-            if let Ok(idx) = bars.binary_search_by_key(&((ev.time_utc / step) * step), |b| b.time) {
-                if idx >= start_i && idx <= end_i {
-                    let x = x_of(idx as isize);
-                    if (x - last_marker_x).abs() < 36.0 {
-                        continue;
-                    }
-                    last_marker_x = x;
-                    let col = if ev.importance >= 3 {
-                        theme::DOWN
-                    } else {
-                        theme::WARNING
-                    };
-                    plot_painter.line_segment(
-                        [Pos2::new(x, plot.min.y + 30.0), Pos2::new(x, plot.max.y - 16.0)],
-                        Stroke::new(1.0_f32, col.gamma_multiply(0.45)),
-                    );
-                    let badge = Rect::from_center_size(
-                        Pos2::new(x, plot.max.y - 9.0),
-                        Vec2::new(34.0, 14.0),
-                    );
-                    plot_painter.rect_filled(badge, 3.0, if ev.importance >= 3 { theme::DOWN_BG } else { theme::WARNING_BG });
-                    plot_painter.text(badge.center(), Align2::CENTER_CENTER, &ev.currency, theme::font_numbers(theme::FONT_SMALL), col);
-                }
-            }
-        }
-        if let Some(soon) = snap.upcoming.iter().find(|u| {
-            u.event.importance >= 3 && u.event.time_utc > now && (u.event.time_utc - now) <= 1800
-        }) {
-            let mins = (soon.event.time_utc - now) / 60;
-            let secs = (soon.event.time_utc - now) % 60;
-            let warn = format!(
-                "HIGH-IMPACT NEWS IN {}m {:02}s · {} ({})",
-                mins, secs, soon.event.name, soon.event.currency
-            );
-            let pill_rect = Rect::from_center_size(
-                Pos2::new(plot.center().x, plot.min.y + 18.0),
-                Vec2::new(430.0_f32.min(plot.width() - 24.0), 24.0),
-            );
-            plot_painter.rect_filled(pill_rect, 6.0, theme::WARNING_BG);
-            plot_painter.rect_stroke(pill_rect, 6.0, Stroke::new(1.0_f32, theme::WARNING), egui::StrokeKind::Inside);
-            plot_painter.text(
-                pill_rect.center(),
-                Align2::CENTER_CENTER,
-                warn,
+    if let Some(t) = &f.snap.tick {
+        let y_ask = f.y(t.ask);
+        if f.plot.y_range().contains(y_ask) {
+            dashed_hline(f, y_ask, 2.0, 3.0, theme::UP);
+            f.painter.text(
+                Pos2::new(f.plot.right() - 6.0, y_ask - 2.0),
+                Align2::RIGHT_BOTTOM,
+                "Buy (ask)",
                 theme::font(theme::FONT_SMALL),
-                theme::GOLD,
+                theme::UP,
             );
         }
-    }
-
-    // 12. Interactive Crosshair + Top-left OHLCV readout
-    let mut hud_idx = end_i;
-    if let Some(pos) = resp.hover_pos() {
-        if plot.contains(pos) {
-            let c_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(148, 163, 184, 90));
-            draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, pos.y, 4.0, 4.0, c_stroke);
-            plot_painter.line_segment(
-                [Pos2::new(pos.x, plot.min.y), Pos2::new(pos.x, plot.max.y)],
-                c_stroke,
-            );
-            let hp = price_of_y(pos.y);
-            let p_tag = Rect::from_min_size(Pos2::new(plot.max.x + 2.0, pos.y - 9.0), Vec2::new(axis_right_w - 4.0, 18.0));
-            painter.rect_filled(p_tag, 3.0, theme::BG_RAISED);
-            painter.text(p_tag.center(), Align2::CENTER_CENTER, format!("{hp:.2}"), theme::font_numbers(theme::FONT_SMALL), theme::TEXT);
-
-            let approx_idx = (right_idx as f32 - (plot.max.x - pos.x) / chart.bar_px).round() as isize;
-            if approx_idx >= start_i as isize && approx_idx <= end_i as isize {
-                hud_idx = approx_idx as usize;
-                if let Some(dt) = tz_off.timestamp_opt(bars[hud_idx].time, 0).single() {
-                    let t_tag = Rect::from_center_size(
-                        Pos2::new(pos.x.clamp(plot.min.x + 48.0, plot.max.x - 48.0), plot.max.y + axis_bottom_h * 0.5),
-                        Vec2::new(92.0, 18.0),
-                    );
-                    painter.rect_filled(t_tag, 3.0, theme::BG_RAISED);
-                    painter.text(
-                        t_tag.center(),
-                        Align2::CENTER_CENTER,
-                        dt.format("%m-%d %H:%M").to_string(),
-                        theme::font_numbers(theme::FONT_SMALL),
-                        theme::TEXT,
-                    );
-                }
-            }
+        // Keep the ask tag clear of the last-price tag: it sits just above it when they meet.
+        let mut ask_rect = tag_rect(f.price_axis, y_ask, TAG_H);
+        if ask_rect.intersects(bid_rect) {
+            ask_rect = ask_rect.translate(Vec2::new(0.0, bid_rect.top() - 1.0 - ask_rect.bottom()));
         }
+        f.axis_painter.rect_filled(ask_rect, CornerRadius::same(3), theme::UP);
+        f.axis_painter.text(ask_rect.center(), Align2::CENTER_CENTER, theme::fmt_price(t.ask), font.clone(), theme::TEXT_ON_ACCENT);
     }
 
-    // Top-left OHLC + EMA HUD (auto-measured width so values never clip)
-    let hb = &bars[hud_idx];
-    let hud_text = format!(
-        "{} {}  O {:.2}  H {:.2}  L {:.2}  C {:.2}   EMA20 {:.2}  EMA50 {:.2}",
-        snap.config.symbol,
-        chart.tf,
-        hb.open,
-        hb.high,
-        hb.low,
-        hb.close,
-        e20[hud_idx],
-        e50[hud_idx]
-    );
-    let galley = plot_painter.layout_no_wrap(hud_text, theme::font_numbers(theme::FONT_SMALL), theme::TEXT);
-    let hud_w = (galley.size().x + 16.0).min(plot.width() - 16.0);
-    let hud_bg = Rect::from_min_size(Pos2::new(plot.min.x + 8.0, plot.min.y + 6.0), Vec2::new(hud_w, 22.0));
-    plot_painter.rect_filled(hud_bg, 4.0, Color32::from_rgba_unmultiplied(8, 10, 15, 215));
-    plot_painter.galley(
-        Pos2::new(hud_bg.min.x + 8.0, hud_bg.center().y - galley.size().y * 0.5),
-        galley,
-        theme::TEXT,
-    );
-}
-
-impl ChartState {
-    /// Back to the latest bars at the default zoom (R, double-click, "Go to latest").
-    pub fn reset_view(&mut self) {
-        self.right_offset_bars = 10.0;
-        self.bar_px = 9.0;
+    if f.plot.y_range().contains(y_bid) {
+        dashed_hline(f, y_bid, 3.0, 3.0, theme::GOLD);
+    }
+    f.axis_painter.rect_filled(bid_rect, CornerRadius::same(3), theme::GOLD);
+    let line1 = Pos2::new(bid_rect.center().x, bid_rect.top() + TAG_H * 0.5);
+    f.axis_painter.text(line1, Align2::CENTER_CENTER, theme::fmt_price(bid), font.clone(), theme::TEXT_ON_ACCENT);
+    if let Some(c) = countdown {
+        let line2 = Pos2::new(bid_rect.center().x, bid_rect.top() + TAG_H * 1.5 - 2.0);
+        f.axis_painter.text(line2, Align2::CENTER_CENTER, c, font, theme::TEXT_ON_ACCENT);
     }
 }
 
-/// Timeframe labels, in toolbar order.
-pub const TIMEFRAME_LABELS: [(&str, &str); 7] =
-    [("M1", "1m"), ("M5", "5m"), ("M15", "15m"), ("M30", "30m"), ("H1", "1h"), ("H4", "4h"), ("D1", "1D")];
+/// The crosshair (snapped to the bar under the pointer) with its price and time tags; returns
+/// the bar under it, if it is a loaded bar.
+fn crosshair(f: &ChartFrame, painter: &egui::Painter) -> Option<usize> {
+    let p = f.hover?;
+    let slot = f.index_at(p.x).round() as isize;
+    let x = f.x(slot as f32).round() + 0.5;
+    let color = theme::TEXT_MUTED.gamma_multiply(0.7);
+    let mut y = f.plot.top();
+    while y < f.plot.bottom() {
+        f.painter.vline(x, y..=(y + 4.0).min(f.plot.bottom()), Stroke::new(1.0_f32, color));
+        y += 8.0;
+    }
+    dashed_hline(f, p.y, 4.0, 4.0, color);
+    f.axis_tag(p.y, &theme::fmt_price(f.price_at(p.y)), theme::BG_RAISED, theme::TEXT);
+    let text = ticks::crosshair_label(f.time_of_index(slot), f.tz_offset_secs, f.bar_secs);
+    let font = theme::font_numbers(theme::FONT_SMALL);
+    let w = painter.layout_no_wrap(text.clone(), font.clone(), theme::TEXT).size().x + 16.0;
+    let cx = x.clamp(f.time_axis.left() + w * 0.5, f.time_axis.right() - w * 0.5);
+    let tag = Rect::from_center_size(Pos2::new(cx, f.time_axis.center().y), Vec2::new(w, TAG_H));
+    let time_painter = painter.with_clip_rect(f.time_axis);
+    time_painter.rect_filled(tag, CornerRadius::same(3), theme::BG_RAISED);
+    time_painter.text(tag.center(), Align2::CENTER_CENTER, text, font, theme::TEXT);
+    (slot >= 0 && (slot as usize) < f.bars.len()).then_some(slot as usize)
+}
 
-/// The chart toolbar (40 px): "Each candle =" timeframes, overlay toggles, "Go to latest".
-/// Phase 2 rebuilds it (EMA menu, legend toggle).
-pub fn render_toolbar(ui: &mut egui::Ui, chart: &mut ChartState) {
-    use crate::ui::topbar::toggle_chip;
-    use egui::RichText;
-    ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new("Each candle =").color(theme::TEXT_MUTED));
-        for (tf, label) in TIMEFRAME_LABELS {
-            let selected = chart.tf == tf;
-            let text = RichText::new(label).color(if selected { theme::TEXT_ON_ACCENT } else { theme::TEXT_SECONDARY });
-            let btn = egui::Button::new(text).fill(if selected { theme::GOLD } else { theme::BG_RAISED });
-            if ui.add(btn).clicked() {
-                chart.tf = tf.to_string();
-            }
+/// The top-left readout for bar `i`: symbol and timeframe, O H L C, change and %, volume, and
+/// the EMA values when they are shown. Every value sits in a fixed-width cell, so nothing
+/// shifts as the pointer moves.
+fn hud(f: &ChartFrame, i: usize) {
+    let b = f.bars.get(i);
+    let prev_close = if i > 0 { f.bars.get(i - 1).close } else { b.open };
+    let change = b.close - prev_close;
+    let pct = if prev_close != 0.0 { change / prev_close * 100.0 } else { 0.0 };
+    let dir = if b.close >= b.open { theme::UP } else { theme::DOWN };
+    let change_color = if change > 0.0 {
+        theme::UP
+    } else if change < 0.0 {
+        theme::DOWN
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    const PRICE: &str = "99,999.99";
+    let mut cells: Vec<(&str, String, Color32, &str)> = vec![
+        ("O", theme::fmt_price(b.open), dir, PRICE),
+        ("H", theme::fmt_price(b.high), dir, PRICE),
+        ("L", theme::fmt_price(b.low), dir, PRICE),
+        ("C", theme::fmt_price(b.close), dir, PRICE),
+        ("", format!("{} ({}%)", theme::fmt_signed(change), theme::fmt_signed(pct)), change_color, "+999.99 (+99.99%)"),
+        ("Vol", theme::fmt_count(b.tick_volume), theme::TEXT_SECONDARY, "9,999,999"),
+    ];
+    if f.ema20.len() == f.bars.len() {
+        cells.push(("EMA 20", theme::fmt_price(f.ema20[i]), theme::EMA20, PRICE));
+        cells.push(("EMA 50", theme::fmt_price(f.ema50[i]), theme::EMA50, PRICE));
+    }
+    let painter = &f.painter;
+    let numbers = theme::font_numbers(theme::FONT_SMALL);
+    let label_font = theme::font(theme::FONT_SMALL);
+    let width = |text: &str, font: &egui::FontId| painter.layout_no_wrap(text.to_string(), font.clone(), theme::TEXT).size().x;
+    let title = format!("{} · {}", f.snap.config.symbol, tf_label(f.tf));
+    let title_font = theme::font_semibold(theme::FONT_SMALL);
+    let mut total = width(&title, &title_font) + theme::SPACE_M;
+    for (label, _, _, template) in &cells {
+        let label_w = if label.is_empty() { 0.0 } else { width(label, &label_font) + theme::SPACE_XS };
+        total += label_w + width(template, &numbers) + theme::SPACE_M;
+    }
+    let bg = Rect::from_min_size(f.plot.min + Vec2::new(theme::SPACE_S, theme::SPACE_S), Vec2::new(total + theme::SPACE_S, 22.0));
+    painter.rect_filled(bg, CornerRadius::same(4), theme::BG_BASE.gamma_multiply(0.85));
+    let y = bg.center().y;
+    let mut x = bg.left() + theme::SPACE_S;
+    painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, &title, title_font.clone(), theme::TEXT);
+    x += width(&title, &title_font) + theme::SPACE_M;
+    for (label, value, color, template) in cells {
+        if !label.is_empty() {
+            painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, label, label_font.clone(), theme::TEXT_MUTED);
+            x += width(label, &label_font) + theme::SPACE_XS;
         }
-        ui.add_space(theme::SPACE_M);
-        let o = &mut chart.overlays;
-        toggle_chip(ui, "EMA", &mut o.show_ema, theme::EMA20);
-        toggle_chip(ui, "15m EMA", &mut o.show_m15_ema, theme::EMA50);
-        toggle_chip(ui, "VWAP", &mut o.show_vwap, theme::VWAP);
-        toggle_chip(ui, "Levels", &mut o.show_levels, theme::UP);
-        toggle_chip(ui, "Sessions", &mut o.show_sessions, theme::GOLD);
-        toggle_chip(ui, "News", &mut o.show_news, theme::NEWS_BIG);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Go to latest").on_hover_text("Back to the newest candles (R)").clicked() {
-                chart.reset_view();
-            }
-        });
-    });
+        painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, value, numbers.clone(), color);
+        x += width(template, &numbers) + theme::SPACE_M;
+    }
+}
+
+/// The "A" corner button: gold while the price scale fits the candles automatically.
+fn auto_button(painter: &egui::Painter, rect: Rect, auto: bool, hovered: bool) {
+    if hovered {
+        painter.rect_filled(rect.shrink(3.0), CornerRadius::same(4), theme::BG_HOVER);
+    }
+    let color = if auto { theme::GOLD } else { theme::TEXT_MUTED };
+    painter.text(rect.center(), Align2::CENTER_CENTER, "A", theme::font_semibold(theme::FONT_BODY), color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo::{self, DemoState};
+    use crate::ui::test_support::Harness;
+    use egui::{Event, Modifiers, MouseWheelUnit, PointerButton};
+
+    const NOW: i64 = 1_796_800_000;
+    const SCREEN: Vec2 = Vec2::new(1100.0, 600.0);
+
+    /// The chart's rect inside the harness's central panel (8 px margin).
+    fn chart_rect() -> Rect {
+        Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(SCREEN.x - 8.0, SCREEN.y - 8.0))
+    }
+
+    fn plot_width() -> f32 {
+        chart_rect().width() - theme::PRICE_AXIS_W
+    }
+
+    /// Runs one frame of the chart per event list; returns the last output.
+    fn run(chart: &mut ChartState, snap: &LiveSnapshot, h: &mut Harness, frames: Vec<Vec<Event>>) -> ChartOutput {
+        let mut out = ChartOutput::default();
+        for events in frames {
+            h.frame_with(events, |ui| out = render_chart(ui, chart, snap, &snap.chart, None));
+        }
+        out
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    /// Press at `from`, move to `to` in steps, release.
+    fn drag(from: Pos2, to: Pos2) -> Vec<Vec<Event>> {
+        let mut frames = vec![vec![Event::PointerMoved(from)], vec![press(from, true)]];
+        for k in 1..=4 {
+            frames.push(vec![Event::PointerMoved(from + (to - from) * (k as f32 / 4.0))]);
+        }
+        frames.push(vec![press(to, false)]);
+        frames.push(vec![]);
+        frames
+    }
+
+    fn setup() -> (ChartState, LiveSnapshot, Harness) {
+        let snap = demo::snapshot(DemoState::Normal, NOW);
+        let mut chart = ChartState::default();
+        let mut h = Harness::new(SCREEN);
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        (chart, snap, h)
+    }
+
+    #[test]
+    fn the_first_frame_shows_140_bars_and_30_future_slots() {
+        let (chart, _, _) = setup();
+        assert_eq!(chart.time, TimeScale::first_load(plot_width()));
+        assert!(chart.price.is_auto());
+    }
+
+    #[test]
+    fn the_wheel_zooms_around_the_pointer() {
+        let (mut chart, snap, mut h) = setup();
+        let at = Pos2::new(400.0, 300.0);
+        let before = chart.time;
+        let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: Vec2::new(0.0, 50.0), modifiers: Modifiers::NONE };
+        run(&mut chart, &snap, &mut h, vec![vec![Event::PointerMoved(at)], vec![wheel], vec![]]);
+        assert!((chart.time.bar_spacing - before.bar_spacing * WHEEL_NOTCH_ZOOM).abs() < 1e-3, "{:?}", chart.time);
+        let last = (demo::BARS_PER_TIMEFRAME - 1) as f32;
+        let x = at.x - chart_rect().left();
+        let moved = before.index_at(x, last, plot_width()) - chart.time.index_at(x, last, plot_width());
+        assert!(moved.abs() < 1e-2, "the bar under the pointer moved by {moved}");
+    }
+
+    #[test]
+    fn dragging_the_price_axis_turns_auto_off_and_the_a_button_restores_it() {
+        let (mut chart, snap, mut h) = setup();
+        let axis_x = chart_rect().right() - theme::PRICE_AXIS_W * 0.5;
+        run(&mut chart, &snap, &mut h, drag(Pos2::new(axis_x, 200.0), Pos2::new(axis_x, 300.0)));
+        let PriceScale::Manual { lo, hi } = chart.price else { panic!("still auto: {:?}", chart.price) };
+        // A vertical drag in the plot now pans price.
+        run(&mut chart, &snap, &mut h, drag(Pos2::new(400.0, 200.0), Pos2::new(400.0, 260.0)));
+        let PriceScale::Manual { lo: lo2, hi: hi2 } = chart.price else { panic!() };
+        assert!(lo2 > lo && hi2 > hi && ((hi2 - lo2) - (hi - lo)).abs() < 1e-6, "panned, same span");
+        // The corner "A" button.
+        let corner = Pos2::new(axis_x, chart_rect().bottom() - theme::TIME_AXIS_H * 0.5);
+        run(&mut chart, &snap, &mut h, vec![vec![Event::PointerMoved(corner)], vec![press(corner, true)], vec![press(corner, false)], vec![]]);
+        assert!(chart.price.is_auto());
+    }
+
+    #[test]
+    fn a_drag_in_the_plot_pans_time_but_leaves_auto_price_alone() {
+        let (mut chart, snap, mut h) = setup();
+        let before = chart.time.right_offset;
+        run(&mut chart, &snap, &mut h, drag(Pos2::new(400.0, 200.0), Pos2::new(500.0, 300.0)));
+        assert!(chart.price.is_auto());
+        assert!(chart.time.right_offset < before, "dragging right pans into history");
+    }
+
+    #[test]
+    fn scrolling_to_the_oldest_bars_asks_for_older_ones_once() {
+        let (mut chart, snap, mut h) = setup();
+        let out = run(&mut chart, &snap, &mut h, vec![vec![]]);
+        assert!(!out.wants_older, "the newest bars are far from the oldest");
+        chart.time.right_offset = -2950.0;
+        let out = run(&mut chart, &snap, &mut h, vec![vec![]]);
+        assert!(out.wants_older);
+        let again = run(&mut chart, &snap, &mut h, vec![vec![]]);
+        assert!(!again.wants_older, "asked once for this oldest bar");
+    }
+
+    #[test]
+    fn an_overlay_rect_registered_after_the_chart_takes_the_drag() {
+        let (mut chart, snap, mut h) = setup();
+        let grip = Rect::from_center_size(Pos2::new(400.0, 200.0), Vec2::splat(20.0));
+        let before = chart.time;
+        let mut dragged = false;
+        for events in drag(grip.center(), grip.center() + Vec2::new(150.0, 0.0)) {
+            h.frame_with(events, |ui| {
+                render_chart(ui, &mut chart, &snap, &snap.chart, None);
+                // What an overlay does from `overlays::interact`.
+                dragged |= ui.interact(grip, egui::Id::new("test_grip"), Sense::drag()).dragged();
+            });
+        }
+        assert!(dragged, "the overlay got the drag");
+        assert_eq!(chart.time, before, "the chart did not pan");
+    }
 }

@@ -46,7 +46,7 @@ pub enum OpenAtStart {
     Desk,
     /// The order ticket, armed.
     Ticket,
-    /// A pop-over by id (`balance`, `equity`, `margin`, `today`, `open`).
+    /// A pop-over by id (`balance`, `equity`, `margin`, `today`, `open`, `ema`).
     Popover(String),
 }
 
@@ -57,7 +57,9 @@ impl OpenAtStart {
         match s {
             "desk" => Some(Self::Desk),
             "ticket" => Some(Self::Ticket),
-            other if ACCOUNT_POPOVERS.contains(&other) => Some(Self::Popover(other.to_string())),
+            other if ACCOUNT_POPOVERS.contains(&other) || chart::CHART_POPOVERS.contains(&other) => {
+                Some(Self::Popover(other.to_string()))
+            }
             _ => None,
         }
     }
@@ -163,6 +165,9 @@ impl Shell {
             if i.key_pressed(egui::Key::R) {
                 self.chart.reset_view();
             }
+            if i.key_pressed(egui::Key::A) {
+                self.chart.price.set_auto();
+            }
             let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7];
             for (key, (tf, _)) in keys.into_iter().zip(chart::TIMEFRAME_LABELS) {
                 if i.key_pressed(key) {
@@ -203,8 +208,17 @@ impl Shell {
         let toolbar = egui::TopBottomPanel::top("chart_toolbar")
             .exact_height(theme::TOOLBAR_H)
             .frame(Frame::new().fill(theme::BG_PANEL).inner_margin(Margin::symmetric(8, 0)))
-            .show_inside(ui, |ui| chart::render_toolbar(ui, &mut self.chart));
+            .show_inside(ui, |ui| chart::render_toolbar(ui, &mut self.chart, snap));
         SlotRegistry::record(ui.ctx(), "chart.toolbar", toolbar.response.rect);
+        if self.chart.overlays.show_legend {
+            let legend = egui::TopBottomPanel::top("chart_legend")
+                .exact_height(theme::CHART_LEGEND_H)
+                .frame(Frame::new().fill(theme::BG_BASE).stroke(Stroke::new(1.0_f32, theme::BORDER)))
+                .show_inside(ui, |ui| chart::render_legend(ui, &self.chart));
+            SlotRegistry::record(ui.ctx(), "chart.legend", legend.response.rect);
+        }
+        // A timeframe picked this frame: switch the snapshot's candles now, not next frame.
+        let candles = if snap.chart.tf == self.chart.tf { snap.chart.clone() } else { engine.select_timeframe(&self.chart.tf) };
 
         let max_dock = (ui.available_height() - CHART_MIN_H).max(theme::DOCK_MIN_H);
         let dock = egui::TopBottomPanel::bottom("orders_dock")
@@ -222,7 +236,11 @@ impl Shell {
             .show_inside(ui, |ui| {
                 let plot = ui.max_rect();
                 SlotRegistry::record(ui.ctx(), "chart.plot", plot);
-                chart::render_chart(ui, &mut self.chart, snap, preview.as_ref());
+                let out = chart::render_chart(ui, &mut self.chart, snap, &candles, preview.as_ref());
+                if out.wants_older {
+                    // Refused in demo mode, which has all its bars already.
+                    let _ = engine.load_older(&self.chart.tf);
+                }
                 toast(ui.ctx(), engine, snap, plot);
             });
     }
@@ -556,7 +574,7 @@ mod tests {
             "top", "top.brand", "top.price", "top.session", "top.guard",
             "panel", "panel.account", "panel.tabs", "panel.body",
             "panel.account.balance", "panel.account.equity", "panel.account.margin", "panel.account.today", "panel.account.open",
-            "chart.toolbar", "chart.plot", "dock", "dock.tabs", "dock.body",
+            "chart.toolbar", "chart.legend", "chart.plot", "dock", "dock.tabs", "dock.body",
         ];
         for tab in DeskTab::ALL {
             for dock_tab in [DockTab::Orders, DockTab::ReleaseDesk] {

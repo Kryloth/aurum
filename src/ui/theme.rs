@@ -53,8 +53,12 @@ pub const EMA50: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x3e);
 /// VWAP keeps the old violet; the design names no colour for it.
 pub const VWAP: Color32 = Color32::from_rgb(0xb3, 0x8b, 0xf5);
 pub const NEWS_BIG: Color32 = Color32::from_rgb(0xa8, 0x55, 0xf7);
-#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub const NEWS_MEDIUM: Color32 = Color32::from_rgb(0xfa, 0xcc, 0x15);
+/// Trading sessions (the old app's colours, C2.17).
+pub const SESSION_SYDNEY: Color32 = Color32::from_rgb(45, 212, 191);
+pub const SESSION_TOKYO: Color32 = Color32::from_rgb(251, 146, 60);
+pub const SESSION_LONDON: Color32 = Color32::from_rgb(200, 16, 46);
+pub const SESSION_NEW_YORK: Color32 = Color32::from_rgb(59, 130, 246);
 
 /// `a` moved towards `b` by `t` (0..1), opaque.
 pub const fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -116,6 +120,10 @@ pub const DOCK_MIN_H: f32 = 160.0;
 pub const PANEL_DEFAULT_W: f32 = 380.0;
 pub const PANEL_MIN_W: f32 = 360.0;
 pub const PANEL_MAX_W: f32 = 480.0;
+// Chart.
+pub const CHART_LEGEND_H: f32 = 24.0;
+pub const PRICE_AXIS_W: f32 = 76.0;
+pub const TIME_AXIS_H: f32 = 26.0;
 
 pub fn apply_theme(ctx: &egui::Context) {
     let mut style = Style::default();
@@ -244,13 +252,17 @@ pub fn fmt_money(v: f64) -> String {
     fmt_number(v, 2, Sign::NegativeOnly, "$")
 }
 
+/// A count with thousands separators: `1,234`.
+pub fn fmt_count(v: i64) -> String {
+    fmt_number(v as f64, 0, Sign::NegativeOnly, "")
+}
+
 /// Signed money: `+$1.00` / `−$1.00`; a value that rounds to zero is `+$0.00`.
 pub fn fmt_signed_money(v: f64) -> String {
     fmt_number(v, 2, Sign::Always, "$")
 }
 
 /// A signed number, 2 dp: `+1.25` / `−1,234.50`.
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn fmt_signed(v: f64) -> String {
     fmt_number(v, 2, Sign::Always, "")
 }

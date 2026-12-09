@@ -211,6 +211,8 @@ pub struct ChartOverlays {
     pub show_levels: bool,
     pub show_sessions: bool,
     pub show_news: bool,
+    /// The legend strip under the chart toolbar (B1.14).
+    pub show_legend: bool,
 }
 
 impl Default for ChartOverlays {
@@ -222,6 +224,7 @@ impl Default for ChartOverlays {
             show_levels: true,
             show_sessions: true,
             show_news: true,
+            show_legend: true,
         }
     }
 }

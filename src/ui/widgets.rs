@@ -477,7 +477,6 @@ pub fn dot(ui: &mut Ui, color: Color32, radius: f32) -> Response {
 // ---------------------------------------------------------------------------------------------
 
 /// ▲ centred on `center`, `size` wide.
-#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub fn triangle_up(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let h = size * 0.5;
     let pts = vec![
@@ -489,7 +488,6 @@ pub fn triangle_up(painter: &Painter, center: Pos2, size: f32, color: Color32) {
 }
 
 /// ▼ centred on `center`, `size` wide.
-#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub fn triangle_down(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let h = size * 0.5;
     let pts = vec![

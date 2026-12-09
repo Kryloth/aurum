@@ -238,10 +238,6 @@ impl CandleStore {
         self.active = tf.to_string();
     }
 
-    pub fn active(&self) -> &str {
-        &self.active
-    }
-
     /// `tf`'s bars (empty if none).
     pub fn bars(&self, tf: &str) -> Arc<Vec<Candle>> {
         self.series.get(tf).map(|s| s.bars.clone()).unwrap_or_default()
