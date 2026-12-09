@@ -1,3 +1,5 @@
+pub mod scale;
+pub mod ticks;
 use crate::config::ChartOverlays;
 use crate::db::Candle;
 use crate::engine::LiveSnapshot;
