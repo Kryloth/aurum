@@ -2,6 +2,8 @@
 //! timeframe (solid, 2 px), the 15m EMA 20 and 50 on 1m and 5m (dashed, 1 px, 70%), and the
 //! day's VWAP.
 
+use crate::candles::{live_bar, LiveBar};
+use crate::db::Candle;
 use crate::discipline::local_day_bounds;
 use crate::indicators::ema_series;
 use crate::ui::chart::frame::ChartFrame;
@@ -35,10 +37,8 @@ fn m15_emas(f: &ChartFrame) {
     if m15.len() < 20 {
         return;
     }
-    let mut closes: Vec<f64> = m15.iter().map(|c| c.close).collect();
-    if let (Some(tick), Some(last)) = (&f.snap.tick, closes.last_mut()) {
-        *last = tick.bid;
-    }
+    let m15 = m15_with_live(m15, f.snap.tick.as_ref().map(|t| (t.time_utc, t.bid)));
+    let closes: Vec<f64> = m15.iter().map(|c| c.close).collect();
     let (e20, e50) = (ema_series(&closes, 20), ema_series(&closes, 50));
     let (mut p20, mut p50) = (Vec::new(), Vec::new());
     let mut j = 0usize;
@@ -58,6 +58,19 @@ fn m15_emas(f: &ChartFrame) {
             f.painter.extend(Shape::dashed_line(&pts, Stroke::new(1.0_f32, color.gamma_multiply(0.7)), 5.0, 4.0));
         }
     }
+}
+
+/// The 15m bars with the live bid applied as the chart applies it to its own bars
+/// (`candles::live_bar`): inside the newest bar it is that bar's close; once that bar has
+/// closed it forms the next one, so a closed bar's close is never overwritten.
+fn m15_with_live(m15: &[Candle], tick: Option<(i64, f64)>) -> Vec<Candle> {
+    let mut bars = m15.to_vec();
+    match tick.and_then(|(time, bid)| live_bar(m15, 900, time, bid)) {
+        Some(LiveBar::Update(c)) => *bars.last_mut().expect("live_bar needs a bar") = c,
+        Some(LiveBar::Append(c)) => bars.push(c),
+        None => {}
+    }
+    bars
 }
 
 /// The volume-weighted average price since the local day began (up to 1h candles).
@@ -83,5 +96,29 @@ fn vwap(f: &ChartFrame) {
     }
     if pts.len() >= 2 {
         f.painter.add(Shape::line(pts, Stroke::new(1.5_f32, theme::VWAP)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(time: i64, close: f64) -> Candle {
+        Candle { time, open: close, high: close, low: close, close, tick_volume: 1, spread: 1 }
+    }
+
+    #[test]
+    fn the_live_bid_steps_a_new_15m_bar_once_the_last_one_closed() {
+        let m15 = vec![bar(0, 10.0), bar(900, 11.0)];
+        // Inside the newest bar (900..1800): the bid is its close.
+        let inside = m15_with_live(&m15, Some((1_000, 12.0)));
+        assert_eq!(inside.iter().map(|b| (b.time, b.close)).collect::<Vec<_>>(), vec![(0, 10.0), (900, 12.0)]);
+        // After it closed: its close stays 11 and the bid forms the next bar (old app's
+        // liveEmaRead stepped the EMA from the last close).
+        let after = m15_with_live(&m15, Some((1_850, 12.0)));
+        assert_eq!(after.iter().map(|b| (b.time, b.close)).collect::<Vec<_>>(), vec![(0, 10.0), (900, 11.0), (1_800, 12.0)]);
+        // A tick older than the newest bar changes nothing; no tick, nothing.
+        assert_eq!(m15_with_live(&m15, Some((850, 12.0))), m15);
+        assert_eq!(m15_with_live(&m15, None), m15);
     }
 }
