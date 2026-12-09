@@ -1182,6 +1182,25 @@ mod tests {
     }
 
     #[test]
+    fn the_banner_never_covers_an_order_tag() {
+        // A chart as wide as the default window's, zoomed so that the positions' shared target
+        // (3,775.20) is the only line on the plot, 22 px under its top: its tag sits at the top
+        // right, where the banner would go first (the HUD takes the top centre).
+        let snap = demo::snapshot(DemoState::Normal, NOW);
+        let mut chart = ChartState::default();
+        let mut h = Harness::new(Vec2::new(1520.0, 600.0));
+        actions_at(&mut chart, &snap, &mut h, NOW, vec![vec![]]);
+        chart.price = PriceScale::Manual { lo: 3774.0, hi: 3775.25 };
+        actions_at(&mut chart, &snap, &mut h, NOW, vec![vec![], vec![]]);
+        let (banner, _) = chart.overlay_state.news.banner.expect("CPI is due within 15 minutes");
+        let target = grip_rect(&chart, &shared_target());
+        assert!((target.center().y - 30.3).abs() < 1.0, "{target:?}");
+        for (grip, rect) in &chart.overlay_state.grips {
+            assert!(!banner.intersects(*rect), "the banner {banner:?} covers {grip:?} at {rect:?}");
+        }
+    }
+
+    #[test]
     fn hiding_news_keeps_the_banner_and_the_spike_note() {
         // As the old app: the News toggle hides the dots, names and stems only.
         let (mut chart, snap, mut h) = setup();

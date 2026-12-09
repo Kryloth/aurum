@@ -21,6 +21,9 @@ const CAPTION_TOP: f32 = 70.0;
 const CAPTION_ROW: f32 = 16.0;
 pub const BELOW_CAPTIONS: f32 = 100.0;
 
+/// The heights (from the plot's top, before rounding to the pixel) of the two caption rules.
+pub const CAPTION_RULES: [f32; 2] = [CAPTION_TOP, CAPTION_TOP + CAPTION_ROW];
+
 pub fn color(city: City) -> Color32 {
     match city {
         City::Sydney => theme::SESSION_SYDNEY,
@@ -109,7 +112,7 @@ pub fn paint_captions(f: &ChartFrame) {
         }
         let c = color(band.city);
         let line = Stroke::new(1.0_f32, c.gamma_multiply(0.75));
-        let y = (f.plot.top() + CAPTION_TOP + band.city.row() as f32 * CAPTION_ROW).round() + 0.5;
+        let y = (f.plot.top() + CAPTION_RULES[band.city.row()]).round() + 0.5;
         // The name with 6 px of air either side, where the rule stops.
         let size = galley.size() + Vec2::new(12.0, 0.0);
         let top = y - size.y * 0.5;

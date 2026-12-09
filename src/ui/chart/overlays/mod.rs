@@ -136,11 +136,12 @@ pub fn paint_over(f: &ChartFrame, state: &OverlayState) -> news::Hits {
     sessions::paint_now_chip(f);
     day::paint_readout(f);
     news::paint_dots(f, &mut hits);
-    news::paint_banner(f, &mut hits);
 
     orders::paint_tags(f, state);
     spike::paint_pill(f, &mut hits);
-    news::paint_labels(f);
+    news::paint_names(f);
+    news::paint_banner(f, &mut hits);
+    news::paint_hour_label(f);
     sessions::paint_captions(f);
     levels::paint_labels(f);
     day::paint_fit_labels(f);

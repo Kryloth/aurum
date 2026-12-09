@@ -2,8 +2,9 @@
 //! (`calendar::NewsBook`):
 //!
 //! - Dots: the medium and big releases of each candle (or future slot) as a column of up to four
-//!   dots, biggest on top, one per plain name, on a floor 12 px above the highest visible candle,
-//!   22 px apart. Purple for big, yellow for medium.
+//!   dots, biggest on top, one per plain name, on a floor 12 px or more above the highest visible
+//!   candle, 22 px apart, on a grid that keeps them off the session caption rules. Purple for
+//!   big, yellow for medium.
 //! - Names: the top dot of a column, when big, carries its short name ("+N" for more; a
 //!   scheduled one adds its weekday and time) just above it. When names crowd, the nearest
 //!   release ahead wins, then the most recent one behind.
@@ -223,10 +224,27 @@ fn columns<'a>(f: &'a ChartFrame) -> Vec<Column<'a>> {
         .filter(|g| (f.x(g.0) - f.x(f.index_at(f.plot.center().x))).abs() <= f.plot.width())
         .map(|(pos, time, bar, evs)| {
             let (shown, total) = stack_of(&evs);
-            let ground = ground.max(f.plot.top() + TOP_MARGIN_PX + (shown.len() - 1) as f32 * FLOOR_PX);
+            let ground = dot_floor(ground, f.plot.top(), shown.len());
             Column { pos, time, bar, shown, total, ground }
         })
         .collect()
+}
+
+/// Where the lowest of a stack of `n` dots stands when the candles leave room down to `ground`:
+/// on a grid of floors `FLOOR_PX` apart with one floor halfway between the two session caption
+/// rules (16 px apart), so no caption rule runs through a dot. Moved up onto the grid (at most one
+/// floor, staying above the candles), or down onto it when the top dot would pass the plot's top
+/// margin.
+fn dot_floor(ground: f32, plot_top: f32, n: usize) -> f32 {
+    let [a, b] = super::sessions::CAPTION_RULES;
+    let anchor = (plot_top + (a + b) * 0.5).round() + 0.5;
+    let lowest = plot_top + TOP_MARGIN_PX + (n - 1) as f32 * FLOOR_PX;
+    let up = anchor + ((ground - anchor) / FLOOR_PX).floor() * FLOOR_PX;
+    if up >= lowest {
+        up
+    } else {
+        anchor + ((lowest - anchor) / FLOOR_PX).ceil() * FLOOR_PX
+    }
 }
 
 /// The selected release (the desk's first) and the bar or slot it stands on.
@@ -289,8 +307,9 @@ pub fn paint_lines(f: &ChartFrame) {
     }
 }
 
-/// Furniture: every dot (their places reserved, so no label covers one), the selected column
-/// ringed; records each column for clicks.
+/// Furniture: every dot, the selected column ringed; records each column for clicks. Each
+/// column's whole stack is reserved, so no label covers a dot and no session caption rule runs
+/// between its floors.
 pub fn paint_dots(f: &ChartFrame, hits: &mut Hits) {
     let ringed = picked(f).map(|(_, t)| t);
     for c in columns(f) {
@@ -306,16 +325,18 @@ pub fn paint_dots(f: &ChartFrame, hits: &mut Hits) {
             if ringed == Some(c.time) {
                 f.painter.circle_stroke(p, RING_R, Stroke::new(1.5_f32, theme::GOLD));
             }
-            let rect = Rect::from_center_size(p, Vec2::splat(2.0 * RING_R + 2.0));
-            f.labels.reserve(rect);
-            stack = stack.union(rect);
+            stack = stack.union(Rect::from_center_size(p, Vec2::splat(2.0 * RING_R + 2.0)));
         }
+        f.labels.reserve(stack);
         hits.dots.push((stack, c.time));
     }
 }
 
-/// Furniture: the big-news banner, in the first free place along the plot's top or bottom. It
-/// shows with the News toggle off too (as the old app: the toggle hides dots, names and stems).
+/// The labels pass, after the order tags and the column names (so it covers neither, nor the
+/// name of the release it announces): the big-news banner, in the first free place along the
+/// plot's top or bottom; with none free, at the top centre anyway (a warning outranks a label).
+/// It shows with the News toggle off too (as the old app: the toggle hides dots, names and
+/// stems).
 pub fn paint_banner(f: &ChartFrame, hits: &mut Hits) {
     let Some(soon) = f.snap.news.big_soon(f.now) else { return };
     let (when, text) = banner_text(&soon, f.now);
@@ -334,7 +355,15 @@ pub fn paint_banner(f: &ChartFrame, hits: &mut Hits) {
     // where no dot or label goes).
     let bottom = p.height() - s - size.y;
     let candidates = [at(centre, s), at(right, s), at(right, 36.0), at(centre, 36.0), at(centre, bottom), at(right, bottom)];
-    let Some(rect) = f.labels.place(candidates.into_iter().filter(|r| r.left() >= p.left())) else { return };
+    let rect = f
+        .labels
+        .place(candidates.into_iter().filter(|r| r.left() >= p.left()))
+        .or_else(|| [s, 36.0, bottom].into_iter().find_map(|y| f.labels.place_along(size, p.top() + y, p.left() + s, p.right() - s)))
+        .unwrap_or_else(|| {
+            let forced = at(centre.max(p.left()), s);
+            f.labels.reserve(forced);
+            forced
+        });
     f.painter.rect(rect, egui::CornerRadius::same(6), theme::mix(theme::BG_CARD, theme::NEWS_BIG, 0.32), Stroke::new(1.0_f32, theme::NEWS_BIG), egui::StrokeKind::Inside);
     f.painter.galley(rect.min + Vec2::new(theme::SPACE_M, 5.0), galley, theme::TEXT);
     hits.banner = Some((rect, soon.lead));
@@ -346,9 +375,8 @@ fn text_in(f: &ChartFrame, rect: Rect, galley: std::sync::Arc<egui::Galley>, col
     f.painter.galley(rect.min + Vec2::new(4.0, 1.0), galley, color);
 }
 
-/// The labels pass: column names (nearest ahead first, then the most recent behind) and the
-/// one-hour move's label.
-pub fn paint_labels(f: &ChartFrame) {
+/// The labels pass: column names, nearest ahead first, then the most recent behind.
+pub fn paint_names(f: &ChartFrame) {
     let cols = columns(f);
     let Some(latest) = f.bars.last().map(|b| b.time) else { return };
     let rank = |t: i64| if t > latest { t - latest } else { latest - t + crate::calendar::AHEAD_SECS * 10 };
@@ -374,6 +402,10 @@ pub fn paint_labels(f: &ChartFrame) {
             text_in(f, rect, galley, color);
         }
     }
+}
+
+/// The labels pass: the one-hour move's label beside the arrow's middle.
+pub fn paint_hour_label(f: &ChartFrame) {
     if let Some((a, b, m)) = arrow(f) {
         let color = if m.change >= 0.0 { theme::LEVEL_LOW } else { theme::LEVEL_HIGH };
         let galley = f.painter.layout_no_wrap(hour_move_text(&m), theme::font_semibold(theme::FONT_SMALL), color);
@@ -521,6 +553,30 @@ mod tests {
             let view = BarView::new(&bars, None);
             assert_eq!(hour_move(&view, &released(step, Some((3700.0, Some(4.0)))), step, 5 * step), None, "{step}");
             assert_eq!(hour_move(&view, &released(step, None), step, 5 * step), None, "{step}");
+        }
+    }
+
+    #[test]
+    fn no_session_caption_rule_runs_through_a_dot() {
+        // For every height the candles could put the lowest dot at, and every stack of one to
+        // four dots: each dot keeps clear of both caption rules (a big dot is 5 px round, plus 3 px
+        // of air), stays under the plot's top margin, and the stack moves up at most one floor.
+        let top = 100.25;
+        let rules = super::super::sessions::CAPTION_RULES.map(|r| (top + r).round() + 0.5);
+        for k in 0..600 {
+            let ground = top + 20.0 + k as f32 * 0.5;
+            for n in 1..=4 {
+                let g = dot_floor(ground, top, n);
+                let lowest_allowed = top + TOP_MARGIN_PX + (n - 1) as f32 * FLOOR_PX;
+                assert!(g <= ground.max(lowest_allowed + FLOOR_PX) && g >= ground - FLOOR_PX, "{ground} -> {g}");
+                for i in 0..n {
+                    let y = g - i as f32 * FLOOR_PX;
+                    assert!(y >= top + TOP_MARGIN_PX, "dot at {y} above the margin");
+                    for r in rules {
+                        assert!((y - r).abs() >= 8.0, "a dot at {y} on the rule at {r} (ground {ground}, {n} dots)");
+                    }
+                }
+            }
         }
     }
 
