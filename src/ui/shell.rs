@@ -305,22 +305,24 @@ impl Shell {
             ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
         });
         let body_h = ui.available_height();
-        slot(ui, "dock.body", Vec2::new(w, body_h), |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt(("dock_body", self.dock_tab == DockTab::Orders))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    Frame::new().inner_margin(Margin::same(theme::SPACE_S as i8)).show(ui, |ui| match self.dock_tab {
-                        DockTab::Orders => cockpit::render_orders(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus),
-                        DockTab::ReleaseDesk => {
-                            let (now, tz) = (chrono::Utc::now().timestamp(), snap.config.timezone_offset_mins as i64 * 60);
-                            let action = release_desk::render(ui, &snap.news, &self.chart.releases, &mut self.desk, now, tz);
-                            if action == Some(DeskAction::Close) {
-                                self.chart.releases.clear();
-                            }
-                        }
-                    });
+        let margin = Frame::new().inner_margin(Margin::same(theme::SPACE_S as i8));
+        slot(ui, "dock.body", Vec2::new(w, body_h), |ui| match self.dock_tab {
+            DockTab::Orders => {
+                egui::ScrollArea::vertical().id_salt(("dock_body", true)).auto_shrink([false, false]).show(ui, |ui| {
+                    margin.show(ui, |ui| cockpit::render_orders(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus));
                 });
+            }
+            // The desk scrolls its own rows under its header.
+            DockTab::ReleaseDesk => {
+                margin.show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    let (now, tz) = (chrono::Utc::now().timestamp(), snap.config.timezone_offset_mins as i64 * 60);
+                    let action = release_desk::render(ui, &snap.news, &self.chart.releases, &mut self.desk, now, tz);
+                    if action == Some(DeskAction::Close) {
+                        self.chart.releases.clear();
+                    }
+                });
+            }
         });
     }
 }
@@ -725,6 +727,31 @@ mod tests {
         // The × at the header's right closes the desk's selection.
         click(&mut h, &mut shell, &engine, Pos2::new(body.right() - 8.0 - 16.0, body.top() + 8.0 + 16.0));
         assert!(shell.chart.releases.is_empty());
+    }
+
+    #[test]
+    fn the_desk_header_and_its_cross_stay_put_while_the_rows_scroll() {
+        // The smallest window, every row of the payrolls bundle open: the rows overflow the dock.
+        let engine = demo::engine(DemoState::Normal, NOW);
+        let mut shell = Shell::new(UiState::default(), None);
+        let mut h = Harness::new(Vec2::new(1100.0, 680.0));
+        let ids = engine.state.read().news.bundle(2000);
+        shell.open_releases(ids.clone());
+        shell.desk.expanded.extend(ids);
+        for _ in 0..2 {
+            h.run(Vec::new(), |ctx| shell.show(ctx, &engine));
+        }
+        let body = SlotRegistry::current(&h.ctx).get("dock.body").expect("dock body");
+        let over = Pos2::new(body.center().x, body.bottom() - 30.0);
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, -400.0), modifiers: egui::Modifiers::NONE };
+        h.run(vec![egui::Event::PointerMoved(over)], |ctx| shell.show(ctx, &engine));
+        h.run(vec![wheel], |ctx| shell.show(ctx, &engine));
+        for _ in 0..30 {
+            h.run(Vec::new(), |ctx| shell.show(ctx, &engine));
+        }
+        // The × is where it was before the scroll.
+        click(&mut h, &mut shell, &engine, Pos2::new(body.right() - 8.0 - 16.0, body.top() + 8.0 + 16.0));
+        assert!(shell.chart.releases.is_empty(), "the × scrolled away");
     }
 
     #[test]

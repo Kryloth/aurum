@@ -183,12 +183,20 @@ pub fn footer_note(shown: &[&NewsEvent], now: i64) -> Option<&'static str> {
 // Drawing
 // ---------------------------------------------------------------------------------------------
 
-/// Column widths of a row: report, (what it measures takes the rest), forecast, published,
-/// previous, gold lean, chevron.
+/// Column widths of a row with room to spare: report, (what it measures takes the rest),
+/// forecast, published, previous, gold lean, chevron; and the narrowest each may get (the dock
+/// of the smallest window, about 704 px, fits them; see `columns`).
 const COL_REPORT: f32 = 270.0;
 const COL_NUMBER: f32 = 92.0;
 const COL_LEAN: f32 = 236.0;
 const COL_CHEVRON: f32 = 24.0;
+const MIN_REPORT: f32 = 170.0;
+const MIN_NUMBER: f32 = 74.0;
+const MIN_LEAN: f32 = 150.0;
+/// What it measures keeps this much while the others can still give, and is left out below
+/// `MIN_WHAT`.
+const KEEP_WHAT: f32 = 120.0;
+const MIN_WHAT: f32 = 60.0;
 const ROW_H: f32 = 48.0;
 const HEADER_H: f32 = 44.0;
 
@@ -199,7 +207,8 @@ pub enum DeskAction {
     Close,
 }
 
-/// Draws the desk for `selection` (value ids) from `snap.news` at `now`.
+/// Draws the desk for `selection` (value ids) from `snap.news` at `now` in all of `ui`: the
+/// header (with its ×) and the column names stay put, the rows scroll under them.
 pub fn render(ui: &mut Ui, book: &NewsBook, selection: &[i64], state: &mut DeskState, now: i64, tz_offset_secs: i64) -> Option<DeskAction> {
     if selection.is_empty() {
         ui.add_space(theme::SPACE_M);
@@ -234,39 +243,53 @@ pub fn render(ui: &mut Ui, book: &NewsBook, selection: &[i64], state: &mut DeskS
         return action;
     }
     column_header(ui);
-    for e in &shown {
-        let stats = book.stats(e.event.event_id);
-        let id = e.event.value_id;
-        let open = state.expanded.contains(&id);
-        if release_row(ui, e, &stats, now, open).clicked() {
+    egui::ScrollArea::vertical().id_salt("desk_rows").auto_shrink([false, false]).show(ui, |ui| {
+        for e in &shown {
+            let stats = book.stats(e.event.event_id);
+            let id = e.event.value_id;
+            let open = state.expanded.contains(&id);
+            if release_row(ui, e, &stats, now, open).clicked() {
+                if open {
+                    state.expanded.remove(&id);
+                } else {
+                    state.expanded.insert(id);
+                }
+            }
             if open {
-                state.expanded.remove(&id);
-            } else {
-                state.expanded.insert(id);
+                let mut table = state.tables.contains(&id);
+                detail(ui, e, &stats, now, shared.map(|m| (m, shown.len())), &mut table);
+                if table {
+                    state.tables.insert(id);
+                } else {
+                    state.tables.remove(&id);
+                }
             }
         }
-        if open {
-            let mut table = state.tables.contains(&id);
-            detail(ui, e, &stats, now, shared.map(|m| (m, shown.len())), &mut table);
-            if table {
-                state.tables.insert(id);
-            } else {
-                state.tables.remove(&id);
-            }
+        if let Some(note) = footer_note(&shown, now) {
+            ui.add_space(theme::SPACE_S);
+            ui.label(RichText::new(note).color(theme::TEXT_MUTED).size(theme::FONT_SMALL));
         }
-    }
-    if let Some(note) = footer_note(&shown, now) {
-        ui.add_space(theme::SPACE_S);
-        ui.label(RichText::new(note).color(theme::TEXT_MUTED).size(theme::FONT_SMALL));
-    }
+    });
     action
 }
 
-/// The fixed columns' x ranges in a row of width `w` starting at `left`: report, what, forecast,
-/// published, previous, lean, chevron.
+/// The columns' x ranges in a row of width `w` starting at `left`: report, what, forecast,
+/// published, previous, lean, chevron. With room, the fixed columns keep their widths and what
+/// it measures takes the rest; in a narrower dock the fixed ones give way together (each down
+/// to its minimum) while what it measures keeps `KEEP_WHAT`, then it gives way too, and below
+/// `MIN_WHAT` it is left out (width 0). The chevron always keeps its place at the right.
 fn columns(left: f32, w: f32) -> [(f32, f32); 7] {
-    let what = (w - COL_REPORT - 3.0 * COL_NUMBER - COL_LEAN - COL_CHEVRON).max(80.0);
-    let widths = [COL_REPORT, what, COL_NUMBER, COL_NUMBER, COL_NUMBER, COL_LEAN, COL_CHEVRON];
+    let pref = [COL_REPORT, COL_NUMBER, COL_NUMBER, COL_NUMBER, COL_LEAN];
+    let min = [MIN_REPORT, MIN_NUMBER, MIN_NUMBER, MIN_NUMBER, MIN_LEAN];
+    let (pref_sum, min_sum): (f32, f32) = (pref.iter().sum(), min.iter().sum());
+    let room = w - COL_CHEVRON;
+    // How far the fixed columns go from their widths toward their minimums (0 .. 1).
+    let give = ((pref_sum + KEEP_WHAT - room) / (pref_sum - min_sum)).clamp(0.0, 1.0);
+    let fixed: Vec<f32> = pref.iter().zip(min).map(|(p, m)| p - (p - m) * give).collect();
+    let rest = room - fixed.iter().sum::<f32>();
+    // Below `MIN_WHAT`, what it measures is left out and its room goes to the report.
+    let (report, what) = if rest < MIN_WHAT { (fixed[0] + rest.max(0.0), 0.0) } else { (fixed[0], rest) };
+    let widths = [report, what, fixed[1], fixed[2], fixed[3], fixed[4], COL_CHEVRON];
     let mut x = left;
     widths.map(|wd| {
         let r = (x, x + wd);
@@ -280,7 +303,8 @@ fn column_header(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
     let cols = columns(rect.left(), w);
     let labels = ["Report", "What it measures", "Forecast", "Published", "Previous", "Gold lean", ""];
-    for ((a, _), label) in cols.iter().zip(labels) {
+    for ((a, b), label) in cols.iter().zip(labels) {
+        let label = fit(ui, label, theme::font(theme::FONT_SMALL), b - a - 12.0);
         ui.painter().text(Pos2::new(*a + 8.0, rect.center().y), Align2::LEFT_CENTER, label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
     }
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
@@ -294,11 +318,14 @@ fn size_name(importance: i32) -> &'static str {
     }
 }
 
-/// Text cut with "…" to fit `width`.
+/// Text cut with "…" to fit `width` (nothing when not even "…" fits).
 fn fit(ui: &Ui, text: &str, font: FontId, width: f32) -> String {
     let fits = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), theme::TEXT).size().x <= width;
     if fits(text) {
         return text.to_string();
+    }
+    if !fits("…") {
+        return String::new();
     }
     let chars: Vec<char> = text.chars().collect();
     let mut n = chars.len();
@@ -345,7 +372,7 @@ fn release_row(ui: &mut Ui, e: &NewsEvent, stats: &EventStats, now: i64, open: b
     p.circle_filled(Pos2::new(cols[0].0 + 10.0, top), 4.0, crate::ui::chart::news_dot_color(ev.importance));
     let size = size_name(ev.importance);
     let pill_w = p.layout_no_wrap(size.to_string(), theme::font_semibold(theme::FONT_SMALL), theme::TEXT).size().x + 12.0;
-    let name_w = COL_REPORT - 22.0 - pill_w - 12.0;
+    let name_w = cols[0].1 - cols[0].0 - 22.0 - pill_w - 12.0;
     let name = fit(ui, &e.plain_name, theme::font_semibold(theme::FONT_BODY), name_w);
     let p = ui.painter();
     let name_rect = p.text(Pos2::new(cols[0].0 + 20.0, top), Align2::LEFT_CENTER, name, theme::font_semibold(theme::FONT_BODY), theme::TEXT);
@@ -353,13 +380,15 @@ fn release_row(ui: &mut Ui, e: &NewsEvent, stats: &EventStats, now: i64, open: b
     let tint = crate::ui::chart::news_dot_color(ev.importance);
     p.rect_filled(pill, CornerRadius::same(9), tint.gamma_multiply(0.18));
     p.text(pill.center(), Align2::CENTER_CENTER, size, theme::font_semibold(theme::FONT_SMALL), tint);
-    let official = fit(ui, &ev.name, theme::font(theme::FONT_SMALL), COL_REPORT - 28.0);
+    let official = fit(ui, &ev.name, theme::font(theme::FONT_SMALL), cols[0].1 - cols[0].0 - 28.0);
     let p = ui.painter();
     p.text(Pos2::new(cols[0].0 + 20.0, bottom), Align2::LEFT_CENTER, official, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
-    // What it measures.
-    let what = e.what_it_is.unwrap_or("Economic report or official announcement.");
-    let what = fit(ui, what, theme::font(theme::FONT_SMALL), cols[1].1 - cols[1].0 - 16.0);
-    ui.painter().text(Pos2::new(cols[1].0 + 8.0, mid), Align2::LEFT_CENTER, what, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+    // What it measures (left out when its column is).
+    if cols[1].1 > cols[1].0 {
+        let what = e.what_it_is.unwrap_or("Economic report or official announcement.");
+        let what = fit(ui, what, theme::font(theme::FONT_SMALL), cols[1].1 - cols[1].0 - 16.0);
+        ui.painter().text(Pos2::new(cols[1].0 + 8.0, mid), Align2::LEFT_CENTER, what, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+    }
     // Forecast, published (arrow above or below the forecast), previous.
     let fmt = |v: Option<f64>| crate::explain::fmt_value(v, &ev.unit, ev.multiplier).unwrap_or_else(|| theme::PLACEHOLDER.into());
     let printed = match (ev.actual, ev.forecast) {
@@ -377,6 +406,8 @@ fn release_row(ui: &mut Ui, e: &NewsEvent, stats: &EventStats, now: i64, open: b
         (cols[4], "Previous", fmt(ev.previous), theme::TEXT, "The previous release of this same report"),
     ];
     for ((a, b), label, value, color, tip) in cells {
+        // Room for the published arrow after the value.
+        let value = fit(ui, &value, theme::font_numbers(theme::FONT_BODY), b - a - 26.0);
         let p = ui.painter();
         p.text(Pos2::new(a + 8.0, top - 2.0), Align2::LEFT_CENTER, label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
         let v = p.text(Pos2::new(a + 8.0, bottom - 2.0), Align2::LEFT_CENTER, value, theme::font_numbers(theme::FONT_BODY), color);
@@ -392,20 +423,24 @@ fn release_row(ui: &mut Ui, e: &NewsEvent, stats: &EventStats, now: i64, open: b
     }
     // Gold lean.
     let lean = row_lean(e, stats, ev.time_utc <= now);
-    let p = ui.painter();
     let x = cols[5].0 + 8.0;
-    lean_mark(p, Pos2::new(x + 5.0, top), lean.lean);
+    let lean_right = cols[5].1 - 4.0;
     let color = match lean.lean {
         Some(Lean::Up) => theme::UP,
         Some(Lean::Down) => theme::DOWN,
         Some(Lean::Either) => theme::WARNING,
         None => theme::TEXT_SECONDARY,
     };
-    p.text(Pos2::new(x + 16.0, top), Align2::LEFT_CENTER, lean.label, theme::font(theme::FONT_BODY), color);
+    let label = fit(ui, lean.label, theme::font(theme::FONT_BODY), lean_right - x - 16.0);
+    let p = ui.painter();
+    lean_mark(p, Pos2::new(x + 5.0, top), lean.lean);
+    p.text(Pos2::new(x + 16.0, top), Align2::LEFT_CENTER, label, theme::font(theme::FONT_BODY), color);
     if let Some(d) = &lean.cases {
         let dots_w = case_dots(p, Pos2::new(x + 16.0, bottom), d);
-        p.text(Pos2::new(x + 24.0 + dots_w, bottom), Align2::LEFT_CENTER, format!("{} cases", d.n), theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+        let cases = fit(ui, &format!("{} cases", d.n), theme::font(theme::FONT_SMALL), lean_right - (x + 24.0 + dots_w));
+        ui.painter().text(Pos2::new(x + 24.0 + dots_w, bottom), Align2::LEFT_CENTER, cases, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
     }
+    let p = ui.painter();
     // Chevron.
     let c = Pos2::new((cols[6].0 + cols[6].1) * 0.5, mid);
     let stroke = Stroke::new(1.5_f32, theme::TEXT_SECONDARY);
@@ -463,7 +498,9 @@ fn detail(ui: &mut Ui, e: &NewsEvent, stats: &EventStats, now: i64, shared: Opti
                     let dim = past && side.is_some() && side != Some(s);
                     let this_time = past && side == Some(s);
                     let alpha = if dim { 0.45 } else { 1.0 };
-                    ui.horizontal(|ui| {
+                    // Wrapped, so "This time" goes under the heading in a narrow column
+                    // rather than over the next one.
+                    ui.horizontal_wrapped(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                         lean_mark(ui.painter(), r.center(), lean_of(d.as_ref()));
                         let word = if s == Side::Higher { "higher" } else { "lower" };
@@ -702,6 +739,26 @@ mod tests {
         assert_eq!(shared_move(&both), None);
         assert_eq!(footer_note(&both, t + 900), Some("These reports fall inside the same chart candle but were not necessarily published at exactly the same time."));
         assert_eq!(loaded(&candle, &[99]), Vec::<&NewsEvent>::new());
+    }
+
+    #[test]
+    fn the_columns_fit_every_dock_down_to_the_smallest_window() {
+        // The dock in a 1,100 px window is about 704 px wide inside its margins.
+        for w in [704.0, 760.0, 885.0, 886.0, 1200.0] {
+            let cols = columns(10.0, w);
+            assert_eq!(cols[0].0, 10.0, "{w}");
+            for pair in cols.windows(2) {
+                assert_eq!(pair[0].1, pair[1].0, "{w}: columns follow each other");
+            }
+            assert!(cols[6].1 <= 10.0 + w + 0.01, "{w}: the chevron ends at {} past {}", cols[6].1, 10.0 + w);
+            let width = |i: usize| cols[i].1 - cols[i].0;
+            assert_eq!(width(6), COL_CHEVRON, "{w}");
+            assert!(width(0) >= 170.0 && width(5) >= 150.0 && (2..5).all(|i| width(i) >= 74.0), "{w}: {cols:?}");
+        }
+        // With room, every fixed column keeps its width and what it measures takes the rest.
+        let cols = columns(0.0, 1200.0);
+        let widths: Vec<f32> = cols.iter().map(|(a, b)| b - a).collect();
+        assert_eq!(widths, vec![270.0, 1200.0 - 806.0, 92.0, 92.0, 92.0, 236.0, 24.0]);
     }
 
     #[test]
