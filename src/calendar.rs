@@ -146,6 +146,16 @@ impl NewsBook {
         }
     }
 
+    /// Coming up (A0.11): medium and big releases from 15 minutes ago to 7 days ahead that are not
+    /// out yet, time order. Each one's typical move is `typical_move_1h` of its event.
+    #[cfg_attr(not(test), expect(dead_code, reason = "Phase 7's Coming up tab reads it; delete this line once used"))]
+    pub fn upcoming(&self, now: i64) -> Vec<&NewsEvent> {
+        self.between(now - 900, now + 7 * 86_400 + 1)
+            .iter()
+            .filter(|e| e.event.importance >= SHOWN_IMPORTANCE && e.event.actual.is_none())
+            .collect()
+    }
+
     /// The big release due within 15 minutes of `now`, if any (C2.25): the first one ahead,
     /// with the other big ones at that moment counted once per plain name.
     pub fn big_soon(&self, now: i64) -> Option<BigSoon> {
@@ -273,6 +283,29 @@ mod tests {
         // Crude oil is small: alone. An unknown release: alone.
         assert_eq!(b.bundle(6), vec![6]);
         assert_eq!(b.bundle(999), vec![999]);
+    }
+
+    #[test]
+    fn coming_up_lists_medium_and_big_releases_not_out_yet_for_a_week() {
+        let q = (NOW / 900 + 1) * 900;
+        let mut out = ev(9, 90, NOW - 600, "GDP q/q", 3);
+        out.actual = Some(0.4);
+        let book = NewsBook::build(
+            vec![
+                ev(1, 10, NOW - 901, "CPI y/y", 3),
+                ev(2, 20, NOW - 900, "PPI m/m", 2),
+                out,
+                ev(3, 30, q, "Crude Oil Inventories", 1),
+                ev(4, 40, NOW + 7 * DAY, "Retail Sales m/m", 2),
+                ev(5, 50, NOW + 7 * DAY + 1, "Nonfarm Payrolls", 3),
+            ],
+            &[],
+            0,
+            i64::MAX,
+        );
+        let ids: Vec<i64> = book.upcoming(NOW).iter().map(|e| e.event.value_id).collect();
+        // 15 minutes back is in, a second more is not; published, small and past a week are out.
+        assert_eq!(ids, vec![2, 4]);
     }
 
     #[test]
