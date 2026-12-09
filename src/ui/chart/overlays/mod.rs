@@ -47,14 +47,21 @@ impl ChartFocus {
     }
 }
 
-/// A grip being dragged: the line, where it would land now, and how far above the pointer the
-/// line was grabbed (so it does not jump to the pointer); or a drag that Esc cancelled, which
-/// ends with the pointer's release.
+/// A pointer held on a grip. It is only a drag once the pointer has moved `DRAG_START_PX`:
+/// a click (press and release in place) moves nothing and asks nothing of the broker.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Drag {
+    /// Pressed at `from_y` on a line at `price`, not moved far enough yet.
+    Pressed { grip: Grip, from_y: f32, price: f64 },
+    /// Dragging: where the line would land now, and how far above the pointer the line was
+    /// grabbed (so it does not jump to the pointer).
     Line { grip: Grip, price: f64, grab: f64 },
+    /// Esc cancelled it; it ends with the pointer's release.
     Cancelled,
 }
+
+/// How far (px) the pointer must move from the press before a grip starts dragging.
+pub const DRAG_START_PX: f32 = 4.0;
 
 /// What overlays keep from one frame to the next. Lives in `ChartState::overlay_state`;
 /// `interact` gets it mutably every frame.

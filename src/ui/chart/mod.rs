@@ -746,6 +746,39 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_target_tag_asks_the_broker_for_nothing() {
+        let (mut chart, snap, mut h) = setup();
+        manual(&mut chart);
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        let at = grip_rect(&chart, &shared_target()).center();
+        // Press and release without moving; then a 2 px wiggle, under the drag threshold.
+        let click = vec![vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![], vec![], vec![]];
+        let (actions, _) = frames_with(&mut chart, &snap, &mut h, None, click);
+        assert_eq!(actions, vec![], "a click is not a drag");
+        let (actions, _) = frames_with(&mut chart, &snap, &mut h, None, drag(at, at + Vec2::new(0.0, 2.0)));
+        assert_eq!(actions, vec![], "a 2 px wiggle is not a drag");
+        assert_eq!(chart.overlay_state.drag, None);
+    }
+
+    #[test]
+    fn a_drop_back_at_the_same_level_asks_for_nothing() {
+        let (mut chart, snap, mut h) = setup();
+        manual(&mut chart);
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        let at = grip_rect(&chart, &shared_target()).center();
+        // Down 40 px and back: the line was dragged, but lands on the level it had.
+        let mut frames = vec![vec![Event::PointerMoved(at)], vec![press(at, true)]];
+        for dy in [10.0, 25.0, 40.0, 20.0, 0.0] {
+            frames.push(vec![Event::PointerMoved(at + Vec2::new(0.0, dy))]);
+        }
+        frames.push(vec![press(at, false)]);
+        frames.push(vec![]);
+        let (actions, mid) = frames_with(&mut chart, &snap, &mut h, None, frames);
+        assert!(matches!(mid, Some(overlays::Drag::Line { .. })), "it was a drag: {mid:?}");
+        assert_eq!(actions, vec![]);
+    }
+
+    #[test]
     fn esc_cancels_a_drag_and_nothing_moves() {
         let (mut chart, snap, mut h) = setup();
         manual(&mut chart);

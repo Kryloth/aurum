@@ -9,7 +9,7 @@
 
 use super::draw;
 use super::order_lines::{self, is_buy, move_profit, order_lines, Book, Focused, Grip, OrderLine};
-use super::{ChartAction, ChartFocus, Drag, OverlayState};
+use super::{ChartAction, ChartFocus, Drag, OverlayState, DRAG_START_PX};
 use crate::mt5::AccountTrade;
 use crate::order_math::{check_stop_distance, snap_to_tick, Level};
 use crate::ui::chart::frame::{self, ChartFrame};
@@ -191,16 +191,26 @@ pub fn paint_lines(f: &ChartFrame, state: &OverlayState) {
     }
 }
 
-/// What dropping `grip` at `price` asks for, or why it snaps back.
+/// What dropping `grip` at `price` asks for, or why it snaps back. Only positions whose level
+/// the drop changes (after snapping to the tick) are asked for; a drop that changes nothing
+/// asks for nothing, since each request goes to the broker.
 fn drop(f: &ChartFrame, book: &Book, grip: &Grip, price: f64) -> Option<ChartAction> {
     match grip {
         Grip::Positions { level, tickets } => {
             let price = snap_to_tick(price, book.tick_size);
+            let moved: Vec<&AccountTrade> = book
+                .trades
+                .iter()
+                .filter(|t| tickets.contains(&t.ticket) && (level_of(t, *level) - price).abs() >= book.tick_size * 0.5)
+                .collect();
+            if moved.is_empty() {
+                return None;
+            }
             let Some((bid, ask)) = book.quote else {
                 return Some(ChartAction::Refused("No live price, so the line was not moved.".into()));
             };
             let stops = f.snap.desk.as_ref().and_then(|d| d.spec.as_ref()).map_or(0.0, |s| s.stops_level_usd);
-            for t in book.trades.iter().filter(|t| tickets.contains(&t.ticket)) {
+            for t in &moved {
                 if let Err(why) = check_stop_distance(is_buy(&t.side), *level, price, bid, ask, stops) {
                     return Some(ChartAction::Refused(why));
                 }
@@ -209,13 +219,26 @@ fn drop(f: &ChartFrame, book: &Book, grip: &Grip, price: f64) -> Option<ChartAct
                 Level::Stop => (Some(price), None),
                 Level::Target => (None, Some(price)),
             };
-            Some(ChartAction::SetPositionSltp { tickets: tickets.clone(), sl, tp })
+            Some(ChartAction::SetPositionSltp { tickets: moved.iter().map(|t| t.ticket).collect(), sl, tp })
         }
         Grip::Preview(level) => {
             let p = f.preview?;
             let entry = order_lines::preview_entry(p, book.quote)?;
-            Some(ChartAction::SetTicketAmount { level: *level, dollars: order_lines::preview_amount(p, entry, *level, price, book.value_per_lot) })
+            let dollars = order_lines::preview_amount(p, entry, *level, price, book.value_per_lot);
+            let now = match level {
+                Level::Target => p.target_usd,
+                Level::Stop => p.stop_usd,
+            };
+            (now != Some(dollars)).then_some(ChartAction::SetTicketAmount { level: *level, dollars })
         }
+    }
+}
+
+/// A trade's target or stop price (0 when it has none).
+fn level_of(t: &AccountTrade, level: Level) -> f64 {
+    match level {
+        Level::Target => t.tp,
+        Level::Stop => t.sl,
     }
 }
 
@@ -224,7 +247,7 @@ pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> 
     let trades = trades(f);
     let book = book(f, &trades);
     // Esc cancels a drag (egui may also end the drag on that frame, so cancel first).
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && matches!(state.drag, Some(Drag::Line { .. })) {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && matches!(state.drag, Some(Drag::Line { .. } | Drag::Pressed { .. })) {
         state.drag = Some(Drag::Cancelled);
     }
     let mut still_held = false;
@@ -238,16 +261,25 @@ pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> 
             ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
         }
         let pointer = resp.interact_pointer_pos();
+        // egui starts a drag-only widget's drag on the press itself, so a click would start
+        // and end one: the line only moves once the pointer has left the press by
+        // `DRAG_START_PX`.
         if resp.drag_started() {
             if let Some(p) = pointer {
-                state.drag = Some(Drag::Line { grip: grip.clone(), price: line.price, grab: line.price - f.price_at(p.y) });
+                state.drag = Some(Drag::Pressed { grip: grip.clone(), from_y: p.y, price: line.price });
             }
         }
         if resp.dragged() {
             still_held = true;
-            if let (Some(Drag::Line { grip: held, price, grab }), Some(p)) = (&mut state.drag, pointer) {
-                if *held == grip {
-                    *price = f.price_at(p.y) + *grab;
+            if let Some(p) = pointer {
+                match &mut state.drag {
+                    Some(Drag::Pressed { grip: held, from_y, price }) if *held == grip && (p.y - *from_y).abs() >= DRAG_START_PX => {
+                        // Grabbed where the press was, so the line keeps its offset from the pointer.
+                        let grab = *price - f.price_at(*from_y);
+                        state.drag = Some(Drag::Line { grip: grip.clone(), price: f.price_at(p.y) + grab, grab });
+                    }
+                    Some(Drag::Line { grip: held, price, grab }) if *held == grip => *price = f.price_at(p.y) + *grab,
+                    _ => {}
                 }
             }
         }
