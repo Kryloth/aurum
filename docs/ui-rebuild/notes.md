@@ -474,12 +474,14 @@ Minor findings left (from the Phase 2 review):
 - `LiveSnapshot.news: Arc<NewsBook>` (all five currencies, importance 1+; the chart, desk and
   banner draw 2+). **`LiveSnapshot.upcoming` stays the Iron Guard's and radar's USD/big list;
   do not feed the chart or tabs from it.** The engine rebuilds the book in loop 6 after each
-  calendar ingest and `reactions::refresh` (every 3 min), in `publish_chart` when older bars
-  reach past the window, and (off the UI thread) when a timeframe switch needs a wider window.
+  calendar ingest and `reactions::refresh` (every 3 min), and in `publish_chart` when older bars
+  reach past the window. The window starts at the oldest bar loaded in any timeframe
+  (`CandleStore::earliest`), so a timeframe switch never narrows it and needs no rebuild.
 - Chart: `overlays/news.rs` (columns of dots, names, stems, selected-release highlight and
   `hour_move`, banner, `click`), `overlays/spike.rs` (`explain_move`, mark, pill).
   `ChartState.releases: Vec<i64>` (the desk's selection; the first is highlighted, the view
-  zooms once per timeframe and release to 4 h before / 8 h after). `ChartAction::OpenReleases
+  zooms once per timeframe and release to 4 h before / 8 h after, first asking
+  `ChartOutput::wants_range` for those bars when they are not loaded). `ChartAction::OpenReleases
   (ids)`; the shell's `Shell::open_releases(ids)` sets the selection, resets the desk and
   switches the dock. **Phase 7's Coming up, All news and daily summary call
   `shell.open_releases(book.bundle(value_id))`**. `ChartFrame` gained `releases` and `click`.
@@ -490,10 +492,13 @@ Minor findings left (from the Phase 2 review):
   `overlays::OverlayState.news: news::Hits` keeps last frame's banner, pill and dot rects;
   priority banner > spike pill > dot > candle.
 - `src/ui/release_desk.rs`: `render(ui, book, selection, &mut DeskState, now, tz) ->
-  Option<DeskAction::Close>`, pure text in `row_lean`, `scenario_text`, `subtitle`,
-  `countdown`, `shared_move`, `footer_note`, `loaded` (tested). `Shell.desk: DeskState`
-  (`expanded`, `tables`). `chart::news_dot_color(importance)`.
-- Demo: `demo::calendar_events` (a table of releases at quarter hours, past ones repeated
+  Option<DeskAction::Close>` (fills `ui`: header and column names fixed, rows in its own
+  `ScrollArea`; the shell does not wrap it in one), pure text in `row_lean`,
+  `scenario_text`, `subtitle`, `countdown`, `shared_move`, `footer_note`, `loaded` (tested).
+  `Shell.desk: DeskState` (`expanded`, `tables`). `chart::news_dot_color(importance)`.
+- Demo: `demo::minute_bars` and `coarser` (M5 is made of the M1 bars, M15 of M5, ... D1 of
+  H4; older bars walk on backwards), so every timeframe tells one price story.
+  `demo::calendar_events` (a table of releases at quarter hours, past ones repeated
   daily so each has a record; `RELEASES`), `news_book` (reactions measured by the real
   `reactions::compute` on the demo bars), `upcoming` derived from the book. The newest M1 bar
   is a $3.40 spike and ADP sits at the last quarter hour (spike note); CPI, Core CPI and retail
@@ -505,17 +510,24 @@ Minor findings left (from the Phase 2 review):
 
 ### Label board
 
-- Dots reserve their rings (furniture, after the "Now" chip and the readout card); the banner
-  is placed next (top rows under the HUD, else along the plot's bottom over the volume); then,
-  in the labels pass, order tags, the spike pill, news names (nearest ahead first, then the
-  most recent behind; centred over the top dot, to either side, or a floor higher), the
+- Each dot column reserves its whole stack (furniture, after the "Now" chip and the readout
+  card); then, in the labels pass, order tags, the spike pill, news names (nearest ahead first,
+  then the most recent behind; centred over the top dot, to either side, or a floor higher),
+  the banner (top rows under the HUD, else along the plot's bottom over the volume; then
+  `place_along` those rows; the top centre as a last resort, since it is a warning), the
   one-hour arrow's label, then the Phase 3 labels. A name with no free place is left out (the
-  selected column's name is often crowded out by the "Now" chip on 15m).
+  selected column's name is often crowded out by the "Now" chip on 15m, and on 4h when the
+  floor grid lifts a tall stack to the top margin).
+- Dots stand on a grid of floors 22 px apart with one floor halfway between the two session
+  caption rules (`news::dot_floor`, `sessions::CAPTION_RULES`): the stack moves up at most one
+  floor (or down onto the grid under the top margin), and no caption rule runs through a dot.
 
 ### Deviations and things to know
 
 - The calendar window is rebuilt every 3 minutes (loop 6's cadence) rather than every 5.
-- The window's earliest bar is the active timeframe's; the demo book covers every timeframe.
+- The window's earliest bar is the oldest loaded in any timeframe (fix pass; it was the active
+  timeframe's, so a switch from 1D to 1m dropped older releases at the next pass, the desk's
+  selection included). With D1 backfilled, the book spans about two years of releases.
 - Event reactions in a window of bars per release (not the whole M1 history as the old code
   loaded): the same values (tested against the golden table), far less memory. The old code
   recomputed every reaction each pass, so a release first measured over a hole in M1, before
@@ -538,3 +550,38 @@ Minor findings left (from the Phase 2 review):
   old `fmtTime` had none).
 - `upcoming(now)` exists for Phase 7 with `expect(dead_code)`.
 - The banner's countdown and the desk's subtitle use the wall clock each frame (20 Hz repaint).
+
+### Fix pass after the Phase 4 review (841c1fe..a528a25)
+
+- Dashes: every dashed or dotted line on the chart goes through `overlays::draw::dashes`
+  (`hdash`, `vdash`), which keeps a dash at least `MIN_DASH_PX` (2 px): epaint 0.31 shrinks an
+  axis-aligned segment by a quarter pixel per end and snaps the ends to pixel centres, so 1 px
+  dashes (the news stems) never reached the screen. The stems are now 2 px dots, 2 px apart.
+  The legend's swatches (toolbar.rs) draw their own 2 px dashes at width 2 and were fine.
+- One-hour arrow (`news::hour_move(bars, release, step, now)`, `HourMove { start, end, base,
+  change, done }`): from the reaction's base price at the release time to `base + ret_1h` an
+  hour on, labelled with `ret_1h` (the release desk's "Gold +$x"); before the hour is measured,
+  from the base (else the close of the last chart bar before the release) to the bar closing
+  the hour, or "so far" to the newest price. No arrow on 1h and longer candles.
+- One typical move: the banner, the desk and the News tab all read `stats.all.ret_1h.median_abs`
+  of the event's `event_reactions`; `upcoming_with_reactions` builds each item with
+  `UpcomingItem::new(event, &stats)` (its M5 re-measurement is gone). Which releases the Iron
+  Guard's list holds is unchanged. The MCP `get_upcoming_news` keeps its fields; its numbers now
+  come from the same statistics (median to the cent, `samples` = measured releases).
+- Medians follow pandas (`(a + b) / 2` for an even count); p10/p90 keep numpy's lerp. The golden
+  fixture was regenerated (one value moved: event 30's 5-minute median -0.32 to -0.31).
+- The banner and the spike note show with News off (the toggle hides dots, names and stems).
+- `NewsBook::get` is a map lookup (`by_value`).
+- Release desk: the fixed columns give way together toward their minimums (report 170,
+  numbers 74, lean 150) while "What it measures" keeps 120 px, then it gives way and is left
+  out below 60 px; every cell elides with "…". It fits the 704 px dock of the 1,100 px window.
+- Screenshots: `--demo-window WxH` (at least 1100x680; implies `--demo`) and
+  `--demo-chart news=off|on`. eframe 0.31 reads a saved window (size and place) whatever
+  `persist_window` says, and a demo run had saved 1520x920 at (260, 260), so screenshot runs
+  were not off-screen (the hidden desktop kept them unseen) and could not change size; they now
+  keep their eframe state in `%TEMP%/aurum-screenshot-state.ron`, which never holds a window.
+- Commands used: `--tf 15m` (stems), `--tf 15m --demo-chart release=past,expand=0` (arrow =
+  desk), `--tf 4h --demo-chart release=past` (no arrow; captions and dots), `--tf 1m` (the
+  announced name), `--tf 1m --demo-chart price=3774:3775.33` (banner vs the TP tag),
+  `--tf 1m --demo-chart news=off`, `--demo-window 1100x680 --tf 15m --demo-chart
+  release=past,expand=0` (the desk at the smallest window).
