@@ -37,6 +37,10 @@ const TIME_LABEL_MIN_PX: f32 = 90.0;
 const VOLUME_SHARE: f32 = 0.15;
 /// One mouse-wheel notch (egui reports 50 points) zooms by this factor.
 const WHEEL_NOTCH_ZOOM: f32 = 1.12;
+/// Bars a focused trade or span needs and that are still missing are asked for again after
+/// this long, then twice as long each time, up to `RANGE_RETRY_MAX_SECS`.
+const RANGE_RETRY_SECS: i64 = 10;
+const RANGE_RETRY_MAX_SECS: i64 = 300;
 
 /// Timeframe labels, in toolbar order.
 pub const TIMEFRAME_LABELS: [(&str, &str); 7] =
@@ -66,9 +70,9 @@ pub struct ChartState {
     /// The day or week being shaded (C2.18).
     pub span: Option<ChartSpan>,
     /// The focus or span the view was last zoomed to, so each zooms the view once per
-    /// timeframe; and the range last asked of the engine for it.
+    /// timeframe; and when its missing bars were last asked of the engine.
     zoomed_to: Option<String>,
-    range_asked: Option<(String, u64, i64, i64)>,
+    range_asked: Option<RangeAsked>,
     /// The newest bar of the data last drawn, to tell how many bars arrived since.
     newest: Option<(String, u64, i64)>,
 }
@@ -109,6 +113,38 @@ impl ChartState {
         self.time = time;
         self.price = price;
         self.view_for = Some((data.tf.clone(), data.generation));
+    }
+}
+
+/// Missing bars asked for a focus or span (its zoom key) in one data generation: when last, and
+/// how many times, for the back-off.
+#[derive(Debug, Clone, PartialEq)]
+struct RangeAsked {
+    key: String,
+    generation: u64,
+    at: i64,
+    tries: u32,
+}
+
+impl RangeAsked {
+    /// May `key` in `generation` be asked for again at `now`? Yes for another selection or
+    /// data; otherwise after 10 s, then 20 s, 40 s, ... up to 5 minutes.
+    fn may_ask(this: &Option<Self>, key: &str, generation: u64, now: i64) -> bool {
+        match this {
+            Some(a) if a.key == key && a.generation == generation => {
+                let wait = (RANGE_RETRY_SECS << (a.tries - 1).min(16)).min(RANGE_RETRY_MAX_SECS);
+                now >= a.at + wait
+            }
+            _ => true,
+        }
+    }
+
+    fn record(this: &mut Option<Self>, key: &str, generation: u64, now: i64) {
+        let tries = match this {
+            Some(a) if a.key == key && a.generation == generation => a.tries + 1,
+            _ => 1,
+        };
+        *this = Some(RangeAsked { key: key.to_string(), generation, at: now, tries });
     }
 }
 
@@ -349,11 +385,12 @@ fn zoom_to_selection(
         return None;
     }
     if bars.get(0).time > from && !data.older_exhausted {
-        let ask = (chart.tf.clone(), data.generation, from, to);
-        if chart.range_asked.as_ref() == Some(&ask) {
+        // Keyed on the selection, not on `to`: a live span's end is now, which moves every
+        // second. Asked again only after a back-off, in case the first request failed.
+        if !RangeAsked::may_ask(&chart.range_asked, &key, data.generation, now) {
             return None;
         }
-        chart.range_asked = Some(ask);
+        RangeAsked::record(&mut chart.range_asked, &key, data.generation, now);
         return Some((from - 8 * bar_secs, to + 8 * bar_secs));
     }
     let a = bars.position_of_time(from, bar_secs) + 0.5;
@@ -911,6 +948,23 @@ mod tests {
         let out = run(&mut chart, &snap, &mut h, vec![vec![]]);
         assert_eq!(out.wants_range, Some((first - 7_200 - 480, first - 3_600 + 480)));
         assert_eq!(run(&mut chart, &snap, &mut h, vec![vec![]]).wants_range, None);
+    }
+
+    #[test]
+    fn a_live_span_asks_for_its_missing_bars_once_then_backs_off() {
+        let (mut chart, snap, _) = setup();
+        chart.span = Some(ChartSpan::this_week(NOW, snap.config.timezone_offset_mins));
+        let bars = BarView::new(&snap.chart.bars, None);
+        let mut ask = |now: i64| zoom_to_selection(&mut chart, &snap, &bars, 60, &snap.chart, now, plot_width());
+        // The week began before the oldest loaded bar (3,000 minutes back).
+        assert!(ask(NOW).is_some());
+        // The span runs on to now, which moves every second; that is not a new span.
+        for s in 1..RANGE_RETRY_SECS {
+            assert_eq!(ask(NOW + s), None, "asked again {s} s later");
+        }
+        assert!(ask(NOW + RANGE_RETRY_SECS).is_some(), "retried after 10 s");
+        assert_eq!(ask(NOW + 2 * RANGE_RETRY_SECS), None, "the next wait is 20 s");
+        assert!(ask(NOW + 3 * RANGE_RETRY_SECS).is_some());
     }
 
     #[test]
