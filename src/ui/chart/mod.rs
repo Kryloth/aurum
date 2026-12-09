@@ -80,8 +80,10 @@ pub struct ChartState {
     newest: Option<(String, u64, i64)>,
     /// The releases the release desk shows (value ids); the first is highlighted (C2.14).
     pub releases: Vec<i64>,
-    /// The release the view was last zoomed to (timeframe and value id), so it zooms once.
+    /// The release the view was last zoomed to (timeframe and value id), so it zooms once;
+    /// and when its missing bars were last asked of the engine.
     zoomed_release: Option<String>,
+    release_range_asked: Option<RangeAsked>,
     /// Where a press on the plot began, to tell a click (under 4 px) from a pan.
     press: Option<Pos2>,
 }
@@ -103,6 +105,7 @@ impl Default for ChartState {
             newest: None,
             releases: Vec::new(),
             zoomed_release: None,
+            release_range_asked: None,
             press: None,
         }
     }
@@ -246,8 +249,11 @@ pub fn render_chart(
         }
     }
     chart.newest = Some(newest);
-    let wants_range = zoom_to_selection(chart, snap, &bars, bar_secs, data, now, width);
-    zoom_to_release(chart, snap, &bars, bar_secs, width);
+    // One range a frame: a release asks (and zooms) once the trade or span has what it needs.
+    let wants_range = match zoom_to_selection(chart, snap, &bars, bar_secs, data, now, width) {
+        Some(range) => Some(range),
+        None => zoom_to_release(chart, snap, &bars, bar_secs, data, now, width),
+    };
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let click = plot_click(ui, chart, &plot_resp);
     if plot_resp.dragged() {
@@ -445,21 +451,38 @@ fn plot_click(ui: &egui::Ui, chart: &mut ChartState, plot_resp: &egui::Response)
 }
 
 /// Zooms the view once (per timeframe) onto the selected release: four hours before it to
-/// eight after (C2.14).
-fn zoom_to_release(chart: &mut ChartState, snap: &LiveSnapshot, bars: &BarView, bar_secs: i64, width: f32) {
+/// eight after (C2.14), once those candles are loaded. Returns the range to load when they are
+/// not (asked again after the same back-off as a closed trade's).
+fn zoom_to_release(
+    chart: &mut ChartState,
+    snap: &LiveSnapshot,
+    bars: &BarView,
+    bar_secs: i64,
+    data: &ChartCandles,
+    now: i64,
+    width: f32,
+) -> Option<(i64, i64)> {
     let Some(e) = chart.releases.first().and_then(|id| snap.news.get(*id)) else {
         chart.zoomed_release = None;
-        return;
+        return None;
     };
     let key = format!("{}:{}", chart.tf, e.event.value_id);
     if chart.zoomed_release.as_deref() == Some(key.as_str()) {
-        return;
+        return None;
     }
-    let t = e.event.time_utc;
-    let (a, b) = (bars.position_of_time(t - 4 * 3600, bar_secs), bars.position_of_time(t + 8 * 3600, bar_secs));
+    let (from, to) = (e.event.time_utc - 4 * 3600, e.event.time_utc + 8 * 3600);
+    if bars.get(0).time > from && !data.older_exhausted {
+        if !RangeAsked::may_ask(&chart.release_range_asked, &key, data.generation, now) {
+            return None;
+        }
+        RangeAsked::record(&mut chart.release_range_asked, &key, data.generation, now);
+        return Some((from - 8 * bar_secs, to + 8 * bar_secs));
+    }
+    let (a, b) = (bars.position_of_time(from, bar_secs), bars.position_of_time(to, bar_secs));
     chart.time = TimeScale::fit(a, b, (bars.len() - 1) as f32, width);
     chart.price.set_auto();
     chart.zoomed_release = Some(key);
+    None
 }
 
 /// Grid lines; returns the time ticks as (slot index, label) for the axis labels.
@@ -1178,6 +1201,21 @@ mod tests {
         let panned = chart.time;
         actions_at(&mut chart, &snap, &mut h, NOW, vec![vec![]]);
         assert_eq!(chart.time, panned);
+    }
+
+    #[test]
+    fn a_release_older_than_the_loaded_bars_asks_for_them_before_zooming() {
+        // Payrolls five days ago (value id 20 x 100 + 5): the 1-minute bars reach two days back.
+        let (mut chart, snap, mut h) = setup();
+        let t = snap.news.get(2005).unwrap().event.time_utc;
+        assert!(t < snap.chart.bars[0].time);
+        let before = chart.time;
+        chart.releases = vec![2005];
+        let out = run(&mut chart, &snap, &mut h, vec![vec![]]);
+        assert_eq!(out.wants_range, Some((t - 4 * 3600 - 8 * 60, t + 8 * 3600 + 8 * 60)));
+        assert_eq!(chart.time, before, "no zoom onto bars that are not there");
+        // Asked once; again only after the back-off.
+        assert_eq!(run(&mut chart, &snap, &mut h, vec![vec![]]).wants_range, None);
     }
 
     #[test]
