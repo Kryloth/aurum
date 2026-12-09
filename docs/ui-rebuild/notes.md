@@ -585,3 +585,7 @@ Minor findings left (from the Phase 2 review):
   announced name), `--tf 1m --demo-chart price=3774:3775.33` (banner vs the TP tag),
   `--tf 1m --demo-chart news=off`, `--demo-window 1100x680 --tf 15m --demo-chart
   release=past,expand=0` (the desk at the smallest window).
+
+## Phase 4 review (main session)
+
+Fix pass a528a25..d0461d9 verified (209 tests). Left for the final pass: the spike note can name a release that has not come out yet when it falls exactly at the candle close (fix4-next15); at 1100 px the chart toolbar is cut off after the News chip.
