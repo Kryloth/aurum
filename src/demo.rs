@@ -277,16 +277,7 @@ fn upcoming(book: &NewsBook, now: i64) -> Vec<UpcomingItem> {
     book.between(now - 900, now + 96 * 3600)
         .iter()
         .filter(|e| e.event.actual.is_none() && e.event.importance >= 2 && (e.event.currency == "USD" || e.event.importance >= 3))
-        .map(|e| {
-            let s = book.stats(e.event.event_id);
-            UpcomingItem {
-                event: e.event.clone(),
-                typical_1h_move: s.all.ret_1h.map(|d| d.median_abs),
-                samples: s.samples,
-                beat_pct_up: s.beat.ret_1h.map(|d| d.pct_up),
-                miss_pct_up: s.missed.ret_1h.map(|d| d.pct_up),
-            }
-        })
+        .map(|e| UpcomingItem::new(e.event.clone(), &book.stats(e.event.event_id)))
         .collect()
 }
 

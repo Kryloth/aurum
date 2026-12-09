@@ -1,6 +1,7 @@
 use crate::db::{CalendarEvent, Candle, Database};
 use crate::indicators::ema_series;
 use crate::mt5::ClosedTrade;
+use crate::reactions::{event_stats, EventStats, Reaction};
 use chrono::{Datelike, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -12,6 +13,20 @@ pub struct UpcomingItem {
     pub samples: usize,
     pub beat_pct_up: Option<f64>,
     pub miss_pct_up: Option<f64>,
+}
+
+impl UpcomingItem {
+    /// `event` with its event's statistics (`reactions::event_stats`): the typical one-hour move
+    /// is the median size of all past releases', the one the banner and the release desk show.
+    pub fn new(event: CalendarEvent, stats: &EventStats) -> Self {
+        UpcomingItem {
+            event,
+            typical_1h_move: stats.all.ret_1h.map(|d| d.median_abs),
+            samples: stats.samples,
+            beat_pct_up: stats.beat.ret_1h.map(|d| d.pct_up),
+            miss_pct_up: stats.missed.ret_1h.map(|d| d.pct_up),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,16 +64,6 @@ pub struct HistoryAnalytics {
     pub counter_m15: BucketStats,
 }
 
-fn close_at(candles: &[Candle], step: i64, ts: i64) -> Option<f64> {
-    let target = ts - step;
-    let idx = candles.partition_point(|c| c.time <= target);
-    if idx == 0 {
-        None
-    } else {
-        Some(candles[idx - 1].close)
-    }
-}
-
 fn quantile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -83,59 +88,19 @@ pub fn upcoming_with_reactions(db: &Database, hours_ahead: i64) -> Vec<UpcomingI
     if upcoming.is_empty() {
         return Vec::new();
     }
-    let m5 = db.get_candles("M5", None, None, 15000);
-    let mut cache: HashMap<i64, (Option<f64>, usize, Option<f64>, Option<f64>)> = HashMap::new();
-
+    // Each event's past reactions (`event_reactions`), as the chart's calendar window reads them.
+    let mut rows: HashMap<i64, Vec<(Option<f64>, Reaction)>> = HashMap::new();
+    for (forecast, r) in db.reactions_with_forecast() {
+        rows.entry(r.event_id).or_default().push((forecast, r));
+    }
     upcoming
         .into_iter()
         .map(|ev| {
-            let (typ, n, beat_up, miss_up) = *cache.entry(ev.event_id).or_insert_with(|| {
-                let past = db.get_events_by_event_id(ev.event_id);
-                let mut abs_moves = Vec::new();
-                let mut beat_moves = Vec::new();
-                let mut miss_moves = Vec::new();
-                for pe in past {
-                    if pe.time_utc + 3600 > now {
-                        continue;
-                    }
-                    if let (Some(p0), Some(p1)) =
-                        (close_at(&m5, 300, pe.time_utc), close_at(&m5, 300, pe.time_utc + 3600))
-                    {
-                        let ret = p1 - p0;
-                        abs_moves.push(ret.abs());
-                        // Strictly classify beat/miss ONLY when a forecast actually existed!
-                        if let (Some(a), Some(f)) = (pe.actual, pe.forecast) {
-                            if a > f + 1e-9 {
-                                beat_moves.push(ret);
-                            } else if a < f - 1e-9 {
-                                miss_moves.push(ret);
-                            }
-                        }
-                    }
-                }
-                abs_moves.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let med = if abs_moves.len() >= 2 {
-                    Some((quantile(&abs_moves, 0.5) * 10.0).round() / 10.0)
-                } else {
-                    None
-                };
-                let pct_up = |xs: &[f64]| -> Option<f64> {
-                    if xs.len() < 3 {
-                        None
-                    } else {
-                        let ups = xs.iter().filter(|&&x| x > 0.0).count() as f64;
-                        Some((ups / xs.len() as f64 * 1000.0).round() / 10.0)
-                    }
-                };
-                (med, abs_moves.len(), pct_up(&beat_moves), pct_up(&miss_moves))
-            });
-            UpcomingItem {
-                event: ev,
-                typical_1h_move: typ,
-                samples: n,
-                beat_pct_up: beat_up,
-                miss_pct_up: miss_up,
-            }
+            let stats = rows
+                .get(&ev.event_id)
+                .map(|rs| event_stats(&rs.iter().map(|(f, r)| (*f, r)).collect::<Vec<_>>()))
+                .unwrap_or_default();
+            UpcomingItem::new(ev, &stats)
         })
         .collect()
 }
@@ -364,6 +329,49 @@ pub fn analyze_history(trades: &[ClosedTrade], m15_candles: &[Candle]) -> Histor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_upcoming_list_gives_the_typical_move_the_release_desk_uses() {
+        // Payrolls (event 20) is due in an hour; its three past releases were measured (event
+        // reactions) at +9, -12 and +15 in the hour after, against forecasts beaten, missed and
+        // beaten. The typical move is the median size, 12, as the banner and the desk say; both
+        // beats were followed by a rise (100% up), the miss by a fall (0%).
+        let now = Utc::now().timestamp();
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let ev = |value_id: i64, time_utc: i64, actual: Option<f64>| CalendarEvent {
+            value_id,
+            event_id: 20,
+            time_utc,
+            country: "US".into(),
+            currency: "USD".into(),
+            name: "Nonfarm Payrolls".into(),
+            importance: 3,
+            unit: "job".into(),
+            multiplier: 1,
+            actual,
+            forecast: Some(180.0),
+            previous: Some(170.0),
+        };
+        db.upsert_calendar(&[ev(1, now - 30 * 86_400, Some(190.0)), ev(2, now - 20 * 86_400, Some(150.0)), ev(3, now - 10 * 86_400, Some(200.0)), ev(4, now + 3600, None)]);
+        let r = |value_id: i64, ret_1h: f64, surprise: f64| crate::reactions::Reaction {
+            value_id,
+            event_id: 20,
+            time_utc: now - (4 - value_id) * 10 * 86_400,
+            surprise: Some(surprise),
+            base_price: 3700.0,
+            ret_1h: Some(ret_1h),
+            ..Default::default()
+        };
+        db.save_reactions(&[r(1, 9.0, 10.0), r(2, -12.0, -30.0), r(3, 15.0, 20.0)]);
+        let items = upcoming_with_reactions(&db, 72);
+        assert_eq!(items.len(), 1);
+        let u = &items[0];
+        assert_eq!((u.event.value_id, u.typical_1h_move, u.samples, u.beat_pct_up, u.miss_pct_up), (4, Some(12.0), 3, Some(100.0), Some(0.0)));
+        // The same numbers the chart's calendar window gives it.
+        let book = crate::calendar::NewsBook::load(&db, None, now);
+        let s = book.stats(20);
+        assert_eq!((book.typical_move_1h(20), s.samples, s.beat.ret_1h.map(|d| d.pct_up)), (u.typical_1h_move, u.samples, u.beat_pct_up));
+    }
 
     #[test]
     fn leak_scorecard_buckets_hold_and_m15_alignment() {

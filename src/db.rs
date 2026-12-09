@@ -592,35 +592,6 @@ impl Database {
         count
     }
 
-    pub fn get_events_by_event_id(&self, event_id: i64) -> Vec<CalendarEvent> {
-        let conn = self.conn.lock();
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT value_id, event_id, time_utc, country, currency, name, importance, unit, multiplier, actual, forecast, previous
-             FROM calendar_events WHERE event_id = ?1 ORDER BY time_utc ASC",
-        ) else {
-            return Vec::new();
-        };
-        let Ok(iter) = stmt.query_map([event_id], |r| {
-            Ok(CalendarEvent {
-                value_id: r.get(0)?,
-                event_id: r.get(1)?,
-                time_utc: r.get(2)?,
-                country: r.get(3)?,
-                currency: r.get(4)?,
-                name: r.get(5)?,
-                importance: r.get(6)?,
-                unit: r.get(7)?,
-                multiplier: r.get(8)?,
-                actual: r.get(9)?,
-                forecast: r.get(10)?,
-                previous: r.get(11)?,
-            })
-        }) else {
-            return Vec::new();
-        };
-        iter.filter_map(Result::ok).collect()
-    }
-
     pub fn insert_headlines(&self, rows: &[Headline]) -> usize {
         if rows.is_empty() {
             return 0;
