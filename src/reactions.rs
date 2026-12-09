@@ -160,10 +160,12 @@ pub fn compute(events: &[CalendarEvent], m1: &Series, m5: &Series, now: i64) -> 
 }
 
 /// Brings the `event_reactions` table up to date at `now`, as the old collector did after each
-/// calendar ingest: every past release whose reaction is missing or not settled yet (no 4-hour
-/// move) is read again from the bars around it, and every surprise is recomputed (a new release
-/// changes its event's spread). Returns how many rows were written; nothing is written when
-/// nothing changed.
+/// calendar ingest, without re-reading all of history each time: a past release is read again
+/// from the bars around it when its reaction is missing, not settled yet (no 4-hour move), or
+/// when M1 or M5 bars were saved inside its window since the last pass (a filled hole, backfill
+/// reaching it, bars that arrived after MetaTrader 5 came back; `Database::written_spans`).
+/// Every surprise is recomputed (a new release changes its event's spread). Returns how many
+/// rows were written; nothing is written when nothing changed.
 pub fn refresh(db: &Database, now: i64) -> usize {
     let events = db.get_calendar_events(i64::MIN, now, i32::MIN);
     let bounds = |tf: &str| (db.first_candle_time(tf), db.last_candle_time(tf));
@@ -171,6 +173,10 @@ pub fn refresh(db: &Database, now: i64) -> usize {
     if m5.0.is_none() {
         return 0;
     }
+    let written = [("M1", db.written_spans("M1")), ("M5", db.written_spans("M5"))];
+    // A release reads from the last bar finished by it (one M5 bar back at most, unless a hole
+    // lies before it, which the hole's own bars then touch) to the bar closing 4 hours on.
+    let touched = |t: i64| written.iter().any(|(_, (_, spans))| spans.iter().any(|(a, b)| *a <= t + HORIZONS[3] && *b >= t - 300));
     let surprise = surprises(&events.iter().collect::<Vec<_>>());
     let known: HashMap<i64, Reaction> = db.reactions().into_iter().map(|r| (r.value_id, r)).collect();
     let mut out = Vec::new();
@@ -178,7 +184,7 @@ pub fn refresh(db: &Database, now: i64) -> usize {
         let (s, z) = surprise[&e.value_id];
         let old = known.get(&e.value_id);
         let fresh = match old {
-            Some(r) if r.ret_4h.is_some() => Some(Reaction { surprise: s, surprise_z: z, ..r.clone() }),
+            Some(r) if r.ret_4h.is_some() && !touched(e.time_utc) => Some(Reaction { surprise: s, surprise_z: z, ..r.clone() }),
             _ => {
                 let edges = |(first, last), step| Series { step, bars: &[], first, last };
                 let (e1, e5) = (edges(m1, 60), edges(m5, 300));
@@ -197,7 +203,15 @@ pub fn refresh(db: &Database, now: i64) -> usize {
             out.push(r);
         }
     }
-    db.save_reactions(&out)
+    let saved = db.save_reactions(&out);
+    if saved == out.len() {
+        for (tf, (raw, _)) in &written {
+            if let Some(raw) = raw {
+                db.clear_written_spans(tf, raw);
+            }
+        }
+    }
+    saved
 }
 
 /// One horizon's distribution of moves (USD).
@@ -468,6 +482,41 @@ mod tests {
         assert!(later > 0 && later < want.len(), "{later}");
         let r18 = db.reactions().into_iter().find(|r| r.value_id == 18).unwrap();
         assert!(r18.ret_1h.is_some(), "{r18:?}");
+    }
+
+    #[test]
+    fn settled_reactions_are_read_again_when_their_bars_change() {
+        // The golden M1 history has a two-hour hole; release 14 sits inside it, so its base and
+        // moves come from the bars before the hole, and four hours on it is settled.
+        let g = golden();
+        let now = g["now"].as_i64().unwrap();
+        let db = crate::db::Database::open(std::path::Path::new(":memory:")).unwrap();
+        let (mut m1, m5) = (bars(&g["m1"]), bars(&g["m5"]));
+        db.upsert_candles_unchecked("M1", &m1);
+        db.upsert_candles_unchecked("M5", &m5);
+        let evs = events(&g["events"]);
+        db.upsert_calendar(&evs);
+        refresh(&db, now);
+        let before = db.reactions().into_iter().find(|r| r.value_id == 14).unwrap();
+        assert!(before.ret_4h.is_some(), "{before:?}");
+        // Gap filling brings the hole's bars (gold $30 higher meanwhile): every reaction that read
+        // across the hole must now match the whole new history, as the old app's full recompute.
+        let hole: Vec<Candle> = (0..120)
+            .map(|k| {
+                let t = now - 8 * 3600 + k * 60;
+                Candle { time: t, open: 3730.0, high: 3731.0, low: 3729.0, close: 3730.5, tick_volume: 1, spread: 0 }
+            })
+            .collect();
+        db.upsert_candles_unchecked("M1", &hole);
+        m1.extend(hole);
+        m1.sort_by_key(|b| b.time);
+        refresh(&db, now);
+        let want = compute(&evs, &Series::whole(&m1, 60), &Series::whole(&m5, 300), now);
+        let mut got = db.reactions();
+        got.sort_by_key(|r| (r.time_utc, r.value_id));
+        let changed = |r: &&Reaction| want.iter().find(|w| w.value_id == r.value_id) != Some(*r);
+        assert_eq!(got.iter().filter(changed).collect::<Vec<_>>(), Vec::<&Reaction>::new());
+        assert_ne!(db.reactions().into_iter().find(|r| r.value_id == 14).unwrap(), before);
     }
 
     #[test]

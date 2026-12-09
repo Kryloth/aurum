@@ -455,9 +455,9 @@ Minor findings left (from the Phase 2 review):
   both carry `expect(dead_code)` until then: delete it when used.
 - `src/reactions.rs` (port of `compute_event_reactions`, `event_reaction_stats`, `_dist`):
   `Reaction`, `Series`, `pick_series`, `react`, `surprises`, `compute` (whole series),
-  `refresh(db, now)` (the `event_reactions` table: only releases without a settled 4-hour
-  move are re-read, from a window of bars around each; surprises recomputed; only changed rows
-  written), `Dist`, `DistBlock`, `EventStats { samples, all, beat, missed, in_line }`,
+  `refresh(db, now)` (the `event_reactions` table: a release is re-read, from a window of
+  bars around it, when it has no settled 4-hour move or M1/M5 bars were saved inside its window
+  since the last pass; surprises recomputed; only changed rows written), `Dist`, `DistBlock`, `EventStats { samples, all, beat, missed, in_line }`,
   `dist`, `event_stats`, `round_dp` (Python's `round`). Sums are numpy's pairwise sum
   (`np_sum`), as pandas' mean and std.
 - Golden fixtures: `tests/fixtures/make_news_golden.py <backend dir> tests/fixtures` writes
@@ -517,9 +517,19 @@ Minor findings left (from the Phase 2 review):
 - The calendar window is rebuilt every 3 minutes (loop 6's cadence) rather than every 5.
 - The window's earliest bar is the active timeframe's; the demo book covers every timeframe.
 - Event reactions in a window of bars per release (not the whole M1 history as the old code
-  loaded): the same values (tested against the golden table), far less memory. Releases whose
-  window has no 4-hour close (a hole) are re-read each pass; old reactions are kept across a
-  symbol change.
+  loaded): the same values (tested against the golden table), far less memory. The old code
+  recomputed every reaction each pass, so a release first measured over a hole in M1, before
+  M1 history reached it (M5 instead), or while MetaTrader 5 was away (the last bar before it
+  standing in for every later close) was corrected once the bars arrived. Aurum keeps settled
+  reactions, so it learns which bars changed instead: `upsert_candles` records the spans of
+  bars it saved per timeframe in `candles.written.<tf>` ("n|a:b,c:d", spans within a day
+  joined, `n` counting writes), in the bars' own transaction; `refresh` re-reads every
+  release whose window (`t - 5 min` .. `t + 4 h`) meets an M1 or M5 span, then clears the
+  record it read unless more bars were saved meanwhile (`Database::written_spans`,
+  `clear_written_spans`). The 15 s sync keeps re-reading only the last few hours; a backfill
+  or a long gap fill re-reads the releases it reaches once. (Fix pass: before it, a settled
+  reaction was never read again, and a release over a hole kept the bar before the hole as
+  every close.) Old reactions are kept across a symbol change.
 - Column mapping: a release maps to the bar containing it, or the next bar after a gap (old:
   `floor(t / step) * step` then the next bar), so broker-aligned H4/D1 bars work.
 - The release desk loads from the snapshot, so "Loading..." / "Checking history..." states do

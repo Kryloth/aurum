@@ -48,6 +48,12 @@ pub struct Database {
 /// The `meta` key holding the symbol SQLite's candles belong to. Every candle bookkeeping key
 /// starts with `candles.`, so a symbol change can clear them with the candles.
 const CANDLE_SYMBOL_KEY: &str = "candles.symbol";
+/// `candles.written.<tf>`: the spans of bars saved since a reader last took them, with a count of
+/// writes (`written_spans`, `parse_written`).
+const WRITTEN_PREFIX: &str = "candles.written.";
+/// Written spans closer than this are kept as one, so a run of syncs or backfill chunks stays a
+/// single span and the record stays a few entries long.
+const WRITTEN_JOIN_SECS: i64 = 86_400;
 
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
@@ -378,6 +384,23 @@ impl Database {
         };
         out.reverse();
         out
+    }
+
+    /// The spans of `tf` bars saved (new or changed) since `clear_written_spans` last took them,
+    /// as (first, last) bar open times, with the raw record to hand back to it. Event reactions
+    /// read them to re-measure every release whose bars changed (a filled hole, backfill, bars
+    /// that arrived after MetaTrader 5 came back).
+    pub fn written_spans(&self, tf: &str) -> (Option<String>, Vec<(i64, i64)>) {
+        let raw = self.get_meta(&format!("{WRITTEN_PREFIX}{tf}"));
+        let spans = raw.as_deref().map(|r| parse_written(r).1).unwrap_or_default();
+        (raw, spans)
+    }
+
+    /// Forgets the spans `written_spans` returned as `raw`, unless bars were written since:
+    /// then nothing is forgotten, and the next reader sees those spans again with the new ones.
+    pub fn clear_written_spans(&self, tf: &str, raw: &str) {
+        let conn = self.conn.lock();
+        let _ = conn.execute("DELETE FROM meta WHERE key = ?1 AND value = ?2", params![format!("{WRITTEN_PREFIX}{tf}"), raw]);
     }
 
     pub fn first_candle_time(&self, tf: &str) -> Option<i64> {
@@ -763,8 +786,48 @@ fn upsert_rows(conn: &mut Connection, tf: &str, rows: &[Candle]) -> usize {
             }
         }
     }
+    // Recorded in the same transaction as the bars, so no reader misses them.
+    let first = rows.iter().map(|r| r.time).min().unwrap_or_default();
+    let last = rows.iter().map(|r| r.time).max().unwrap_or_default();
+    let key = format!("{WRITTEN_PREFIX}{tf}");
+    let old: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [&key], |r| r.get(0)).optional().ok().flatten();
+    let (writes, spans) = old.as_deref().map(parse_written).unwrap_or_default();
+    let record = format_written(writes + 1, &add_span(spans, (first, last)));
+    let _ = tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)", params![key, record]);
     let _ = tx.commit();
     count
+}
+
+/// `spans` (sorted, apart) with `span` added: spans that overlap it or lie within
+/// `WRITTEN_JOIN_SECS` of it become one.
+fn add_span(mut spans: Vec<(i64, i64)>, span: (i64, i64)) -> Vec<(i64, i64)> {
+    spans.push(span);
+    spans.sort_unstable();
+    let mut out: Vec<(i64, i64)> = Vec::with_capacity(spans.len());
+    for (a, b) in spans {
+        match out.last_mut() {
+            Some(last) if a <= last.1 + WRITTEN_JOIN_SECS => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// The written record "n|a:b,c:d": how many writes it holds (so a write inside a span already
+/// recorded still changes it) and the spans; a malformed entry is left out.
+fn parse_written(raw: &str) -> (u64, Vec<(i64, i64)>) {
+    let (writes, spans) = raw.split_once('|').unwrap_or(("0", raw));
+    let spans = spans
+        .split(',')
+        .filter_map(|s| s.split_once(':'))
+        .filter_map(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)))
+        .collect();
+    (writes.parse().unwrap_or(0), spans)
+}
+
+fn format_written(writes: u64, spans: &[(i64, i64)]) -> String {
+    let spans: Vec<String> = spans.iter().map(|(a, b)| format!("{a}:{b}")).collect();
+    format!("{writes}|{}", spans.join(","))
 }
 
 const DISCIPLINE_COLS: &str = "day_key, peak_pnl, locked, lock_reason, locked_at_utc, override_count, \
@@ -797,6 +860,29 @@ mod tests {
 
     fn bar(time: i64) -> Candle {
         Candle { time, open: 1.0, high: 2.0, low: 0.5, close: 1.5, tick_volume: 1, spread: 1 }
+    }
+
+    #[test]
+    fn saved_bars_leave_their_spans_until_a_reader_takes_them() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        db.upsert_candles_unchecked("M1", &[bar(NOW), bar(NOW + 60)]);
+        // Within a day of the first: one span. Two days off: a second one.
+        db.upsert_candles_unchecked("M1", &[bar(NOW + 3600)]);
+        db.upsert_candles_unchecked("M1", &[bar(NOW - 3 * 86_400)]);
+        let (raw, spans) = db.written_spans("M1");
+        assert_eq!(spans, vec![(NOW - 3 * 86_400, NOW - 3 * 86_400), (NOW, NOW + 3600)]);
+        assert_eq!(db.written_spans("M5").1, vec![]);
+        // A bar written after the read, even inside a recorded span: clearing what was read
+        // forgets nothing.
+        db.upsert_candles_unchecked("M1", &[bar(NOW + 120)]);
+        db.clear_written_spans("M1", raw.as_deref().unwrap());
+        let (raw, spans) = db.written_spans("M1");
+        assert_eq!(spans.len(), 2);
+        db.clear_written_spans("M1", raw.as_deref().unwrap());
+        assert_eq!(db.written_spans("M1"), (None, vec![]));
+        // A span within a day of two others joins them.
+        assert_eq!(add_span(vec![(0, 10), (100_000, 100_010)], (50_000, 60_000)), vec![(0, 100_010)]);
+        assert_eq!(add_span(vec![(0, 10)], (86_411, 86_500)), vec![(0, 10), (86_411, 86_500)]);
     }
 
     #[test]
