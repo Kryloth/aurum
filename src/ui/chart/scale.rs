@@ -90,6 +90,25 @@ impl TimeScale {
         self.right_offset = self.right_offset.clamp(min, future as f32);
     }
 
+    /// The view that shows logical indices `from..=to` across `width`, centred (bar spacing
+    /// clamped to 3-40 px, so a long stretch may not fit whole).
+    pub fn fit(from: f32, to: f32, last: f32, width: f32) -> Self {
+        let bars = (to - from + 1.0).max(1.0);
+        let bar_spacing = (width / bars).clamp(MIN_BAR_SPACING, MAX_BAR_SPACING);
+        let centre = (from + to) * 0.5;
+        Self { bar_spacing, right_offset: (width * 0.5 - bar_spacing * 0.5) / bar_spacing + centre - last }
+    }
+
+    /// `count` new bars arrived after the newest one. Like Lightweight Charts, the view follows
+    /// them only while the newest bar is on screen; scrolled back into history, the bars on
+    /// screen stay where they are.
+    pub fn on_new_bars(&mut self, count: usize) {
+        // The newest bar's centre is past the right edge when the offset is below -0.5.
+        if self.right_offset < -0.5 {
+            self.right_offset -= count as f32;
+        }
+    }
+
     /// True when the left edge is close enough to the oldest loaded bar to load older ones.
     pub fn wants_older(&self, last: f32, width: f32) -> bool {
         self.index_at(0.0, last, width) < LOAD_OLDER_WITHIN_BARS
@@ -304,6 +323,40 @@ mod tests {
         // Scrolled back: left edge at 2999 - 2870 - 99.5 = 29.5 (not yet), then 19.5 (wanted).
         assert!(!TimeScale { bar_spacing: 10.0, right_offset: -2870.0 }.wants_older(2999.0, W));
         assert!(TimeScale { bar_spacing: 10.0, right_offset: -2880.0 }.wants_older(2999.0, W));
+    }
+
+    #[test]
+    fn fit_shows_a_range_centred_across_the_width() {
+        // 100 bars (100..=199) of 300 across 1000 px: 10 px each, 199 at the right edge.
+        let s = TimeScale::fit(100.0, 199.0, 299.0, W);
+        assert!(close(s.bar_spacing, 10.0) && close(s.right_offset, -100.0), "{s:?}");
+        assert!(close(s.x_of(100.0, 299.0, W), 5.0) && close(s.x_of(199.0, 299.0, W), 995.0));
+        // Too many bars for 3 px: clamped, still centred on the middle (149.5 at x 500).
+        let s = TimeScale::fit(0.0, 999.0, 999.0, W);
+        assert_eq!(s.bar_spacing, MIN_BAR_SPACING);
+        assert!(close(s.x_of(499.5, 999.0, W), 500.0));
+        // Into the future slots works the same.
+        let s = TimeScale::fit(290.0, 309.0, 299.0, W);
+        assert!(close(s.x_of(299.5, 299.0, W), 500.0) && close(s.x_of(309.0, 299.0, W), 880.0) && close(s.bar_spacing, 40.0), "{s:?}");
+    }
+
+    #[test]
+    fn new_bars_move_the_view_only_while_the_newest_bar_is_on_screen() {
+        // At the newest bars (offset 8): a new bar keeps the offset, so the view follows it.
+        let mut s = TimeScale { bar_spacing: 10.0, right_offset: 8.0 };
+        s.on_new_bars(1);
+        assert_eq!(s.right_offset, 8.0);
+        // The newest bar just on screen (its centre at the right edge's half bar): follows.
+        let mut s = TimeScale { bar_spacing: 10.0, right_offset: -0.5 };
+        s.on_new_bars(1);
+        assert_eq!(s.right_offset, -0.5);
+        // Scrolled back 300 bars: the bars on screen stay put. After two new bars the
+        // newest bar is two more bars past the right edge; the bar under x 500 stays.
+        let mut s = TimeScale { bar_spacing: 10.0, right_offset: -300.0 };
+        let before = s.index_at(500.0, LAST, W);
+        s.on_new_bars(2);
+        assert_eq!(s.right_offset, -302.0);
+        assert!(close(s.index_at(500.0, LAST + 2.0, W), before));
     }
 
     #[test]
