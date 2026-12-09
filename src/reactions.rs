@@ -12,7 +12,7 @@
 //!
 //! `refresh` keeps the `event_reactions` table up to date after each calendar ingest.
 
-use crate::db::{CalendarEvent, Candle};
+use crate::db::{CalendarEvent, Candle, Database};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -157,6 +157,47 @@ pub fn compute(events: &[CalendarEvent], m1: &Series, m5: &Series, now: i64) -> 
             Some(r)
         })
         .collect()
+}
+
+/// Brings the `event_reactions` table up to date at `now`, as the old collector did after each
+/// calendar ingest: every past release whose reaction is missing or not settled yet (no 4-hour
+/// move) is read again from the bars around it, and every surprise is recomputed (a new release
+/// changes its event's spread). Returns how many rows were written; nothing is written when
+/// nothing changed.
+pub fn refresh(db: &Database, now: i64) -> usize {
+    let events = db.get_calendar_events(i64::MIN, now, i32::MIN);
+    let bounds = |tf: &str| (db.first_candle_time(tf), db.last_candle_time(tf));
+    let (m1, m5) = (bounds("M1"), bounds("M5"));
+    if m5.0.is_none() {
+        return 0;
+    }
+    let surprise = surprises(&events.iter().collect::<Vec<_>>());
+    let known: HashMap<i64, Reaction> = db.reactions().into_iter().map(|r| (r.value_id, r)).collect();
+    let mut out = Vec::new();
+    for e in &events {
+        let (s, z) = surprise[&e.value_id];
+        let old = known.get(&e.value_id);
+        let fresh = match old {
+            Some(r) if r.ret_4h.is_some() => Some(Reaction { surprise: s, surprise_z: z, ..r.clone() }),
+            _ => {
+                let edges = |(first, last), step| Series { step, bars: &[], first, last };
+                let (e1, e5) = (edges(m1, 60), edges(m5, 300));
+                pick_series(e.time_utc, &e1, &e5).and_then(|use_m1| {
+                    let (tf, edge) = if use_m1 { ("M1", e1) } else { ("M5", e5) };
+                    // The last bar finished by the release, then every bar to 4 hours after.
+                    let from = e.time_utc - edge.step + 1;
+                    let mut bars = db.candles_before(tf, from, None, 1);
+                    bars.extend(db.get_candles(tf, Some(from), Some(e.time_utc + HORIZONS[3]), 15_000));
+                    let series = Series { bars: &bars, ..edge };
+                    react(e.value_id, e.event_id, e.time_utc, &series, now).map(|r| Reaction { surprise: s, surprise_z: z, ..r })
+                })
+            }
+        };
+        if let Some(r) = fresh.filter(|r| old != Some(r)) {
+            out.push(r);
+        }
+    }
+    db.save_reactions(&out)
 }
 
 /// One horizon's distribution of moves (USD).
@@ -394,6 +435,28 @@ mod tests {
             assert_eq!(got.missed, want_block(&want["missed_forecast"]), "event {id} missed");
             assert_eq!(got.in_line, want_block(&want["in_line"]), "event {id} in line");
         }
+    }
+
+    #[test]
+    fn the_table_holds_the_same_reactions_read_bar_window_by_bar_window() {
+        let g = golden();
+        let now = g["now"].as_i64().unwrap();
+        let db = crate::db::Database::open(std::path::Path::new(":memory:")).unwrap();
+        db.upsert_candles_unchecked("M1", &bars(&g["m1"]));
+        db.upsert_candles_unchecked("M5", &bars(&g["m5"]));
+        db.upsert_calendar(&events(&g["events"]));
+        let want: Vec<Reaction> = g["reactions"].as_array().unwrap().iter().map(reaction).collect();
+        assert_eq!(refresh(&db, now), want.len());
+        let mut got = db.reactions();
+        got.sort_by_key(|r| (r.time_utc, r.value_id));
+        assert_eq!(got, want);
+        // Nothing changed: nothing written.
+        assert_eq!(refresh(&db, now), 0);
+        // Four hours on, the recent ones gain their later horizons; the settled ones stay.
+        let later = refresh(&db, now + 4 * 3600);
+        assert!(later > 0 && later < want.len(), "{later}");
+        let r18 = db.reactions().into_iter().find(|r| r.value_id == 18).unwrap();
+        assert!(r18.ret_1h.is_some(), "{r18:?}");
     }
 
     #[test]

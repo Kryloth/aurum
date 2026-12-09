@@ -1,3 +1,4 @@
+use crate::reactions::Reaction;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -103,6 +104,22 @@ CREATE TABLE IF NOT EXISTS discipline_days (
     last_seen_loss_utc INTEGER NOT NULL DEFAULT 0,
     effective_rules_json TEXT
 );
+
+-- How gold moved after each past release (src/reactions.rs).
+CREATE TABLE IF NOT EXISTS event_reactions (
+    value_id INTEGER PRIMARY KEY,
+    event_id INTEGER NOT NULL,
+    time_utc INTEGER NOT NULL,
+    surprise REAL,
+    surprise_z REAL,
+    base_price REAL NOT NULL,
+    ret_5m REAL,
+    ret_15m REAL,
+    ret_1h REAL,
+    ret_4h REAL,
+    range_1h REAL
+);
+CREATE INDEX IF NOT EXISTS ix_react_event ON event_reactions(event_id);
 
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -276,7 +293,7 @@ impl Database {
 
     /// Saves bars without the symbol check, as Aurum did before symbols were recorded.
     #[cfg(test)]
-    fn upsert_candles_unchecked(&self, tf: &str, rows: &[Candle]) -> usize {
+    pub(crate) fn upsert_candles_unchecked(&self, tf: &str, rows: &[Candle]) -> usize {
         upsert_rows(&mut self.conn.lock(), tf, rows)
     }
 
@@ -461,6 +478,64 @@ impl Database {
             return Vec::new();
         };
         iter.filter_map(Result::ok).collect()
+    }
+
+    /// Every saved reaction.
+    pub fn reactions(&self) -> Vec<Reaction> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT value_id, event_id, time_utc, surprise, surprise_z, base_price, ret_5m, ret_15m, ret_1h, ret_4h, range_1h
+             FROM event_reactions ORDER BY time_utc",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok(Reaction {
+                value_id: r.get(0)?,
+                event_id: r.get(1)?,
+                time_utc: r.get(2)?,
+                surprise: r.get(3)?,
+                surprise_z: r.get(4)?,
+                base_price: r.get(5)?,
+                ret_5m: r.get(6)?,
+                ret_15m: r.get(7)?,
+                ret_1h: r.get(8)?,
+                ret_4h: r.get(9)?,
+                range_1h: r.get(10)?,
+            })
+        });
+        rows.map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// Writes (or replaces) reactions in one transaction; returns how many were written.
+    pub fn save_reactions(&self, rows: &[Reaction]) -> usize {
+        if rows.is_empty() {
+            return 0;
+        }
+        let mut conn = self.conn.lock();
+        let Ok(tx) = conn.transaction() else {
+            return 0;
+        };
+        let mut count = 0;
+        {
+            let Ok(mut stmt) = tx.prepare(
+                "INSERT OR REPLACE INTO event_reactions(value_id, event_id, time_utc, surprise, surprise_z, base_price,
+                 ret_5m, ret_15m, ret_1h, ret_4h, range_1h) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            ) else {
+                return 0;
+            };
+            for r in rows {
+                let done = stmt.execute(params![
+                    r.value_id, r.event_id, r.time_utc, r.surprise, r.surprise_z, r.base_price,
+                    r.ret_5m, r.ret_15m, r.ret_1h, r.ret_4h, r.range_1h
+                ]);
+                count += usize::from(done.is_ok());
+            }
+        }
+        if tx.commit().is_err() {
+            return 0;
+        }
+        count
     }
 
     pub fn get_events_by_event_id(&self, event_id: i64) -> Vec<CalendarEvent> {
