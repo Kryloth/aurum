@@ -169,11 +169,12 @@ fn history(now: i64) -> Vec<ClosedTrade> {
     (0..14)
         .map(|i| {
             let close_utc = now - 1800 - i as i64 * 9_700;
-            let held = [6, 40, 95, 150, 260, 600, 1500][i % 7] + (rng.next() * 30.0) as i64;
+            let held = [6, 40, 95, 150, 260, 600, 1500][i % 7] + (rng.next() * 4.0) as i64;
             let sell = i % 3 == 1;
             let volume = [0.05, 0.03, 0.02][i % 3];
             let open_price = BID - 12.0 + rng.next() * 24.0;
-            let moved = (rng.next() - 0.45) * 7.0;
+            // Three of every five trades win (about 60%), with uneven sizes.
+            let moved = if i % 5 == 1 || i % 5 == 3 { -(0.6 + rng.next() * 3.0) } else { 0.4 + rng.next() * 3.0 };
             let close_price = if sell { open_price - moved } else { open_price + moved };
             let costs = -0.35 * volume / 0.05;
             let net = ((moved * volume * VALUE_PER_LOT + costs) * 100.0).round() / 100.0;
@@ -221,9 +222,9 @@ fn calendar(now: i64) -> Vec<UpcomingItem> {
         miss_pct_up: typ.map(|_| 64.0),
     };
     vec![
-        ev(1, 80, "USD", "CPI y/y", 3, "%", Some(3.1), Some(3.0), Some(14.0)),
-        ev(2, 80, "USD", "Core CPI m/m", 3, "%", Some(0.3), Some(0.3), Some(12.0)),
-        ev(3, 215, "USD", "Initial Jobless Claims", 2, "K", Some(221.0), Some(218.0), Some(5.0)),
+        ev(1, 75, "USD", "CPI y/y", 3, "%", Some(3.1), Some(3.0), Some(14.0)),
+        ev(2, 75, "USD", "Core CPI m/m", 3, "%", Some(0.3), Some(0.3), Some(12.0)),
+        ev(3, 210, "USD", "Initial Jobless Claims", 2, "K", Some(221.0), Some(218.0), Some(5.0)),
         ev(4, 390, "EUR", "ECB Interest Rate Decision", 3, "%", Some(2.0), Some(2.0), Some(9.0)),
         ev(5, 22 * 60, "GBP", "GDP m/m", 2, "%", Some(0.1), Some(-0.1), None),
         ev(6, 26 * 60, "JPY", "BoJ Outlook Report", 2, "", None, None, None),
