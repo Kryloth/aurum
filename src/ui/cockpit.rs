@@ -7,6 +7,8 @@ use crate::engine::{Engine, LiveSnapshot};
 use crate::indicators::{SetupVerdict, TrendDir};
 use crate::mt5::AccountTrade;
 use crate::sound::{self, SoundKind};
+use crate::order_math::Level;
+use crate::ui::chart::ChartFocus;
 use crate::ui::theme;
 use crate::ui::widgets::{self, card_frame, tinted_frame};
 use chrono::{FixedOffset, TimeZone, Utc};
@@ -105,6 +107,15 @@ impl CockpitState {
         self.close_unlocked = false;
     }
 
+    /// A ticket amount from a dragged preview line on the chart: that band turns on.
+    pub fn set_amount(&mut self, level: Level, dollars: f64) {
+        let text = format!("{dollars:.0}");
+        match level {
+            Level::Target => (self.use_tp, self.tp_str) = (true, text),
+            Level::Stop => (self.use_sl, self.sl_str) = (true, text),
+        }
+    }
+
     /// Brings the shared settings draft in line with the live config (call every frame).
     pub fn sync_draft(&mut self, snap: &LiveSnapshot) {
         self.draft
@@ -132,10 +143,11 @@ fn live_pos_profit(p: &AccountTrade, snap: &LiveSnapshot) -> f64 {
 
 /// The body of the right panel's active tab. The shell draws the tab bar and scrolls this
 /// inside a fixed slot.
-pub fn render_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) {
+/// `focus` is the chart's selection: History rows set it (C2.23).
+pub fn render_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState, focus: &mut Option<ChartFocus>) {
     match state.tab {
         DeskTab::Trade => render_trade_tab(ui, engine, snap, state),
-        DeskTab::History => render_history_tab(ui, engine, snap),
+        DeskTab::History => render_history_tab(ui, engine, snap, focus),
         DeskTab::Guard => render_guard_tab(ui, engine, snap, state),
         DeskTab::Market => render_market_tab(ui, snap),
         DeskTab::News => render_news_tab(ui, snap),
@@ -531,7 +543,9 @@ fn render_trade_tab(
 
 /// The Orders dock's body: open positions with closing and stop controls (as they were in the
 /// Trade tab; Phase 6 rebuilds the rows).
-pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) {
+/// The Orders dock's body. A click on a row selects that order on the chart (C2.21), again
+/// clears it.
+pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState, focus: &mut Option<ChartFocus>) {
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         let positions = snap
@@ -640,7 +654,10 @@ pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsho
                 let pl = live_pos_profit(p, snap) + p.swap;
                 let held = (now - p.time_utc).max(0);
                 let overheld = warn_s > 0 && held >= warn_s && pl < 0.0;
-                let border = if overheld {
+                let selected = *focus == Some(ChartFocus::Order(p.ticket));
+                let border = if selected {
+                    theme::GOLD
+                } else if overheld {
                     theme::DOWN
                 } else if sell {
                     theme::DOWN.gamma_multiply(0.4)
@@ -648,7 +665,7 @@ pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsho
                     theme::UP.gamma_multiply(0.4)
                 };
 
-                tinted_frame(theme::BG_BASE, border).show(ui, |ui| {
+                let row = ui.scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| tinted_frame(theme::BG_BASE, border).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         widgets::pill(
@@ -731,7 +748,10 @@ pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsho
                             }
                         });
                     });
-                });
+                }));
+                if row.response.on_hover_text("Show this order on the chart").clicked() {
+                    ChartFocus::toggle(focus, ChartFocus::Order(p.ticket));
+                }
                 ui.add_space(4.0);
             }
         }
@@ -995,7 +1015,8 @@ fn progress_row(ui: &mut egui::Ui, label: &str, pct: f64, color: Color32) {
     ui.add_space(3.0);
 }
 
-fn render_history_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) {
+/// A click on a closed trade shows it on the chart (C2.23, E4.6); again clears it.
+fn render_history_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, focus: &mut Option<ChartFocus>) {
     ui.horizontal(|ui| {
         for (days, lbl) in [(1, "Today"), (7, "7 Days"), (30, "30 Days")] {
             let active = snap.history_days == days;
@@ -1070,7 +1091,11 @@ fn render_history_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsh
                 .single()
                 .map(|d| d.format("%m-%d %H:%M").to_string())
                 .unwrap_or_default();
-            ui.horizontal(|ui| {
+            let selected = *focus == Some(ChartFocus::Closed(t.position));
+            let row = ui.scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| ui.horizontal(|ui| {
+                if selected {
+                    ui.painter().rect_filled(ui.max_rect(), 3.0, theme::GOLD_BG);
+                }
                 ui.label(
                     RichText::new(if sell { "S" } else { "B" })
                         .monospace()
@@ -1089,7 +1114,10 @@ fn render_history_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsh
                             .color(if t.net >= 0.0 { theme::UP } else { theme::DOWN }),
                     );
                 });
-            });
+            }));
+            if row.response.on_hover_text("Show this trade on the chart").clicked() {
+                ChartFocus::toggle(focus, ChartFocus::Closed(t.position));
+            }
         }
     });
 }

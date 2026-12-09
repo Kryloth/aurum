@@ -1,88 +1,126 @@
 //! Chart overlays: everything drawn on the plot besides the candles, volume, grid, price tags
 //! and crosshair. Each overlay reads one `ChartFrame` (geometry, transforms, data, painters,
-//! pointer; see `chart::frame`). `render_chart` calls the three passes below in order; a new
-//! overlay adds its call to the pass it belongs to.
+//! pointer, and the chart's selections; see `chart::frame`). `render_chart` calls `interact`
+//! first (so this frame's drag is drawn where the pointer is), then `paint_under` and
+//! `paint_over`; a new overlay adds its call to the pass it belongs to.
 //!
-//! `legacy` holds today's overlays carried over unchanged; Phase 3 and 4 replace them.
+//! - `sessions`: city sessions, overlaps, captions, the "Now" chip (C2.17).
+//! - `series`: EMA 20/50, the 15m EMA on 1m/5m, VWAP (C2.8).
+//! - `levels`: yesterday's and today's high and low (C2.7).
+//! - `day`: day and week shading with the AVG fit, channel, waves and readout card
+//!   (C2.18-C2.19); maths in `dayfit`.
+//! - `orders`: order lines, the selected order's ladder and zone, a closed trade, the ticket
+//!   preview and the draggable target and stop grips (C2.20-C2.23); the lines as data in
+//!   `order_lines`.
+//! - `news`: today's news markers and banner, carried over until Phase 4 replaces them.
 
-mod legacy;
+pub mod day;
+pub mod dayfit;
+mod draw;
+mod levels;
+mod news;
+pub mod order_lines;
+mod orders;
+pub mod sessions;
+mod series;
 
-pub use legacy::OrderPreview;
+pub use day::ChartSpan;
+pub use order_lines::{Grip, OrderPreview};
 
+use crate::order_math::Level;
 use crate::ui::chart::frame::ChartFrame;
 
-/// What overlays keep from one frame to the next (a TP/SL grip being dragged, say). Lives in
-/// `ChartState::overlay_state`; `interact` gets it mutably every frame. An overlay that needs
-/// state adds its field here.
+/// What the Orders dock or History selected for the chart (C2.21-C2.23). One at a time:
+/// selecting an order clears a closed trade and the other way round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartFocus {
+    /// An open position or pending order, by ticket.
+    Order(i64),
+    /// A closed trade from History, by position id.
+    Closed(i64),
+}
+
+impl ChartFocus {
+    /// A row click: selects `pick`, or clears it when it is already selected.
+    pub fn toggle(slot: &mut Option<ChartFocus>, pick: ChartFocus) {
+        *slot = if *slot == Some(pick) { None } else { Some(pick) };
+    }
+}
+
+/// A grip being dragged: the line, where it would land now, and how far above the pointer the
+/// line was grabbed (so it does not jump to the pointer); or a drag that Esc cancelled, which
+/// ends with the pointer's release.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Drag {
+    Line { grip: Grip, price: f64, grab: f64 },
+    Cancelled,
+}
+
+/// What overlays keep from one frame to the next. Lives in `ChartState::overlay_state`;
+/// `interact` gets it mutably every frame.
 #[derive(Debug, Default)]
 pub struct OverlayState {
-    /// The test overlay's drag (see `probe`).
-    #[cfg(test)]
-    pub probe: Option<probe::Probe>,
+    pub drag: Option<Drag>,
+    /// Where each grip's tag was this frame (tests drag them).
+    pub grips: Vec<(Grip, egui::Rect)>,
 }
 
-/// What an overlay asks the app to do. `render_chart` returns it in `ChartOutput::action`; the
-/// shell turns it into the engine call.
+impl OverlayState {
+    /// True while a line is held, so Esc goes to the drag (it cancels it) before anything else.
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// The grip being dragged and where it is now.
+    pub fn dragged(&self) -> Option<(&Grip, f64)> {
+        match &self.drag {
+            Some(Drag::Line { grip, price, .. }) => Some((grip, *price)),
+            _ => None,
+        }
+    }
+}
+
+/// What an overlay asks the app to do. `render_chart` handles the ones that only touch the
+/// chart (`ClearSpan`) and passes the rest out in `ChartOutput::action`; the shell turns those
+/// into engine calls or ticket edits.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartAction {
-    /// Move a position's stop and target (`Engine::set_position_sltp`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "Phase 3's draggable TP/SL lines produce it"))]
-    SetPositionSltp { ticket: i64, sl: Option<f64>, tp: Option<f64> },
+    /// Move the target or stop of these positions to one price (`Engine::set_position_sltp`
+    /// for each; `None` keeps that level).
+    SetPositionSltp { tickets: Vec<i64>, sl: Option<f64>, tp: Option<f64> },
+    /// The ticket's target or stop amount, in whole dollars, from a dragged preview line.
+    SetTicketAmount { level: Level, dollars: f64 },
+    /// A drop the broker would refuse snapped back; say why.
+    Refused(String),
+    /// The readout card's close button: drop the day shading.
+    ClearSpan,
 }
 
-/// Behind the volume and candles, over the grid: shading and reference levels.
+/// Behind the volume and candles, over the grid: shading.
 pub fn paint_under(f: &ChartFrame) {
-    legacy::sessions(f);
-    legacy::levels(f);
+    sessions::paint_bands(f);
+    day::paint_shade(f);
+    orders::paint_zone(f);
 }
 
-/// Over the candles, under the price tags, crosshair and HUD: series and order lines.
-pub fn paint_over(f: &ChartFrame, preview: Option<&OrderPreview>) {
-    legacy::emas(f);
-    legacy::vwap(f);
-    legacy::positions(f);
-    legacy::preview(f, preview);
-    legacy::news(f);
+/// Over the candles, under the price tags, crosshair and HUD: series, levels, order lines,
+/// captions and cards.
+pub fn paint_over(f: &ChartFrame, state: &OverlayState) {
+    series::paint(f);
+    levels::paint(f);
+    day::paint_fit(f);
+    orders::paint_lines(f, state);
+    sessions::paint_captions(f);
+    news::paint(f);
+    day::paint_readout(f);
 }
 
 /// Pointer input for overlays, called after the chart registered its own responses, so a rect
 /// an overlay registers here (`ui.interact`) takes the pointer before the chart's pan and
 /// zoom. Drag state goes in `state`; what the overlay wants done (at most one action a frame)
-/// is returned. Nothing takes input yet; Phase 3's draggable stop and target grips start here.
+/// is returned.
 pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> Option<ChartAction> {
-    #[cfg(test)]
-    if let Some(action) = probe::interact(ui, f, state) {
-        return Some(action);
-    }
-    let _ = (ui, f, state);
-    None
-}
-
-/// A test-only overlay that uses the interface as Phase 3's TP/SL grips will: a grip whose drag
-/// is kept in `OverlayState` across frames and which, on release, asks to move ticket 7's stop
-/// to the price under the pointer.
-#[cfg(test)]
-pub mod probe {
-    use super::{ChartAction, ChartFrame, OverlayState};
-    use egui::{Rect, Sense};
-
-    #[derive(Debug)]
-    pub struct Probe {
-        pub grip: Rect,
-        /// The price under the pointer while the grip is dragged.
-        pub dragging_to: Option<f64>,
-    }
-
-    pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> Option<ChartAction> {
-        let probe = state.probe.as_mut()?;
-        let resp = ui.interact(probe.grip, egui::Id::new("probe_grip"), Sense::drag());
-        if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
-            probe.dragging_to = Some(f.price_at(p.y));
-        }
-        if resp.drag_stopped() {
-            let sl = probe.dragging_to.take();
-            return Some(ChartAction::SetPositionSltp { ticket: 7, sl, tp: None });
-        }
-        None
-    }
+    let card = day::interact(ui, f);
+    let grips = orders::interact(ui, f, state);
+    card.or(grips)
 }

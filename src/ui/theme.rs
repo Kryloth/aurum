@@ -52,6 +52,11 @@ pub const EMA20: Color32 = Color32::from_rgb(0x4e, 0xa8, 0xde);
 pub const EMA50: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x3e);
 /// VWAP keeps the old violet; the design names no colour for it.
 pub const VWAP: Color32 = Color32::from_rgb(0xb3, 0x8b, 0xf5);
+/// Target (TP) lines on the chart: the old app's sky (C2.20). Stops use `WARNING`.
+pub const TARGET: Color32 = Color32::from_rgb(0x7d, 0xd3, 0xfc);
+/// Yesterday's and today's high and low lines: the old app's pink and green (C2.7).
+pub const LEVEL_HIGH: Color32 = Color32::from_rgb(0xfc, 0xa5, 0xa5);
+pub const LEVEL_LOW: Color32 = Color32::from_rgb(0x86, 0xef, 0xac);
 pub const NEWS_BIG: Color32 = Color32::from_rgb(0xa8, 0x55, 0xf7);
 pub const NEWS_MEDIUM: Color32 = Color32::from_rgb(0xfa, 0xcc, 0x15);
 /// Trading sessions (the old app's colours, C2.17).
@@ -242,7 +247,6 @@ pub fn fmt_price(v: f64) -> String {
 }
 
 /// An order level (entry, TP, SL), 3 dp as the old app: `3,773.460`.
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn fmt_level(v: f64) -> String {
     fmt_number(v, 3, Sign::NegativeOnly, "")
 }

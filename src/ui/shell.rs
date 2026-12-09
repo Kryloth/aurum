@@ -158,7 +158,8 @@ impl Shell {
         if ctx.wants_keyboard_input() {
             return;
         }
-        if widgets::handle_escape(ctx) == Escape::Unhandled {
+        // Esc during a line drag belongs to the chart, which cancels the drag.
+        if !self.chart.overlay_state.is_dragging() && widgets::handle_escape(ctx) == Escape::Unhandled {
             self.cockpit.disarm();
         }
         ctx.input(|i| {
@@ -194,7 +195,7 @@ impl Shell {
                 .show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(theme::SPACE_M as i8)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
-                        cockpit::render_tab(ui, engine, snap, &mut self.cockpit);
+                        cockpit::render_tab(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus);
                     });
                 });
         });
@@ -237,16 +238,25 @@ impl Shell {
                 let plot = ui.max_rect();
                 SlotRegistry::record(ui.ctx(), "chart.plot", plot);
                 let out = chart::render_chart(ui, &mut self.chart, snap, &candles, preview.as_ref());
+                // Both refused in demo mode, which has all its bars already.
                 if out.wants_older {
-                    // Refused in demo mode, which has all its bars already.
                     let _ = engine.load_older(&self.chart.tf);
                 }
+                if let Some((from, to)) = out.wants_range {
+                    let _ = engine.ensure_range(&self.chart.tf, from, to);
+                }
                 match out.action {
-                    // The engine reports the result in a notice (refused in demo mode).
-                    Some(chart::ChartAction::SetPositionSltp { ticket, sl, tp }) => {
-                        let _ = engine.set_position_sltp(ticket, sl, tp);
+                    // A dragged target or stop: the engine reports each result in a notice
+                    // (refused in demo mode). Moving stops is allowed while trading is locked.
+                    Some(chart::ChartAction::SetPositionSltp { tickets, sl, tp }) => {
+                        for ticket in tickets {
+                            let _ = engine.set_position_sltp(ticket, sl, tp);
+                        }
                     }
-                    None => {}
+                    Some(chart::ChartAction::SetTicketAmount { level, dollars }) => self.cockpit.set_amount(level, dollars),
+                    Some(chart::ChartAction::Refused(why)) => engine.set_notice(why, true),
+                    // Handled inside the chart.
+                    Some(chart::ChartAction::ClearSpan) | None => {}
                 }
                 toast(ui.ctx(), engine, snap, plot);
             });
@@ -255,10 +265,10 @@ impl Shell {
     fn order_preview(&self) -> Option<OrderPreview> {
         let c = &self.cockpit;
         c.ticket_armed.then(|| OrderPreview {
-            side_buy: c.side_buy,
+            buy: c.side_buy,
             lots: c.lots_str.trim().parse::<f64>().unwrap_or(0.05),
-            tp_pts: if c.use_tp { c.tp_str.trim().parse::<f64>().ok() } else { None },
-            sl_pts: if c.use_sl { c.sl_str.trim().parse::<f64>().ok() } else { None },
+            target_usd: if c.use_tp { c.tp_str.trim().parse::<f64>().ok() } else { None },
+            stop_usd: if c.use_sl { c.sl_str.trim().parse::<f64>().ok() } else { None },
         })
     }
 
@@ -284,7 +294,7 @@ impl Shell {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(theme::SPACE_S as i8)).show(ui, |ui| match self.dock_tab {
-                        DockTab::Orders => cockpit::render_orders(ui, engine, snap, &mut self.cockpit),
+                        DockTab::Orders => cockpit::render_orders(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus),
                         DockTab::ReleaseDesk => {
                             ui.add_space(theme::SPACE_M);
                             ui.label(
@@ -605,6 +615,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    fn window() -> (Arc<Engine>, Shell, Harness) {
+        let engine = demo::engine(DemoState::Normal, NOW);
+        let mut shell = Shell::new(UiState::default(), None);
+        let mut h = Harness::new(Vec2::new(1520.0, 920.0));
+        for _ in 0..2 {
+            h.run(Vec::new(), |ctx| shell.show(ctx, &engine));
+        }
+        (engine, shell, h)
+    }
+
+    #[test]
+    fn the_a_key_returns_the_price_scale_to_auto() {
+        let (engine, mut shell, mut h) = window();
+        shell.chart.price = crate::ui::chart::scale::PriceScale::Manual { lo: 3700.0, hi: 3800.0 };
+        h.run(vec![key(egui::Key::A)], |ctx| shell.show(ctx, &engine));
+        assert!(shell.chart.price.is_auto());
+    }
+
+    #[test]
+    fn go_to_latest_returns_to_the_newest_bars_keeping_the_zoom() {
+        let (engine, mut shell, mut h) = window();
+        shell.chart.time = crate::ui::chart::scale::TimeScale { bar_spacing: 11.0, right_offset: -500.0 };
+        let at = SlotRegistry::current(&h.ctx).get("chart.toolbar.latest").expect("the button's rect").center();
+        for events in [vec![egui::Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]] {
+            h.run(events, |ctx| shell.show(ctx, &engine));
+        }
+        assert_eq!(shell.chart.time, crate::ui::chart::scale::TimeScale { bar_spacing: 11.0, right_offset: 8.0 });
+    }
+
+    #[test]
+    fn esc_during_a_line_drag_leaves_the_ticket_armed() {
+        let (engine, mut shell, mut h) = window();
+        shell.cockpit.ticket_armed = true;
+        shell.chart.overlay_state.drag = Some(crate::ui::chart::overlays::Drag::Cancelled);
+        h.run(vec![key(egui::Key::Escape)], |ctx| shell.show(ctx, &engine));
+        assert!(shell.cockpit.ticket_armed, "Esc went to the drag");
+        h.run(vec![key(egui::Key::Escape)], |ctx| shell.show(ctx, &engine));
+        assert!(!shell.cockpit.ticket_armed, "with no drag, Esc disarms");
     }
 
     #[test]

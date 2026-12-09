@@ -130,11 +130,13 @@ fn trade(ticket: i64, side: &str, kind: &str, volume: f64, price: f64, sl: f64, 
 
 /// Open positions and pending orders. `positions(now, 8)` gives eight positions.
 pub fn positions(now: i64, count: usize) -> Vec<AccountTrade> {
+    // The first two share their target and stop (as a batch from the ticket does), so the
+    // chart merges them into one line each; the sell has no stop.
     let templates = [
-        ("buy", 0.05, 3768.20, 3761.20, 3769.20, 7 * 60, "aurum"),
-        ("buy", 0.05, 3775.10, 3768.10, 3776.10, 4 * 60, "aurum"),
-        ("sell", 0.03, 3779.85, 0.0, 3774.85, 26 * 60, "phone"),
-        ("buy", 0.02, 3771.40, 3764.40, 3772.40, 95, "aurum"),
+        ("buy", 0.05, 3770.20, 3763.20, 3775.20, 7 * 60, "aurum"),
+        ("buy", 0.05, 3771.00, 3763.20, 3775.20, 4 * 60, "aurum"),
+        ("sell", 0.03, 3779.85, 0.0, 3769.85, 26 * 60, "phone"),
+        ("buy", 0.02, 3771.40, 3764.40, 3778.40, 95, "aurum"),
     ];
     (0..count)
         .map(|i| {
@@ -152,8 +154,9 @@ fn pending_orders(now: i64) -> Vec<AccountTrade> {
     ]
 }
 
-/// Closed trades over the last 7 days, newest first.
-fn history(now: i64) -> Vec<ClosedTrade> {
+/// Closed trades over the last 7 days, newest first, entered at the M1 close of their bar (so
+/// the chart shows them on their candles).
+fn history(now: i64, m1: &[Candle]) -> Vec<ClosedTrade> {
     let mut rng = Lcg(77);
     (0..14)
         .map(|i| {
@@ -161,7 +164,9 @@ fn history(now: i64) -> Vec<ClosedTrade> {
             let held = [6, 40, 95, 150, 260, 600, 1500][i % 7] + (rng.next() * 4.0) as i64;
             let sell = i % 3 == 1;
             let volume = [0.05, 0.03, 0.02][i % 3];
-            let open_price = BID - 12.0 + rng.next() * 24.0;
+            let random_price = BID - 12.0 + rng.next() * 24.0;
+            let open_utc = close_utc - held;
+            let open_price = m1.iter().rev().find(|b| b.time <= open_utc).map_or(random_price, |b| b.close);
             // Three of every five trades win (about 60%), with uneven sizes.
             let moved = if i % 5 == 1 || i % 5 == 3 { -(0.6 + rng.next() * 3.0) } else { 0.4 + rng.next() * 3.0 };
             let close_price = if sell { open_price - moved } else { open_price + moved };
@@ -174,7 +179,7 @@ fn history(now: i64) -> Vec<ClosedTrade> {
                 volume,
                 open_price,
                 close_price,
-                open_utc: close_utc - held,
+                open_utc,
                 close_utc,
                 net,
                 costs,
@@ -376,7 +381,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         day_start,
         Some(80),
     );
-    let history_trades = history(now);
+    let history_trades = history(now, &tf("M1"));
     let history_stats = Some(analyze_history(&history_trades, &tf("M15")));
 
     LiveSnapshot {

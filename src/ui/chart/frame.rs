@@ -17,6 +17,7 @@ use crate::candles::LiveBar;
 use crate::config::ChartOverlays;
 use crate::db::Candle;
 use crate::engine::LiveSnapshot;
+use crate::ui::chart::overlays::{ChartFocus, ChartSpan, OrderPreview};
 use crate::ui::chart::scale::{PriceMap, TimeScale};
 use crate::ui::theme;
 use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Vec2};
@@ -74,6 +75,26 @@ impl<'a> BarView<'a> {
         self.index_at_or_before(t).filter(|&i| t < self.get(i).time + bar_secs)
     }
 
+    /// Where UTC time `t` falls on the logical axis, in bar units from the left edge of bar 0
+    /// (so bar `i` spans `i - 0.5 .. i + 0.5`): proportionally inside its bar, at the end of the
+    /// bar before a gap (weekend), and one bar per `bar_secs` before the first bar and past the
+    /// last (future slots). 0 with no bars.
+    pub fn position_of_time(&self, t: i64, bar_secs: i64) -> f32 {
+        let n = self.len();
+        if n == 0 {
+            return 0.0;
+        }
+        let secs = bar_secs.max(1) as f32;
+        match self.index_at_or_before(t) {
+            None => -0.5 - (self.get(0).time - t) as f32 / secs,
+            Some(i) => {
+                let frac = (t - self.get(i).time) as f32 / secs;
+                let frac = if i + 1 == n { frac } else { frac.min(1.0) };
+                i as f32 - 0.5 + frac
+            }
+        }
+    }
+
     pub fn closes(&self) -> Vec<f64> {
         (0..self.len()).map(|i| self.get(i).close).collect()
     }
@@ -97,6 +118,12 @@ pub struct ChartFrame<'a> {
     pub hover: Option<Pos2>,
     pub snap: &'a LiveSnapshot,
     pub overlays: &'a ChartOverlays,
+    /// The time this frame is drawn for (UTC seconds).
+    pub now: i64,
+    /// What the dock or History selected, the shaded span, the armed ticket's preview.
+    pub focus: Option<ChartFocus>,
+    pub span: Option<&'a ChartSpan>,
+    pub preview: Option<&'a OrderPreview>,
     pub tz_offset_secs: i64,
     /// EMA 20 / 50 of the chart timeframe, one value per bar (live bar included).
     pub ema20: &'a [f64],
@@ -144,25 +171,12 @@ impl ChartFrame<'_> {
         }
     }
 
-    /// Screen x of UTC time `t`: proportionally inside its bar, at the end of the bar before a
-    /// gap (weekend), and extended at one bar per `bar_secs` before the first bar and into the
-    /// future slots.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Phase 3 places sessions and order zones with it"))]
+    /// Screen x of UTC time `t` (see `BarView::position_of_time`).
     pub fn x_of_time(&self, t: i64) -> f32 {
-        let s = self.time.bar_spacing;
-        let n = self.bars.len();
-        if n == 0 {
+        if self.bars.is_empty() {
             return self.plot.right();
         }
-        let secs = self.bar_secs as f32;
-        match self.bars.index_at_or_before(t) {
-            None => self.x(0.0) - s * 0.5 - s * (self.bars.get(0).time - t) as f32 / secs,
-            Some(i) => {
-                let frac = (t - self.bars.get(i).time) as f32 / secs;
-                let frac = if i + 1 == n { frac } else { frac.min(1.0) };
-                self.x(i as f32) - s * 0.5 + s * frac
-            }
-        }
+        self.x(self.bars.position_of_time(t, self.bar_secs))
     }
 
     /// A price tag on the axis at `y` (clamped inside the axis), like the last-price tag.
@@ -231,6 +245,10 @@ mod tests {
             hover: None,
             snap: &snap,
             overlays: &overlays,
+            now: 0,
+            focus: None,
+            span: None,
+            preview: None,
             tz_offset_secs: 0,
             ema20: &[],
             ema50: &[],

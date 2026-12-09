@@ -117,7 +117,9 @@ pub fn render_toolbar(ui: &mut egui::Ui, chart: &mut ChartState, snap: &LiveSnap
         ui.add_space(theme::SPACE_M);
         toggle_chip(ui, "Legend", &mut o.show_legend, theme::TEXT_SECONDARY);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Go to latest").on_hover_text("Back to the newest candles (double-click the chart)").clicked() {
+            let latest = ui.button("Go to latest").on_hover_text("Back to the newest candles (double-click the chart)");
+            widgets::SlotRegistry::record(ui.ctx(), "chart.toolbar.latest", latest.rect);
+            if latest.clicked() {
                 chart.go_to_latest();
             }
         });

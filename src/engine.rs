@@ -600,7 +600,6 @@ impl Engine {
 
     /// Asks for every bar of `tf` from `from` (UTC seconds) up to the loaded ones, so a span
     /// ending at `to` can be drawn (at most 20,000 bars). Answered in the background.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Phase 3 calls it for day shading and closed-trade focus"))]
     pub fn ensure_range(&self, tf: &str, from: i64, to: i64) -> Result<(), String> {
         self.ensure_live()?;
         let generation = self.candles.lock().generation(tf);

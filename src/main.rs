@@ -11,6 +11,8 @@ mod indicators;
 mod mcp;
 mod mt5;
 mod news;
+mod order_math;
+mod sessions;
 mod sound;
 mod ui;
 
@@ -97,6 +99,23 @@ struct DemoChart {
     price: Option<(f64, f64)>,
     /// Pointer position `x:y` in window points (the crosshair and HUD follow it).
     pointer: Option<(f32, f32)>,
+    /// `focus=order` selects the first open position, `focus=closed` the newest closed trade.
+    focus: Option<DemoFocus>,
+    /// `span=today|week|yesterday` shades that span.
+    span: Option<DemoSpan>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DemoFocus {
+    Order,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DemoSpan {
+    Today,
+    Week,
+    Yesterday,
 }
 
 impl DemoChart {
@@ -120,6 +139,21 @@ impl DemoChart {
                     out.price = Some((lo, hi));
                 }
                 "pointer" => out.pointer = Some(pair(v).map(|(x, y)| (x as f32, y as f32))?),
+                "focus" => {
+                    out.focus = Some(match v {
+                        "order" => DemoFocus::Order,
+                        "closed" => DemoFocus::Closed,
+                        _ => return Err(format!("focus={v}: use order or closed")),
+                    })
+                }
+                "span" => {
+                    out.span = Some(match v {
+                        "today" => DemoSpan::Today,
+                        "week" => DemoSpan::Week,
+                        "yesterday" => DemoSpan::Yesterday,
+                        _ => return Err(format!("span={v}: use today, week or yesterday")),
+                    })
+                }
                 other => return Err(format!("unknown key {other}")),
             }
         }
@@ -176,6 +210,12 @@ impl eframe::App for AurumApp {
         self.shell.show(ctx, &self.engine);
     }
 
+    /// Demo runs keep nothing between runs (panel sizes, scroll positions), so every screenshot
+    /// starts from the same layout.
+    fn persist_egui_memory(&self) -> bool {
+        !self.engine.is_demo()
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.shell.flush_ui_state(&self.engine);
     }
@@ -219,15 +259,29 @@ fn main() -> eframe::Result<()> {
     let mut shell = Shell::new(ui_state, args.demo_open);
     if let Some(view) = args.demo_chart {
         let candles = engine.select_timeframe(&shell.chart.tf);
-        let time = ui::chart::scale::TimeScale {
-            bar_spacing: view.spacing.unwrap_or(6.0),
-            right_offset: view.offset.unwrap_or(ui::chart::scale::LATEST_RIGHT_OFFSET),
+        if view.spacing.is_some() || view.offset.is_some() || view.price.is_some() {
+            let time = ui::chart::scale::TimeScale {
+                bar_spacing: view.spacing.unwrap_or(6.0),
+                right_offset: view.offset.unwrap_or(ui::chart::scale::LATEST_RIGHT_OFFSET),
+            };
+            let price = match view.price {
+                Some((lo, hi)) => ui::chart::scale::PriceScale::Manual { lo, hi },
+                None => ui::chart::scale::PriceScale::Auto,
+            };
+            shell.chart.set_view(time, price, &candles);
+        }
+        let snap = engine.state.read().clone();
+        shell.chart.focus = match view.focus {
+            Some(DemoFocus::Order) => snap.desk.as_ref().and_then(|d| d.positions.first()).map(|p| ui::chart::ChartFocus::Order(p.ticket)),
+            Some(DemoFocus::Closed) => snap.history_trades.first().map(|c| ui::chart::ChartFocus::Closed(c.position)),
+            None => None,
         };
-        let price = match view.price {
-            Some((lo, hi)) => ui::chart::scale::PriceScale::Manual { lo, hi },
-            None => ui::chart::scale::PriceScale::Auto,
-        };
-        shell.chart.set_view(time, price, &candles);
+        let (now, tz) = (chrono::Utc::now().timestamp(), snap.config.timezone_offset_mins);
+        shell.chart.span = view.span.map(|s| match s {
+            DemoSpan::Today => ui::chart::ChartSpan::today(now, tz),
+            DemoSpan::Week => ui::chart::ChartSpan::this_week(now, tz),
+            DemoSpan::Yesterday => ui::chart::ChartSpan::yesterday(now, tz),
+        });
     }
     let demo_pointer = args.demo_chart.and_then(|v| v.pointer).map(|(x, y)| egui::pos2(x, y));
     let title = if engine.is_demo() { "Aurum — Gold Trading Desk (demo)" } else { "Aurum — Gold Trading Desk" };
@@ -255,6 +309,10 @@ fn main() -> eframe::Result<()> {
         title,
         options,
         Box::new(move |cc| {
+            if engine.is_demo() {
+                // Forget what an earlier demo run left in eframe's storage.
+                cc.egui_ctx.memory_mut(|m| *m = egui::Memory::default());
+            }
             ui::fonts::install(&cc.egui_ctx);
             ui::theme::apply_theme(&cc.egui_ctx);
             Ok(Box::new(AurumApp {
@@ -316,7 +374,18 @@ mod tests {
         assert_eq!(a.demo, Some(DemoState::Normal));
         assert_eq!(
             a.demo_chart,
-            Some(DemoChart { spacing: Some(12.0), offset: Some(-300.0), price: Some((3760.0, 3790.5)), pointer: Some((600.0, 400.0)) })
+            Some(DemoChart {
+                spacing: Some(12.0),
+                offset: Some(-300.0),
+                price: Some((3760.0, 3790.5)),
+                pointer: Some((600.0, 400.0)),
+                focus: None,
+                span: None
+            })
         );
+        let a = parse(&["--demo-chart", "focus=closed,span=week"]).unwrap().demo_chart.unwrap();
+        assert_eq!((a.focus, a.span), (Some(DemoFocus::Closed), Some(DemoSpan::Week)));
+        assert!(parse(&["--demo-chart", "focus=everything"]).is_err());
+        assert!(parse(&["--demo-chart", "span=month"]).is_err());
     }
 }

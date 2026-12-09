@@ -17,7 +17,7 @@ pub mod scale;
 pub mod ticks;
 mod toolbar;
 
-pub use overlays::{ChartAction, OrderPreview};
+pub use overlays::{ChartAction, ChartFocus, ChartSpan, OrderPreview};
 pub use toolbar::{render_legend, render_toolbar, CHART_POPOVERS};
 
 use crate::candles::{live_bar, tf_seconds, ChartCandles};
@@ -61,6 +61,16 @@ pub struct ChartState {
     older_asked: Option<(String, u64, i64)>,
     /// What the overlays keep between frames (`overlays::interact`).
     pub overlay_state: overlays::OverlayState,
+    /// The order or closed trade the dock or History selected (C2.21-C2.23).
+    pub focus: Option<ChartFocus>,
+    /// The day or week being shaded (C2.18).
+    pub span: Option<ChartSpan>,
+    /// The focus or span the view was last zoomed to, so each zooms the view once per
+    /// timeframe; and the range last asked of the engine for it.
+    zoomed_to: Option<String>,
+    range_asked: Option<(String, u64, i64, i64)>,
+    /// The newest bar of the data last drawn, to tell how many bars arrived since.
+    newest: Option<(String, u64, i64)>,
 }
 
 impl Default for ChartState {
@@ -73,6 +83,11 @@ impl Default for ChartState {
             view_for: None,
             older_asked: None,
             overlay_state: overlays::OverlayState::default(),
+            focus: None,
+            span: None,
+            zoomed_to: None,
+            range_asked: None,
+            newest: None,
         }
     }
 }
@@ -104,6 +119,9 @@ pub struct ChartOutput {
     pub wants_older: bool,
     /// An overlay asked for this (a dragged stop released, say): make the engine call.
     pub action: Option<ChartAction>,
+    /// The focused trade or shaded span needs bars from `.0` to `.1` (UTC seconds) that are
+    /// not loaded: ask the engine (`ensure_range`).
+    pub wants_range: Option<(i64, i64)>,
 }
 
 /// Draws the chart in all the space `ui` has, from `data` (the snapshot's chart candles, or a
@@ -115,6 +133,7 @@ pub fn render_chart(
     data: &ChartCandles,
     preview: Option<&OrderPreview>,
 ) -> ChartOutput {
+    let now = chrono::Utc::now().timestamp();
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
     let plot = Rect::from_min_max(
@@ -169,6 +188,16 @@ pub fn render_chart(
     let n = bars.len();
     let last = (n - 1) as f32;
     let width = plot.width();
+    // Bars that arrived since the last frame: the view follows them only while the newest bar
+    // is on screen.
+    let newest = (chart.tf.clone(), data.generation, bars.get(n - 1).time);
+    if let Some((tf, generation, before)) = &chart.newest {
+        if (tf, *generation) == (&newest.0, newest.1) && newest.2 > *before {
+            chart.time.on_new_bars((n - 1) - bars.index_at_or_before(*before).unwrap_or(n - 1));
+        }
+    }
+    chart.newest = Some(newest);
+    let wants_range = zoom_to_selection(chart, snap, &bars, bar_secs, data, now, width);
     let pointer = ui.input(|i| i.pointer.hover_pos());
     if plot_resp.dragged() {
         let d = plot_resp.drag_delta();
@@ -250,6 +279,10 @@ pub fn render_chart(
         hover: pointer.filter(|p| plot.contains(*p)),
         snap,
         overlays: &chart.overlays,
+        now,
+        focus: chart.focus,
+        span: chart.span.as_ref(),
+        preview,
         tz_offset_secs: snap.config.timezone_offset_mins as i64 * 60,
         ema20: &ema20,
         ema50: &ema50,
@@ -257,11 +290,11 @@ pub fn render_chart(
         axis_painter: painter.with_clip_rect(price_axis),
     };
 
+    let action = overlays::interact(ui, &f, &mut chart.overlay_state);
     let time_ticks = grid(&f, first_slot, last_slot);
     overlays::paint_under(&f);
     volume_and_candles(&f);
-    overlays::paint_over(&f, preview);
-    let action = overlays::interact(ui, &f, &mut chart.overlay_state);
+    overlays::paint_over(&f, &chart.overlay_state);
     axis_labels(&f, &painter, &time_ticks);
     price_tags(&f);
     let hud_bar = crosshair(&f, &painter);
@@ -277,7 +310,59 @@ pub fn render_chart(
     if wants_older {
         chart.older_asked = Some(ask_key);
     }
-    ChartOutput { wants_older, action }
+    // The readout card's close button only touches the chart.
+    let action = match action {
+        Some(ChartAction::ClearSpan) => {
+            chart.span = None;
+            None
+        }
+        other => other,
+    };
+    ChartOutput { wants_older, action, wants_range }
+}
+
+/// Zooms the view once (per timeframe) onto the focused closed trade (C2.23: its candles with a
+/// pad of 6 bars or 20%) or else the shaded span (C2.18: 4 bars or 6%), once their candles are
+/// loaded. Returns the range to load when they are not.
+fn zoom_to_selection(
+    chart: &mut ChartState,
+    snap: &LiveSnapshot,
+    bars: &BarView,
+    bar_secs: i64,
+    data: &ChartCandles,
+    now: i64,
+    width: f32,
+) -> Option<(i64, i64)> {
+    let closed = match chart.focus {
+        Some(ChartFocus::Closed(id)) => snap.history_trades.iter().find(|c| c.position == id),
+        _ => None,
+    };
+    let (key, from, to, is_trade) = match (closed, &chart.span) {
+        (Some(c), _) => (format!("{}:closed:{}", chart.tf, c.position), c.open_utc, c.close_utc, true),
+        (None, Some(span)) => (format!("{}:span:{}", chart.tf, span.key()), span.start, span.end.min(now), false),
+        (None, None) => {
+            chart.zoomed_to = None;
+            return None;
+        }
+    };
+    if chart.zoomed_to.as_deref() == Some(key.as_str()) {
+        return None;
+    }
+    if bars.get(0).time > from && !data.older_exhausted {
+        let ask = (chart.tf.clone(), data.generation, from, to);
+        if chart.range_asked.as_ref() == Some(&ask) {
+            return None;
+        }
+        chart.range_asked = Some(ask);
+        return Some((from - 8 * bar_secs, to + 8 * bar_secs));
+    }
+    let a = bars.position_of_time(from, bar_secs) + 0.5;
+    let b = (bars.position_of_time(to, bar_secs) - 0.5).max(a);
+    let pad = if is_trade { (0.2 * (b - a).max(12.0)).max(6.0) } else { (0.06 * (b - a)).max(4.0) };
+    chart.time = TimeScale::fit(a - pad, b + pad, (bars.len() - 1) as f32, width);
+    chart.price.set_auto();
+    chart.zoomed_to = Some(key);
+    None
 }
 
 /// Grid lines; returns the time ticks as (slot index, label) for the axis labels.
@@ -600,27 +685,210 @@ mod tests {
         assert!(!again.wants_older, "asked once for this oldest bar");
     }
 
-    #[test]
-    fn an_overlay_keeps_its_drag_across_frames_and_its_action_reaches_the_caller() {
-        let (mut chart, snap, mut h) = setup();
-        let grip = Rect::from_center_size(Pos2::new(400.0, 200.0), Vec2::splat(20.0));
-        chart.overlay_state.probe = Some(overlays::probe::Probe { grip, dragging_to: None });
-        let before = chart.time;
-        let frames = drag(grip.center(), grip.center() + Vec2::new(0.0, 120.0));
+    /// The manual price range the grip tests use, so the demo's lines are on screen: 25 dollars
+    /// over the 558 px plot (8..566).
+    const LO: f64 = 3760.0;
+    const HI: f64 = 3785.0;
+    const PLOT_H: f64 = 558.0;
+
+    fn manual(chart: &mut ChartState) {
+        chart.price = PriceScale::Manual { lo: LO, hi: HI };
+    }
+
+    /// Runs `frames` with the ticket preview `preview`; returns every action the chart passed out
+    /// and the drag state after the fifth frame (mid-drag).
+    fn frames_with(
+        chart: &mut ChartState,
+        snap: &LiveSnapshot,
+        h: &mut Harness,
+        preview: Option<&OrderPreview>,
+        frames: Vec<Vec<Event>>,
+    ) -> (Vec<ChartAction>, Option<overlays::Drag>) {
         let mut actions = Vec::new();
-        let mut mid_drag = None;
+        let mut mid = None;
         for (i, events) in frames.into_iter().enumerate() {
-            h.frame_with(events, |ui| actions.extend(render_chart(ui, &mut chart, &snap, &snap.chart, None).action));
+            h.frame_with(events, |ui| actions.extend(render_chart(ui, chart, snap, &snap.chart, preview).action));
             if i == 4 {
-                mid_drag = chart.overlay_state.probe.as_ref().and_then(|p| p.dragging_to);
+                mid = chart.overlay_state.drag.clone();
             }
         }
-        let mid = mid_drag.expect("the drag was kept in the chart's overlay state");
-        let [ChartAction::SetPositionSltp { ticket: 7, sl: Some(sl), tp: None }] = actions[..] else {
+        (actions, mid)
+    }
+
+    fn grip_rect(chart: &ChartState, grip: &overlays::Grip) -> Rect {
+        chart.overlay_state.grips.iter().find(|(g, _)| g == grip).map(|(_, r)| *r).unwrap_or_else(|| panic!("no grip {grip:?}"))
+    }
+
+    /// The demo's two buys share their target at 3,775.20.
+    fn shared_target() -> overlays::Grip {
+        overlays::Grip::Positions { level: crate::order_math::Level::Target, tickets: vec![51_000_100, 51_000_101] }
+    }
+
+    #[test]
+    fn dragging_a_target_tag_moves_every_position_on_the_line() {
+        let (mut chart, snap, mut h) = setup();
+        manual(&mut chart);
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        let tag = grip_rect(&chart, &shared_target());
+        let before = chart.time;
+        let (actions, mid) = frames_with(&mut chart, &snap, &mut h, None, drag(tag.center(), tag.center() - Vec2::new(0.0, 60.0)));
+        assert!(matches!(mid, Some(overlays::Drag::Line { .. })), "the drag is kept across frames: {mid:?}");
+        let [ChartAction::SetPositionSltp { ref tickets, sl: None, tp: Some(tp) }] = actions[..] else {
             panic!("one action on release: {actions:?}")
         };
-        assert!(sl < mid, "dragged down: a lower stop ({sl} < {mid})");
+        assert_eq!(tickets, &vec![51_000_100, 51_000_101]);
+        // 60 px up is 60 x 25 / 558 = $2.69 higher, snapped to the cent.
+        let want = 3775.20 + 60.0 * (HI - LO) / PLOT_H;
+        assert!((tp - want).abs() < 0.011, "{tp} vs {want}");
+        assert_eq!(tp, crate::order_math::snap_to_tick(tp, 0.01));
         assert_eq!(chart.time, before, "the chart did not pan");
+        assert_eq!(chart.overlay_state.drag, None);
+    }
+
+    #[test]
+    fn esc_cancels_a_drag_and_nothing_moves() {
+        let (mut chart, snap, mut h) = setup();
+        manual(&mut chart);
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        let tag = grip_rect(&chart, &shared_target());
+        let mut frames = drag(tag.center(), tag.center() - Vec2::new(0.0, 60.0));
+        frames[4].push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        let (actions, _) = frames_with(&mut chart, &snap, &mut h, None, frames);
+        assert_eq!(actions, vec![]);
+        assert_eq!(chart.overlay_state.drag, None);
+        // The tag is back where it was.
+        assert_eq!(grip_rect(&chart, &shared_target()), tag);
+    }
+
+    #[test]
+    fn a_target_dropped_past_the_price_snaps_back_with_a_notice() {
+        let (mut chart, snap, mut h) = setup();
+        manual(&mut chart);
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        let tag = grip_rect(&chart, &shared_target());
+        // 150 px down is $6.72 lower, under the bid (3,773.46): a buy's target cannot go there.
+        let (actions, _) = frames_with(&mut chart, &snap, &mut h, None, drag(tag.center(), tag.center() + Vec2::new(0.0, 150.0)));
+        let [ChartAction::Refused(ref why)] = actions[..] else { panic!("{actions:?}") };
+        assert!(why.contains("wrong side of the price"), "{why}");
+        assert_eq!(grip_rect(&chart, &shared_target()), tag, "snapped back");
+    }
+
+    #[test]
+    fn dragging_a_preview_line_sets_the_ticket_amount() {
+        let (mut chart, snap, mut h) = setup();
+        manual(&mut chart);
+        let p = OrderPreview { buy: true, lots: 0.05, target_usd: Some(25.0), stop_usd: Some(35.0) };
+        frames_with(&mut chart, &snap, &mut h, Some(&p), vec![vec![]]);
+        let grip = overlays::Grip::Preview(crate::order_math::Level::Target);
+        let tag = grip_rect(&chart, &grip);
+        // The preview target sits at 3,778.60 (ask 3,773.60 + 25 / (0.05 x 100)).
+        let y_target = 8.0 + ((HI - 3778.60) / (HI - LO) * PLOT_H) as f32;
+        assert!((tag.center().y - y_target).abs() < 0.5, "{} vs {y_target}", tag.center().y);
+        // 112 px up is $5.02 more: 3,783.62 is $10.02 above the entry, $50.10 on 0.05 lots.
+        let (actions, _) = frames_with(&mut chart, &snap, &mut h, Some(&p), drag(tag.center(), tag.center() - Vec2::new(0.0, 112.0)));
+        assert_eq!(actions, vec![ChartAction::SetTicketAmount { level: crate::order_math::Level::Target, dollars: 50.0 }]);
+    }
+
+    #[test]
+    fn double_clicking_the_price_axis_restores_auto() {
+        let (mut chart, snap, mut h) = setup();
+        manual(&mut chart);
+        let at = Pos2::new(chart_rect().right() - theme::PRICE_AXIS_W * 0.5, 300.0);
+        let mut frames = vec![vec![Event::PointerMoved(at)]];
+        for _ in 0..2 {
+            frames.push(vec![press(at, true)]);
+            frames.push(vec![press(at, false)]);
+        }
+        frames.push(vec![]);
+        run(&mut chart, &snap, &mut h, frames);
+        assert!(chart.price.is_auto());
+    }
+
+    #[test]
+    fn double_clicking_the_plot_goes_to_the_latest_bar_keeping_the_zoom() {
+        let (mut chart, snap, mut h) = setup();
+        chart.time = TimeScale { bar_spacing: 12.0, right_offset: -400.0 };
+        let at = Pos2::new(400.0, 300.0);
+        let mut frames = vec![vec![Event::PointerMoved(at)]];
+        for _ in 0..2 {
+            frames.push(vec![press(at, true)]);
+            frames.push(vec![press(at, false)]);
+        }
+        frames.push(vec![]);
+        run(&mut chart, &snap, &mut h, frames);
+        assert_eq!(chart.time, TimeScale { bar_spacing: 12.0, right_offset: scale::LATEST_RIGHT_OFFSET });
+    }
+
+    /// The snapshot's candles with one more bar after the newest.
+    fn one_more_bar(snap: &LiveSnapshot) -> ChartCandles {
+        let mut bars = (*snap.chart.bars).clone();
+        let last = bars.last().unwrap().clone();
+        bars.push(crate::db::Candle { time: last.time + 60, ..last });
+        ChartCandles { bars: std::sync::Arc::new(bars), ..snap.chart.clone() }
+    }
+
+    #[test]
+    fn a_new_bar_leaves_a_scrolled_back_view_where_it_is() {
+        let (mut chart, mut snap, mut h) = setup();
+        snap.tick = None;
+        chart.time.right_offset = -300.0;
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        let n = snap.chart.bars.len() as f32;
+        let before = chart.time.index_at(400.0, n - 1.0, plot_width());
+        snap.chart = one_more_bar(&snap);
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        assert_eq!(chart.time.right_offset, -301.0);
+        assert!((chart.time.index_at(400.0, n, plot_width()) - before).abs() < 1e-3, "the bars on screen did not move");
+        // At the newest bars the view follows the new one.
+        let (mut chart, mut snap, mut h) = setup();
+        snap.tick = None;
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        let offset = chart.time.right_offset;
+        snap.chart = one_more_bar(&snap);
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        assert_eq!(chart.time.right_offset, offset);
+    }
+
+    #[test]
+    fn a_closed_trade_zooms_the_view_once_and_asks_for_missing_bars() {
+        let (mut chart, mut snap, mut h) = setup();
+        let trade = snap.history_trades[3].clone();
+        chart.focus = Some(ChartFocus::Closed(trade.position));
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        // Its candles are on screen, with room either side.
+        let n = snap.chart.bars.len();
+        let bars = BarView::new(&snap.chart.bars, None);
+        let (open, close) = (bars.position_of_time(trade.open_utc, 60), bars.position_of_time(trade.close_utc, 60));
+        let last = (n - 1) as f32;
+        let (left, right) = (chart.time.index_at(0.0, last, plot_width()), chart.time.index_at(plot_width(), last, plot_width()));
+        assert!(left < open - 5.0 && close + 5.0 < right, "{left} < {open}, {close} < {right}");
+        // Once: a pan afterwards stays.
+        chart.time.right_offset -= 50.0;
+        let panned = chart.time;
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        assert_eq!(chart.time, panned);
+        // A trade older than the loaded bars asks for them, once.
+        let first = snap.chart.bars[0].time;
+        let mut old = trade.clone();
+        old.position = 1;
+        old.open_utc = first - 7_200;
+        old.close_utc = first - 3_600;
+        snap.history_trades.push(old);
+        chart.focus = Some(ChartFocus::Closed(1));
+        let out = run(&mut chart, &snap, &mut h, vec![vec![]]);
+        assert_eq!(out.wants_range, Some((first - 7_200 - 480, first - 3_600 + 480)));
+        assert_eq!(run(&mut chart, &snap, &mut h, vec![vec![]]).wants_range, None);
+    }
+
+    #[test]
+    fn the_readout_cards_close_button_clears_the_shading() {
+        let (mut chart, snap, mut h) = setup();
+        chart.span = Some(ChartSpan::today(NOW, snap.config.timezone_offset_mins));
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        // The card sits at the plot's top left, 100 px down; its × at its top right corner.
+        let close = Pos2::new(8.0 + 8.0 + 240.0 - 12.0 - 10.0, 8.0 + 100.0 + 12.0 + 10.0);
+        run(&mut chart, &snap, &mut h, vec![vec![Event::PointerMoved(close)], vec![press(close, true)], vec![press(close, false)], vec![]]);
+        assert_eq!(chart.span, None);
     }
 
     #[test]
