@@ -19,6 +19,10 @@ design disagree, the design wins. Feature ids (B1.4, C2.17, ...) refer to `parit
 - Look at what you built: render the relevant screens with
   `target/release/Aurum.exe --demo --demo-state <s> [--demo-open <x>] --tab <t> --dump-frame <file.ppm>`
   (Phase 1 adds the demo flags) and view the image. Describe what you saw in the report.
+  **Every screenshot run goes through the hidden desktop** so nothing appears on Mulla's screen:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File tools/hidden-shot.ps1 target/release/Aurum.exe
+  --demo ... --dump-frame <file.ppm>` (Mulla, 2026-12-09: the off-screen windows were still
+  distracting). Never launch Aurum.exe directly.
 - Commits: small, single-purpose, imperative subject, body says why, last line
   `Co-Authored-By: Eurielle`. Do not push, open pull requests or merge.
 - Write anything a later phase must know (names, interfaces, deviations) into
