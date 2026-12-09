@@ -1157,6 +1157,16 @@ mod tests {
     }
 
     #[test]
+    fn the_spike_pill_opens_the_report_that_explains_it() {
+        let (mut chart, snap, mut h) = setup();
+        actions_at(&mut chart, &snap, &mut h, NOW, vec![vec![]]);
+        let (rect, bar) = chart.overlay_state.news.pill.expect("the newest 1-minute bar is a spike");
+        assert_eq!(bar, NOW / 900 * 900);
+        let actions = actions_at(&mut chart, &snap, &mut h, NOW, click_at(rect.center()));
+        assert_eq!(actions, vec![ChartAction::OpenReleases(vec![9000])]);
+    }
+
+    #[test]
     fn a_selected_release_zooms_once_to_four_hours_before_and_eight_after() {
         let (mut chart, snap, mut h) = setup();
         let engine = crate::demo::engine(DemoState::Normal, NOW);

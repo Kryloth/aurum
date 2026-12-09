@@ -25,6 +25,7 @@ pub mod order_lines;
 mod orders;
 pub mod sessions;
 mod series;
+mod spike;
 
 pub use day::ChartSpan;
 pub use order_lines::{Grip, OrderPreview};
@@ -130,6 +131,7 @@ pub fn paint_over(f: &ChartFrame, state: &OverlayState) -> news::Hits {
     day::paint_fit(f);
     orders::paint_lines(f, state);
     news::paint_lines(f);
+    spike::paint_mark(f);
 
     sessions::paint_now_chip(f);
     day::paint_readout(f);
@@ -137,6 +139,7 @@ pub fn paint_over(f: &ChartFrame, state: &OverlayState) -> news::Hits {
     news::paint_banner(f, &mut hits);
 
     orders::paint_tags(f, state);
+    spike::paint_pill(f, &mut hits);
     news::paint_labels(f);
     sessions::paint_captions(f);
     levels::paint_labels(f);
