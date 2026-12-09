@@ -2,6 +2,7 @@ use crate::analytics::{
     analyze_history, estimate_swing, upcoming_with_reactions, HistoryAnalytics, SwingEstimate,
     UpcomingItem,
 };
+use crate::calendar::NewsBook;
 use crate::candles::{
     backfill, fill_gaps, learn_weekend_trading, serve, sync, CandleRequest, CandleStore, ChartCandles, CHUNK_PAUSE,
 };
@@ -15,6 +16,7 @@ use crate::indicators::{build_setup_radar, SetupRadar};
 use crate::mt5::{
     close_mt5_terminal, install_mt5_services, ClosedTrade, DeskPayload, Mt5Bridge, Tick, TickFlow,
 };
+use crate::reactions;
 use crate::news::{fetch_fxssi_sentiment, ingest_mt5_calendar, poll_rss, RetailSentiment};
 use crate::sound::{self, SoundKind};
 use chrono::Utc;
@@ -56,7 +58,10 @@ pub struct LiveSnapshot {
     pub retail: Option<RetailSentiment>,
     /// The chart's timeframe and M15, shared with the engine's `CandleStore` (no copy per frame).
     pub chart: ChartCandles,
+    /// USD and big releases ahead, for the Iron Guard's news block and the radar only.
     pub upcoming: Vec<UpcomingItem>,
+    /// Every calendar currency's releases for the chart and the release desk (`calendar`).
+    pub news: Arc<NewsBook>,
     pub headlines: Vec<Headline>,
     pub outlook_1h: Option<SwingEstimate>,
     pub outlook_4h: Option<SwingEstimate>,
@@ -113,6 +118,7 @@ impl Engine {
         // Seed initial candles, radar, guard & headlines from local SQLite immediately (<150ms)
         let store = CandleStore::load(&db, TIMEFRAMES);
         let initial_headlines = db.get_headlines(120);
+        let initial_news = NewsBook::load(&db, store.view().bars.first().map(|b| b.time), now_utc);
         let initial_upcoming = upcoming_with_reactions(&db, 72);
         let (_, day_start) = local_day_bounds(now_utc, cfg.timezone_offset_mins);
         let next_high_mins = initial_upcoming
@@ -147,6 +153,7 @@ impl Engine {
             retail: None,
             chart: store.view(),
             upcoming: initial_upcoming,
+            news: Arc::new(initial_news),
             headlines: initial_headlines,
             outlook_1h: estimate_swing(&db, 1.0, None),
             outlook_4h: estimate_swing(&db, 4.0, None),
@@ -333,12 +340,18 @@ impl Engine {
             }
         });
 
-        // 6. Calendar + RSS + FXSSI + Outlook loop (every 3m)
+        // 6. Calendar + reactions + RSS + FXSSI + Outlook loop (every 3m). The chart's calendar
+        //    window is rebuilt after each ingest (and when older bars load, `publish_chart`).
         let me = self.clone();
         self.rt.spawn(async move {
             loop {
-                let db = me.db.clone();
-                let _ = tokio::task::spawn_blocking(move || ingest_mt5_calendar(&db)).await;
+                let m = me.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    ingest_mt5_calendar(&m.db);
+                    reactions::refresh(&m.db, Utc::now().timestamp());
+                    m.refresh_news();
+                })
+                .await;
                 let _ = poll_rss(&me.db).await;
                 let retail = fetch_fxssi_sentiment().await;
                 let m = me.clone();
@@ -572,21 +585,44 @@ impl Engine {
         true
     }
 
-    /// Puts the store's view (active timeframe and M15) into the snapshot.
+    /// Puts the store's view (active timeframe and M15) into the snapshot, and widens the
+    /// chart's calendar window when older bars reach past it. Reads the database: never call
+    /// it on the UI thread.
     fn publish_chart(&self) {
         let view = self.candles.lock().view();
+        let first = view.bars.first().map(|b| b.time);
         self.state.write().chart = view;
+        if self.news_falls_short(first) {
+            self.refresh_news();
+        }
+    }
+
+    /// Does the calendar window start after the chart's earliest bar?
+    fn news_falls_short(&self, first_bar: Option<i64>) -> bool {
+        first_bar.is_some_and(|t| t < self.state.read().news.from)
+    }
+
+    /// Rebuilds the chart's calendar window from the database (A0.9).
+    fn refresh_news(&self) {
+        let first = self.state.read().chart.bars.first().map(|b| b.time);
+        let book = NewsBook::load(&self.db, first, Utc::now().timestamp());
+        self.state.write().news = Arc::new(book);
     }
 
     /// Shows `tf` on the chart: the snapshot's `chart` switches at once, from memory. Not an
     /// action (it reaches neither the bridge nor the account), so demo mode allows it.
-    pub fn select_timeframe(&self, tf: &str) -> ChartCandles {
+    pub fn select_timeframe(self: &Arc<Self>, tf: &str) -> ChartCandles {
         let view = {
             let mut store = self.candles.lock();
             store.select(tf);
             store.view()
         };
         self.state.write().chart = view.clone();
+        // A timeframe with longer history needs a wider calendar window, read off this thread.
+        if !self.demo && self.news_falls_short(view.bars.first().map(|b| b.time)) {
+            let me = self.clone();
+            self.rt.spawn_blocking(move || me.refresh_news());
+        }
         view
     }
 

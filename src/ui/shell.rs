@@ -572,6 +572,7 @@ mod tests {
                 snap.flow = None;
                 snap.retail = None;
                 snap.upcoming.clear();
+                snap.news = Default::default();
                 snap.headlines.clear();
                 snap.history_trades.clear();
                 snap.history_stats = None;

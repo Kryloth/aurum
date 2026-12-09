@@ -7,6 +7,8 @@
 //! snapshot. Times are laid out relative to `now`, so ages and countdowns read naturally.
 
 use crate::analytics::{analyze_history, SwingEstimate, UpcomingItem};
+use crate::calendar::NewsBook;
+use crate::reactions::{self, Reaction, Series};
 use crate::config::AppConfig;
 use crate::db::{CalendarEvent, Candle, Database, Headline};
 use crate::discipline::{local_day_bounds, update_and_snapshot};
@@ -89,6 +91,11 @@ fn candles(tf: &str, seed: u64, now: i64) -> Vec<Candle> {
         b.high += shift;
         b.low += shift;
         b.close += shift;
+    }
+    if tf == "M1" {
+        // The newest minute jumps $2.80 on the report at the last quarter hour: the spike note.
+        let last = bars.last_mut().expect("bars");
+        (last.open, last.low, last.high) = (BID - 2.80, BID - 3.15, BID + 0.25);
     }
     bars
 }
@@ -192,39 +199,95 @@ fn history(now: i64, m1: &[Candle]) -> Vec<ClosedTrade> {
         .collect()
 }
 
-fn calendar(now: i64) -> Vec<UpcomingItem> {
-    // Releases fall on the quarter hour, as real ones do.
-    let quarter_hour = (now / 900 + 1) * 900;
-    let ev = |id: i64, mins: i64, ccy: &str, name: &str, imp: i32, unit: &str, f: Option<f64>, p: Option<f64>, typ: Option<f64>| UpcomingItem {
-        event: CalendarEvent {
-            value_id: id,
-            event_id: id * 10,
-            time_utc: quarter_hour + mins * 60,
-            country: ccy[..2].into(),
-            currency: ccy.into(),
-            name: name.into(),
-            importance: imp,
-            unit: unit.into(),
-            multiplier: 0,
-            actual: None,
-            forecast: f,
-            previous: p,
-        },
-        typical_1h_move: typ,
-        samples: if typ.is_some() { 18 } else { 0 },
-        beat_pct_up: typ.map(|_| 38.0),
-        miss_pct_up: typ.map(|_| 64.0),
-    };
-    vec![
-        ev(1, 75, "USD", "CPI y/y", 3, "%", Some(3.1), Some(3.0), Some(14.0)),
-        ev(2, 75, "USD", "Core CPI m/m", 3, "%", Some(0.3), Some(0.3), Some(12.0)),
-        ev(3, 210, "USD", "Initial Jobless Claims", 2, "K", Some(221.0), Some(218.0), Some(5.0)),
-        ev(4, 390, "EUR", "ECB Interest Rate Decision", 3, "%", Some(2.0), Some(2.0), Some(9.0)),
-        ev(5, 22 * 60, "GBP", "GDP m/m", 2, "%", Some(0.1), Some(-0.1), None),
-        ev(6, 26 * 60, "JPY", "BoJ Outlook Report", 2, "", None, None, None),
-        ev(7, 30 * 60, "USD", "FOMC Statement", 3, "", None, None, Some(22.0)),
-        ev(8, 50 * 60, "CNY", "Trade Balance", 2, "B", Some(92.4), Some(95.3), None),
-    ]
+/// The sample's releases: (event id, name, currency, importance, unit, multiplier, the usual
+/// number (none for a speech or statement), seconds from the last quarter hour, and how many
+/// earlier days it was also released at that clock time). Daily repeats are not realistic;
+/// they give each report a track record within the ten days of 5-minute bars.
+type Template = (i64, &'static str, &'static str, i32, &'static str, i32, Option<f64>, i64, i64);
+const RELEASES: [Template; 15] = [
+    // At the last quarter hour: the report behind the spike on the newest 1-minute bar.
+    (90, "ADP Nonfarm Employment Change", "USD", 3, "job", 1, Some(148.0), 0, 6),
+    // Due at the next quarter hour, within 15 minutes: the big-news banner.
+    (10, "CPI y/y", "USD", 3, "percent", 0, Some(3.1), 900, 8),
+    (100, "Core CPI m/m", "USD", 3, "percent", 0, Some(0.3), 900, 8),
+    (50, "Retail Sales m/m", "USD", 2, "percent", 0, Some(0.4), 900, 8),
+    (80, "Crude Oil Inventories", "USD", 1, "none", 2, Some(-1.2), -5 * 3600, 3),
+    // Eight hours ago, three together: the desk's bundle.
+    (20, "Nonfarm Payrolls", "USD", 3, "job", 1, Some(180.0), -8 * 3600, 8),
+    (21, "Unemployment Rate", "USD", 3, "percent", 0, Some(4.2), -8 * 3600, 8),
+    (22, "Average Hourly Earnings m/m", "USD", 2, "percent", 0, Some(0.3), -8 * 3600, 8),
+    (40, "ECB Interest Rate Decision", "EUR", 3, "percent", 0, Some(2.0), -20 * 3600, 0),
+    (70, "Trade Balance", "CNY", 2, "currency", 3, Some(92.4), -31 * 3600, 0),
+    // Ahead.
+    (60, "GDP m/m", "GBP", 2, "percent", 0, Some(0.1), 2 * 3600, 6),
+    (110, "FOMC Statement", "USD", 3, "none", 0, None, 4 * 3600 + 2700, 0),
+    (30, "Initial Jobless Claims", "USD", 2, "job", 1, Some(221.0), 6 * 3600, 8),
+    (120, "BoJ Outlook Report", "JPY", 2, "none", 0, None, 26 * 3600, 0),
+    (130, "Fed Chair Powell Speech", "USD", 3, "none", 0, None, 50 * 3600, 0),
+];
+
+/// Every sample release, past (with its published number) and ahead.
+fn calendar_events(now: i64) -> Vec<CalendarEvent> {
+    let quarter = now / 900 * 900;
+    let mut rng = Lcg(31);
+    let mut out = Vec::new();
+    for (id, name, ccy, imp, unit, mult, usual, at, days) in RELEASES {
+        for k in 0..=days {
+            let time_utc = quarter + at - k * 86_400;
+            let step = if unit == "job" { 9.0 } else { 0.1 };
+            let forecast = usual.map(|v| v + ((rng.next() * 3.0).floor() - 1.0) * step);
+            // Past ones beat, miss or meet the forecast in turn.
+            let surprise = [step, -step, 0.0, step, -step][(k % 5) as usize];
+            let actual = forecast.filter(|_| time_utc <= now).map(|f| ((f + surprise) * 1000.0).round() / 1000.0);
+            out.push(CalendarEvent {
+                value_id: id * 100 + k,
+                event_id: id,
+                time_utc,
+                country: ccy[..2].into(),
+                currency: ccy.into(),
+                name: name.into(),
+                importance: imp,
+                unit: unit.into(),
+                multiplier: mult,
+                actual,
+                forecast: forecast.map(|f| (f * 1000.0).round() / 1000.0),
+                previous: usual,
+            });
+        }
+    }
+    out
+}
+
+/// The chart's calendar window over the sample bars, with reactions measured on them by the
+/// real `reactions::compute`.
+fn news_book(now: i64, store: &CandleStore) -> NewsBook {
+    let events = calendar_events(now);
+    let (m1, m5) = (store.bars("M1"), store.bars("M5"));
+    let found = reactions::compute(&events, &Series::whole(&m1, 60), &Series::whole(&m5, 300), now);
+    let forecast: std::collections::HashMap<i64, Option<f64>> = events.iter().map(|e| (e.value_id, e.forecast)).collect();
+    let rows: Vec<(Option<f64>, Reaction)> = found.into_iter().map(|r| (forecast[&r.value_id], r)).collect();
+    let first = TIMEFRAMES.iter().filter_map(|tf| store.bars(tf).first().map(|b| b.time)).min();
+    let (from, to) = NewsBook::window(first, now);
+    NewsBook::build(events, &rows, from, to)
+}
+
+/// The Iron Guard's list from the book: USD or big releases not yet out, from 15 minutes ago to
+/// four days ahead (as `upcoming_with_reactions`).
+fn upcoming(book: &NewsBook, now: i64) -> Vec<UpcomingItem> {
+    book.between(now - 900, now + 96 * 3600)
+        .iter()
+        .filter(|e| e.event.actual.is_none() && e.event.importance >= 2 && (e.event.currency == "USD" || e.event.importance >= 3))
+        .map(|e| {
+            let s = book.stats(e.event.event_id);
+            UpcomingItem {
+                event: e.event.clone(),
+                typical_1h_move: s.all.ret_1h.map(|d| d.median_abs),
+                samples: s.samples,
+                beat_pct_up: s.beat.ret_1h.map(|d| d.pct_up),
+                miss_pct_up: s.missed.ret_1h.map(|d| d.pct_up),
+            }
+        })
+        .collect()
 }
 
 /// The sample headline titles (cycled when more are asked for).
@@ -363,7 +426,9 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         spec: Some(spec),
     };
 
-    let upcoming = calendar(now);
+    let news = news_book(now, &store);
+    let upcoming = upcoming(&news, now);
+    let next_big_usd = upcoming.iter().find(|u| u.event.importance >= 3 && u.event.currency == "USD").map(|u| (u.event.time_utc - now) / 60);
     let (_, day_start) = local_day_bounds(now, tz);
     let tf = |k: &str| store.bars(k);
     let radar = build_setup_radar(
@@ -379,7 +444,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         now,
         tz,
         day_start,
-        Some(80),
+        next_big_usd,
     );
     let history_trades = history(now, &tf("M1"));
     let history_stats = Some(analyze_history(&history_trades, &tf("M15")));
@@ -416,6 +481,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         }),
         chart: store.view(),
         upcoming,
+        news: Arc::new(news),
         headlines: headlines(now, 18),
         outlook_1h: Some(outlook(1.0, 3764.0, 3782.0, 7.0, 0)),
         outlook_4h: Some(outlook(4.0, 3758.0, 3791.0, 14.0, 2)),
@@ -455,6 +521,35 @@ mod tests {
         let desk = a.desk.as_ref().unwrap();
         assert_eq!((desk.positions.len(), desk.orders.len()), (3, 2));
         assert!(!a.history_trades.is_empty() && !a.upcoming.is_empty() && a.headlines.len() == 18);
+    }
+
+    #[test]
+    fn the_sample_news_has_releases_behind_and_ahead_with_a_track_record() {
+        let snap = snapshot(DemoState::Normal, NOW);
+        let book = &snap.news;
+        assert!(book.events().iter().any(|e| e.event.time_utc <= NOW && e.event.importance >= 3 && e.ret_1h().is_some()));
+        assert!(book.events().iter().any(|e| e.event.time_utc > NOW && e.event.importance >= 3 && e.event.actual.is_none()));
+        // The big-news banner is up: CPI at the next quarter hour.
+        let soon = book.big_soon(NOW).expect("a big release within 15 minutes");
+        assert!(soon.typical_move.is_some(), "{soon:?}");
+        // CPI's record has beats and misses, measured on the sample bars.
+        let cpi = book.stats(10);
+        assert!(cpi.all.ret_1h.unwrap().n >= 6 && cpi.beat.ret_1h.is_some() && cpi.missed.ret_1h.is_some(), "{cpi:?}");
+        // The Iron Guard's list comes from the same releases: only USD or big ones, none out yet.
+        assert!(!snap.upcoming.is_empty());
+        assert!(snap.upcoming.iter().all(|u| u.event.actual.is_none() && (u.event.currency == "USD" || u.event.importance >= 3)));
+    }
+
+    #[test]
+    fn the_newest_one_minute_bar_is_a_spike() {
+        // At least $2 high to low and twice the median of the 42 bars before it (C2.16).
+        let m1 = candle_store(NOW).bars("M1");
+        let last = m1.last().unwrap();
+        let mut ranges: Vec<f64> = m1[m1.len() - 43..m1.len() - 1].iter().map(|c| c.high - c.low).collect();
+        ranges.sort_by(f64::total_cmp);
+        let median = (ranges[20] + ranges[21]) / 2.0;
+        assert!(last.high - last.low >= 2.0_f64.max(2.0 * median), "{last:?} vs median {median}");
+        assert!((last.close - BID).abs() < 1e-9);
     }
 
     #[test]

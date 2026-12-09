@@ -15,7 +15,7 @@ pub struct Candle {
     pub spread: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CalendarEvent {
     pub value_id: i64,
     pub event_id: i64,
@@ -503,6 +503,37 @@ impl Database {
                 ret_4h: r.get(9)?,
                 range_1h: r.get(10)?,
             })
+        });
+        rows.map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// Every saved reaction with its release's forecast (the statistics split on it).
+    pub fn reactions_with_forecast(&self) -> Vec<(Option<f64>, Reaction)> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT e.forecast, r.value_id, r.event_id, r.time_utc, r.surprise, r.surprise_z, r.base_price,
+                    r.ret_5m, r.ret_15m, r.ret_1h, r.ret_4h, r.range_1h
+             FROM event_reactions r JOIN calendar_events e ON e.value_id = r.value_id ORDER BY r.time_utc",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                Reaction {
+                    value_id: r.get(1)?,
+                    event_id: r.get(2)?,
+                    time_utc: r.get(3)?,
+                    surprise: r.get(4)?,
+                    surprise_z: r.get(5)?,
+                    base_price: r.get(6)?,
+                    ret_5m: r.get(7)?,
+                    ret_15m: r.get(8)?,
+                    ret_1h: r.get(9)?,
+                    ret_4h: r.get(10)?,
+                    range_1h: r.get(11)?,
+                },
+            ))
         });
         rows.map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()
     }
