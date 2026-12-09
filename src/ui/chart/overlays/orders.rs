@@ -8,7 +8,7 @@
 //! Only the chart symbol's orders show, and none while MetaTrader 5 is disconnected (C2.24).
 
 use super::draw;
-use super::order_lines::{self, is_buy, move_profit, order_lines, Book, Focused, Grip, OrderLine};
+use super::order_lines::{self, is_buy, level_price, move_profit, order_lines, Book, Focused, Grip, OrderLine};
 use super::{ChartAction, ChartFocus, Drag, OverlayState, DRAG_START_PX};
 use crate::mt5::AccountTrade;
 use crate::order_math::{check_stop_distance, snap_to_tick, Level};
@@ -201,7 +201,7 @@ fn drop(f: &ChartFrame, book: &Book, grip: &Grip, price: f64) -> Option<ChartAct
             let moved: Vec<&AccountTrade> = book
                 .trades
                 .iter()
-                .filter(|t| tickets.contains(&t.ticket) && (level_of(t, *level) - price).abs() >= book.tick_size * 0.5)
+                .filter(|t| tickets.contains(&t.ticket) && (level_price(t, *level) - price).abs() >= book.tick_size * 0.5)
                 .collect();
             if moved.is_empty() {
                 return None;
@@ -234,13 +234,7 @@ fn drop(f: &ChartFrame, book: &Book, grip: &Grip, price: f64) -> Option<ChartAct
     }
 }
 
-/// A trade's target or stop price (0 when it has none).
-fn level_of(t: &AccountTrade, level: Level) -> f64 {
-    match level {
-        Level::Target => t.tp,
-        Level::Stop => t.sl,
-    }
-}
+
 
 /// The grips: drag a tag to move its line; Esc while dragging cancels.
 pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> Option<ChartAction> {

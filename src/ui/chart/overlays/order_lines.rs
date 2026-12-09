@@ -163,6 +163,14 @@ pub fn preview_entry(p: &OrderPreview, quote: Option<(f64, f64)>) -> Option<f64>
     quote.map(|(bid, ask)| if p.buy { ask } else { bid })
 }
 
+/// A trade's target or stop price (0 when it has none).
+pub fn level_price(t: &AccountTrade, level: Level) -> f64 {
+    match level {
+        Level::Target => t.tp,
+        Level::Stop => t.sl,
+    }
+}
+
 /// A level key: equal at 3 decimals means one line (C2.20).
 fn key(price: f64) -> i64 {
     (price * 1000.0).round() as i64
@@ -195,14 +203,13 @@ pub fn order_lines(book: &Book, focus: Focused, preview: Option<&OrderPreview>, 
         });
     }
 
-    // Targets and stops, merged by level: count, sum, and the positions a drag moves.
+    // Targets and stops, merged by level: count, sum, and the positions a drag moves. The
+    // focused order is left out of the merge: its own target and stop follow, as lines that
+    // move only it.
     for level in [Level::Target, Level::Stop] {
         let mut merged: Vec<(i64, f64, usize, Option<f64>, Vec<i64>)> = Vec::new();
-        for t in book.trades {
-            let price = match level {
-                Level::Target => t.tp,
-                Level::Stop => t.sl,
-            };
+        for t in book.trades.iter().filter(|t| focused_ticket != Some(t.ticket)) {
+            let price = level_price(t, level);
             if price <= 0.0 {
                 continue;
             }
@@ -225,7 +232,7 @@ pub fn order_lines(book: &Book, focus: Focused, preview: Option<&OrderPreview>, 
         }
         for (_, price, count, sum, tickets) in merged {
             let name = if count > 1 { format!("{} ×{count}", level.short()) } else { level.short().to_string() };
-            let mut line = OrderLine {
+            lines.push(OrderLine {
                 price,
                 label: match sum {
                     Some(s) => format!("{name} {}", theme::fmt_signed_money(s)),
@@ -238,16 +245,28 @@ pub fn order_lines(book: &Book, focus: Focused, preview: Option<&OrderPreview>, 
                 style: Style::Dotted,
                 width: 1.0,
                 grip: (!tickets.is_empty()).then(|| Grip::Positions { level, tickets }),
-            };
-            // The selected order's own target turns gold with its own potential (C2.21).
-            if let (Focused::Order(t), Level::Target) = (focus, level) {
-                if t.tp > 0.0 && key(t.tp) == key(price) {
-                    line.color = theme::GOLD;
-                    line.width = 2.0;
-                    line.label = format!("TP {}", theme::fmt_signed_money(t.potential.unwrap_or_else(|| move_profit(t, t.tp, book.value_per_lot))));
-                }
+            });
+        }
+        // The selected order's own level, 2 px; its target gold with its own potential (C2.21).
+        if let Focused::Order(t) = focus {
+            let price = level_price(t, level);
+            if price > 0.0 {
+                let amount = match level {
+                    Level::Target => t.potential,
+                    Level::Stop => t.risk,
+                };
+                lines.push(OrderLine {
+                    price,
+                    label: format!("{} {}", level.short(), theme::fmt_signed_money(amount.unwrap_or_else(|| move_profit(t, price, book.value_per_lot)))),
+                    color: match level {
+                        Level::Target => theme::GOLD,
+                        Level::Stop => theme::WARNING,
+                    },
+                    style: Style::Dotted,
+                    width: 2.0,
+                    grip: is_position(t).then(|| Grip::Positions { level, tickets: vec![t.ticket] }),
+                });
             }
-            lines.push(line);
         }
     }
 
@@ -468,10 +487,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_focused_order_has_its_own_target_and_stop_and_the_others_stay_merged() {
+        let trades = sample();
+        let grips = |lines: &[OrderLine], price: f64| -> Vec<(String, Grip)> {
+            lines.iter().filter(|l| l.price == price && l.grip.is_some()).map(|l| (l.label.clone(), l.grip.clone().unwrap())).collect()
+        };
+        let g = |level, tickets: Vec<i64>| Grip::Positions { level, tickets };
+        // Unfocused: one line per level, "×2", moving both positions.
+        let lines = order_lines(&book(&trades), Focused::Nothing, None, None, (3750.0, 3790.0));
+        assert_eq!(grips(&lines, 3775.20), vec![("TP ×2 +$46.00".to_string(), g(Level::Target, vec![1, 2]))]);
+        assert_eq!(grips(&lines, 3763.20), vec![("SL ×2 \u{2212}$74.00".to_string(), g(Level::Stop, vec![1, 2]))]);
+        // Position 1 focused: its own target ($25) and stop (−$35) move only it; position 2's
+        // stay a line of their own ((3,775.20 − 3,771.00) x 5 = $21; (3,763.20 − 3,771.00) x 5).
+        let lines = order_lines(&book(&trades), Focused::Order(&trades[0]), None, None, (3750.0, 3790.0));
+        assert_eq!(
+            grips(&lines, 3775.20),
+            vec![("TP +$21.00".to_string(), g(Level::Target, vec![2])), ("TP +$25.00".to_string(), g(Level::Target, vec![1]))]
+        );
+        assert_eq!(
+            grips(&lines, 3763.20),
+            vec![("SL \u{2212}$39.00".to_string(), g(Level::Stop, vec![2])), ("SL \u{2212}$35.00".to_string(), g(Level::Stop, vec![1]))]
+        );
+        let own_sl = lines.iter().find(|l| l.price == 3763.20 && l.label =="SL \u{2212}$35.00").unwrap();
+        assert_eq!((own_sl.color, own_sl.width), (theme::WARNING, 2.0));
+    }
+
+    #[test]
     fn the_selected_order_gets_a_gold_target_and_its_ladder() {
         let trades = sample();
         let lines = order_lines(&book(&trades), Focused::Order(&trades[0]), None, None, (3750.0, 3790.0));
-        let tp = lines.iter().find(|l| l.price == 3775.20).unwrap();
+        let tp = lines.iter().find(|l| l.price == 3775.20 && l.color == theme::GOLD).unwrap();
         assert_eq!((tp.label.as_str(), tp.color, tp.width), ("TP +$25.00", theme::GOLD, 2.0));
         assert_eq!(lines[0].width, 2.0, "its entry line is thicker");
         let ladder: Vec<(f64, &str)> =
