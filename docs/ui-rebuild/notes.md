@@ -283,3 +283,21 @@ Minor findings left for later phases (from the Phase 1 review):
   priority queue: it needs no change to how every other call takes the bridge.
 - One request may return a little more than asked: `load_older` stops after the window that
   reaches 2,000 bars, `ensure_range` after the one that reaches 20,000.
+
+## Phase 2 review (main session)
+
+Fixed in the fix pass (d6a782a..0490858): empty `rates` replies as errors, history end only after
+7 days of genuinely empty windows, gap filling, per-symbol candle store, bounded 2,000-bar chunks,
+trades before history (`TradeFirst`), and the overlay interface (`interact` gets `&mut OverlayState`
+and returns `Option<ChartAction>`).
+
+Minor findings left (from the Phase 2 review):
+- Phase 3: while scrolled back, the view drifts one bar left each time a new bar arrives
+  (`right_offset` counts from the newest bar, scale.rs). Lightweight Charts shifts only when the
+  newest bar is on screen. Fix it with the drag work, since dragging lines needs a stable view.
+- Phase 3: no test covers double-clicking the price axis, the A key, or "Go to latest".
+- Final pass: `publish_chart` writes the snapshot after releasing the store lock, so an overlapping
+  sync can briefly overwrite freshly loaded older bars (engine.rs `publish_chart`); edge time labels
+  are cut in half (chart/mod.rs, no edge skip like the price axis); at 1520 px on 1m/5m the legend
+  drops "buy price (ask)" and the hint; an auto-detected symbol change deletes candle rows inside the
+  desk loop (tick stall not measured).
