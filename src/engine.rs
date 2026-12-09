@@ -892,15 +892,23 @@ impl Engine {
         Ok(())
     }
 
-    pub fn set_position_sltp(self: &Arc<Self>, ticket: i64, sl: Option<f64>, tp: Option<f64>) -> Result<(), String> {
+    /// Moves the stop (`sl`) and/or target (`tp`) of these positions to one price (`None`
+    /// keeps that level), one request after another in the background, and reports them all
+    /// in one notice that names every failure.
+    pub fn set_positions_sltp(self: &Arc<Self>, tickets: Vec<i64>, sl: Option<f64>, tp: Option<f64>) -> Result<(), String> {
         self.ensure_live()?;
+        if tickets.is_empty() {
+            return Ok(());
+        }
         let me = self.clone();
-        self.rt.spawn_blocking(move || match me.bridge.modify_sltp(ticket, sl, tp) {
-            Ok(_) => {
-                me.set_notice(format!("Updated SL/TP on #{ticket}."), false);
+        self.rt.spawn_blocking(move || {
+            let results: Vec<(i64, Result<(), String>)> =
+                tickets.into_iter().map(|ticket| (ticket, me.bridge.modify_sltp(ticket, sl, tp).map(|_| ()))).collect();
+            let (text, is_error) = sltp_notice(sl, tp, &results);
+            me.set_notice(text, is_error);
+            if results.iter().any(|(_, r)| r.is_ok()) {
                 me.tick_and_desk_step(true);
             }
-            Err(e) => me.set_notice(format!("Modify failed: {e}"), true),
         });
         Ok(())
     }
@@ -971,5 +979,50 @@ impl Engine {
 
     pub fn clear_notice(&self) {
         self.state.write().notice = None;
+    }
+}
+
+/// The one notice for moving the stop or target of several positions: every failure is named.
+/// "Moved TP on 2 positions." / "Moved TP on 1 of 2 — #51000101: Invalid stops" (an error).
+fn sltp_notice(sl: Option<f64>, tp: Option<f64>, results: &[(i64, Result<(), String>)]) -> (String, bool) {
+    let what = match (sl.is_some(), tp.is_some()) {
+        (true, false) => "SL",
+        (false, true) => "TP",
+        _ => "SL/TP",
+    };
+    let failures: Vec<String> = results.iter().filter_map(|(t, r)| r.as_ref().err().map(|e| format!("#{t}: {e}"))).collect();
+    let n = results.len();
+    match (n, failures.is_empty()) {
+        (1, true) => (format!("Moved {what} on #{}.", results[0].0), false),
+        (_, true) => (format!("Moved {what} on {n} positions."), false),
+        (1, false) => (format!("Could not move {what} on {}", failures[0]), true),
+        (_, false) => (format!("Moved {what} on {} of {n} \u{2014} {}", n - failures.len(), failures.join("; ")), true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sltp_notice;
+
+    fn ok(t: i64) -> (i64, Result<(), String>) {
+        (t, Ok(()))
+    }
+
+    #[test]
+    fn moving_several_positions_gives_one_notice_naming_every_failure() {
+        let tp = Some(3778.0);
+        assert_eq!(sltp_notice(None, tp, &[ok(51_000_100), ok(51_000_101)]), ("Moved TP on 2 positions.".to_string(), false));
+        assert_eq!(sltp_notice(Some(3760.0), None, &[ok(51_000_100)]), ("Moved SL on #51000100.".to_string(), false));
+        // A failure is reported whatever order the answers came in.
+        let failed = (51_000_101, Err("Invalid stops".to_string()));
+        assert_eq!(
+            sltp_notice(None, tp, &[failed.clone(), ok(51_000_100)]),
+            ("Moved TP on 1 of 2 \u{2014} #51000101: Invalid stops".to_string(), true)
+        );
+        assert_eq!(
+            sltp_notice(None, tp, &[ok(51_000_100), (51_000_102, Err("Market closed".into())), failed.clone()]),
+            ("Moved TP on 1 of 3 \u{2014} #51000102: Market closed; #51000101: Invalid stops".to_string(), true)
+        );
+        assert_eq!(sltp_notice(Some(3760.0), tp, &[failed]), ("Could not move SL/TP on #51000101: Invalid stops".to_string(), true));
     }
 }

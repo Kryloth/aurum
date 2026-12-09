@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(engine.place_orders("buy".into(), 0.05, Some(5.0), Some(35.0), 1), refused);
         assert_eq!(engine.close_tickets(vec![51_000_100]), refused);
         assert_eq!(engine.move_to_breakeven(51_000_100, 3768.2, "buy".into()), refused);
-        assert_eq!(engine.set_position_sltp(51_000_100, Some(3760.0), None), refused);
+        assert_eq!(engine.set_positions_sltp(vec![51_000_100], Some(3760.0), None), refused);
         assert_eq!(engine.lock_for_today(None), refused);
         assert_eq!(engine.try_override_lock("I ACCEPT THE RISK"), refused);
         // `false`: if the demo refusal ever regressed, `true` would kill the developer's real

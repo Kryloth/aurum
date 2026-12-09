@@ -246,12 +246,11 @@ impl Shell {
                     let _ = engine.ensure_range(&self.chart.tf, from, to);
                 }
                 match out.action {
-                    // A dragged target or stop: the engine reports each result in a notice
-                    // (refused in demo mode). Moving stops is allowed while trading is locked.
+                    // A dragged target or stop: the engine reports every position's result in
+                    // one notice (refused in demo mode). Moving stops is allowed while trading
+                    // is locked.
                     Some(chart::ChartAction::SetPositionSltp { tickets, sl, tp }) => {
-                        for ticket in tickets {
-                            let _ = engine.set_position_sltp(ticket, sl, tp);
-                        }
+                        let _ = engine.set_positions_sltp(tickets, sl, tp);
                     }
                     Some(chart::ChartAction::SetTicketAmount { level, dollars }) => self.cockpit.set_amount(level, dollars),
                     Some(chart::ChartAction::Refused(why)) => engine.set_notice(why, true),

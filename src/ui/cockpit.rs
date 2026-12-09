@@ -735,7 +735,7 @@ pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsho
                             let dist = default_sl / (p.volume * per_lot).max(1.0);
                             let sl_px = if sell { p.price + dist } else { p.price - dist };
                             let sl_px = (sl_px * 1000.0).round() / 1000.0;
-                            let _ = engine.set_position_sltp(p.ticket, Some(sl_px), None);
+                            let _ = engine.set_positions_sltp(vec![p.ticket], Some(sl_px), None);
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -92,8 +92,8 @@ impl OverlayState {
 /// into engine calls or ticket edits.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartAction {
-    /// Move the target or stop of these positions to one price (`Engine::set_position_sltp`
-    /// for each; `None` keeps that level).
+    /// Move the target or stop of these positions to one price (`Engine::set_positions_sltp`,
+    /// one notice for all; `None` keeps that level).
     SetPositionSltp { tickets: Vec<i64>, sl: Option<f64>, tp: Option<f64> },
     /// The ticket's target or stop amount, in whole dollars, from a dragged preview line.
     SetTicketAmount { level: Level, dollars: f64 },
