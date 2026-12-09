@@ -57,6 +57,8 @@ pub struct NewsBook {
     pub from: i64,
     pub to: i64,
     events: Vec<NewsEvent>,
+    /// Each release's place in `events`, by value id.
+    by_value: HashMap<i64, usize>,
     stats: HashMap<i64, EventStats>,
 }
 
@@ -92,8 +94,9 @@ impl NewsBook {
                     event,
                 }
             })
-            .collect();
-        NewsBook { from, to, events, stats }
+            .collect::<Vec<NewsEvent>>();
+        let by_value = events.iter().enumerate().map(|(i, e)| (e.event.value_id, i)).collect();
+        NewsBook { from, to, events, by_value, stats }
     }
 
     /// Reads the window for `first_bar` at `now` from the database.
@@ -114,7 +117,7 @@ impl NewsBook {
     }
 
     pub fn get(&self, value_id: i64) -> Option<&NewsEvent> {
-        self.events.iter().find(|e| e.event.value_id == value_id)
+        self.by_value.get(&value_id).map(|&i| &self.events[i])
     }
 
     /// The statistics of an event's past releases (empty when it has none).

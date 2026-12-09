@@ -589,22 +589,21 @@ impl Engine {
     /// chart's calendar window when older bars reach past it. Reads the database: never call
     /// it on the UI thread.
     fn publish_chart(&self) {
-        let view = self.candles.lock().view();
-        let first = view.bars.first().map(|b| b.time);
+        let (view, earliest) = {
+            let store = self.candles.lock();
+            (store.view(), store.earliest())
+        };
         self.state.write().chart = view;
-        if self.news_falls_short(first) {
+        if earliest.is_some_and(|t| t < self.state.read().news.from) {
             self.refresh_news();
         }
     }
 
-    /// Does the calendar window start after the chart's earliest bar?
-    fn news_falls_short(&self, first_bar: Option<i64>) -> bool {
-        first_bar.is_some_and(|t| t < self.state.read().news.from)
-    }
-
-    /// Rebuilds the chart's calendar window from the database (A0.9).
+    /// Rebuilds the chart's calendar window from the database (A0.9). It starts at the oldest
+    /// bar loaded in any timeframe, not the active one's, so a timeframe switch never drops a
+    /// release the book held (one the release desk may be showing).
     fn refresh_news(&self) {
-        let first = self.state.read().chart.bars.first().map(|b| b.time);
+        let first = self.candles.lock().earliest();
         let book = NewsBook::load(&self.db, first, Utc::now().timestamp());
         self.state.write().news = Arc::new(book);
     }
@@ -618,11 +617,6 @@ impl Engine {
             store.view()
         };
         self.state.write().chart = view.clone();
-        // A timeframe with longer history needs a wider calendar window, read off this thread.
-        if !self.demo && self.news_falls_short(view.bars.first().map(|b| b.time)) {
-            let me = self.clone();
-            self.rt.spawn_blocking(move || me.refresh_news());
-        }
         view
     }
 
@@ -1039,6 +1033,36 @@ fn sltp_notice(sl: Option<f64>, tp: Option<f64>, results: &[(i64, Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::sltp_notice;
+
+    #[test]
+    fn a_timeframe_switch_keeps_the_releases_the_book_holds() {
+        // A release only the daily history reaches (the 1-minute bars cover about two days).
+        let now = 1_796_800_000;
+        let engine = crate::demo::engine(crate::demo::DemoState::Normal, now);
+        let t = engine.candles.lock().bars("D1")[10].time + 13 * 3600;
+        let release = crate::db::CalendarEvent {
+            value_id: 777,
+            event_id: 77,
+            time_utc: t,
+            country: "US".into(),
+            currency: "USD".into(),
+            name: "Nonfarm Payrolls".into(),
+            importance: 3,
+            unit: "job".into(),
+            multiplier: 1,
+            actual: Some(190.0),
+            forecast: Some(180.0),
+            previous: Some(170.0),
+        };
+        engine.db.upsert_calendar(&[release]);
+        engine.select_timeframe("D1");
+        engine.refresh_news();
+        assert!(engine.state.read().news.get(777).is_some(), "opened from the daily chart");
+        // Back on 1m, the next calendar pass rebuilds the book: the release is still in it.
+        engine.select_timeframe("M1");
+        engine.refresh_news();
+        assert!(engine.state.read().news.get(777).is_some(), "dropped after the switch");
+    }
 
     fn ok(t: i64) -> (i64, Result<(), String>) {
         (t, Ok(()))

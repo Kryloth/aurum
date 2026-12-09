@@ -269,6 +269,12 @@ impl CandleStore {
         self.series.get(tf).map(|s| s.bars.clone()).unwrap_or_default()
     }
 
+    /// The open time of the oldest bar loaded in any timeframe (the chart's calendar window
+    /// starts there, so switching timeframes never narrows it).
+    pub fn earliest(&self) -> Option<i64> {
+        self.series.values().filter_map(|s| s.bars.first()).map(|b| b.time).min()
+    }
+
     /// `tf`'s generation (0 if it has no run).
     pub fn generation(&self, tf: &str) -> u64 {
         self.series.get(tf).map_or(0, |s| s.generation)
