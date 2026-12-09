@@ -301,3 +301,101 @@ Minor findings left (from the Phase 2 review):
   are cut in half (chart/mod.rs, no edge skip like the price axis); at 1520 px on 1m/5m the legend
   drops "buy price (ask)" and the hint; an auto-detected symbol change deletes candle rows inside the
   desk loop (tick stall not measured).
+
+## Phase 3
+
+### Where things live
+
+- `src/sessions.rs` (chrono-tz): `City` (`name`, `hours` 08-17 local, Tokyo 09-18, `row`),
+  `session_on(city, local date)` (none on the city's own Sat/Sun), `bands(from, to)`,
+  `segments(bands)` (split into parts with one set of open cities; neighbours with the same set
+  joined), `now_text(now, tz_offset_secs)` ("Now Sydney + Tokyo · Sydney closes 13:00 · London
+  opens 15:00"; a time on another local day gets its weekday). Phase 5 can use it for the top
+  strip's session item.
+- `src/order_math.rs`: `Level::{Target, Stop}`, `snap_to_tick`, `level_for_amount(buy, lots,
+  entry, dollars, level, value_per_lot, tick)` (the bridge's `_level_from`: entry +/- dollars /
+  (lots x value_per_lot), snapped), `amount_at`, `check_stop_distance` (a buy closes at the bid,
+  a sell at the ask; the level must be on its own side and at least `stops_level_usd` away).
+  **Phase 6's ticket should take its band prices from `level_for_amount`** so ticket and chart
+  agree.
+- `src/ui/chart/overlays/`: `mod.rs` (passes, `ChartFocus`, `Drag`, `OverlayState { drag, grips
+  }`, `ChartAction`), `sessions.rs`, `series.rs` (EMAs, 15m EMA, VWAP), `levels.rs` (Yday /
+  Today high and low from the radar), `day.rs` (`ChartSpan`, shading, fit drawing, readout card),
+  `dayfit.rs` (pure: `fit_day`, `swing_pivots`, `day_waves`, `percentile`), `order_lines.rs` (pure:
+  which lines, labels, merging, ladder `potential_prices` / `move_profit`, preview
+  `preview_amount`, `live_profit`), `orders.rs` (painting, tags, zone, grips), `draw.rs`
+  (`hline`, `label`, `fat_arrow`, `thin_arrow`), `news.rs` (the old news markers and banner,
+  unchanged, for Phase 4 to replace). `legacy.rs` is gone.
+- Order of passes in `render_chart`: `overlays::interact` first (so a drag is drawn where the
+  pointer is this frame), then grid, `paint_under`, volume and candles, `paint_over`, tags,
+  crosshair, HUD.
+- `ChartFrame` gained `now`, `focus`, `span`, `preview`; `BarView::position_of_time` (the logical
+  position of any time; `x_of_time` uses it).
+- `ChartState` gained `focus: Option<ChartFocus>` and `span: Option<ChartSpan>` (pub; set them
+  from anywhere), plus private bookkeeping (`zoomed_to`, `range_asked`, `newest`).
+  `ChartFocus::toggle(&mut slot, pick)` is a row click (again clears). `ChartSpan::today`,
+  `yesterday`, `this_week` (configured offset). **Phase 5's Today/Week chips and Phase 7's daily
+  summary set `shell.chart.span`**; the card's × clears it (`ChartAction::ClearSpan`, handled
+  inside `render_chart`).
+- `ChartOutput` gained `wants_range: Option<(from, to)>`; the shell calls
+  `engine.ensure_range` (its `expect(dead_code)` is gone).
+- `ChartAction`: `SetPositionSltp { tickets, sl, tp }` (one price for every position on a merged
+  line; the shell calls `set_position_sltp` per ticket), `SetTicketAmount { level, dollars }`
+  (`CockpitState::set_amount`), `Refused(text)` (shell: `engine.set_notice(text, true)`),
+  `ClearSpan`.
+- `cockpit::render_tab` and `render_orders` take `&mut Option<ChartFocus>`; dock rows (gold
+  border when selected) and History rows (gold tint) toggle it. Phase 6/7 rebuild those rows and
+  keep the toggle.
+- Theme: `TARGET` (sky, TP lines), `LEVEL_HIGH` / `LEVEL_LOW` (the old pink/green); stops use
+  `WARNING`.
+
+### Behaviour worth knowing
+
+- Sessions show on 1m-1h (hidden on 4h and 1D, where a session is a sliver of one candle).
+  Layout from the plot top: HUD (8), "Now" chip (36), caption rows (70, 86), cards from
+  `sessions::BELOW_CAPTIONS` (100). The day readout card sits there at the left.
+- Order tags sit at the plot's right edge, prices on the axis (3 dp); tags that would overlap
+  are pushed down (both columns), so a merged or nearby line never hides another. Draggable tags
+  carry three grip bars. Only positions move: a merged line with pending orders on it moves its
+  positions only; a line with only pending orders has no grip.
+- Dragging: the line follows the pointer (keeping where it was grabbed), snapped to the tick;
+  its tag reads "TP 3,778.000 · if hit +$74.00". Release checks every position on the line with
+  `check_stop_distance` against the live bid/ask; a refusal snaps back with a red notice. Esc
+  cancels (the shell skips its own Esc handling while `overlay_state.is_dragging()`). Nothing
+  checks the guard: moving stops works while locked (design).
+- Preview grips: the ticket amount is the dragged distance in whole dollars, at least $1; while
+  dragging, the line sits where that rounded amount puts it.
+- "Avg entry" is drawn per side with two or more positions on it ("Avg entry buy · 0.10
+  lots"); Aurum's old line needed every position on one side.
+- Merged SL lines carry the summed risk too ("SL ×2 −$74.00"); the old app showed only the
+  count.
+- Entry-line P/L is `order_lines::live_profit` (move to bid/ask in cents plus swap), the same
+  figure the dock shows today.
+- Zoom: a closed-trade focus (pad max(6 bars, 20% of max(12 bars, span))) and a span (pad
+  max(4 bars, 6%)) zoom the view once per timeframe and set price auto; if the bars are not
+  loaded the chart asks for `from - 8 bars .. to + 8 bars` once and zooms when they arrive
+  (`older_exhausted` zooms with what there is). Order focus does not zoom (as the old app).
+- New bars: `TimeScale::on_new_bars` keeps a scrolled-back view still (Phase 2 review item).
+
+### Screenshots
+
+- `--demo-chart` gained `focus=order|closed` (first position / newest closed trade) and
+  `span=today|week|yesterday`. `spacing`, `offset` and `price` now set the view only when one of
+  them is given (otherwise the first-load view, so focus and span can zoom).
+- Demo runs no longer carry egui memory (panel sizes, scroll offsets) from one run to the next:
+  the creator clears it and `persist_egui_memory` is false in demo mode. A stale demo
+  `app.ron` had scrolled the dock in one batch.
+- The commands used: `--demo --tf 15m --demo-chart spacing=5,offset=90` (sessions), `--tf 1m
+  --demo-chart price=3758:3786` (order lines), `... price=3758:3792,focus=order` (ladder and
+  zone), `--tf 5m --demo-chart focus=closed --tab history`, `--tf 15m --demo-chart span=today`,
+  `--demo-open ticket --tf 1m --demo-chart price=3758:3786` (preview), `--tf 1h --demo-chart
+  span=week`.
+
+### Deviations
+
+- Demo data: the first two positions share target 3,775.20 and stop 3,763.20 (as a batch does)
+  so merged lines show; the sell's target and the fourth template's target moved to the right
+  side of the price; closed trades enter at their M1 bar's close.
+- The plan says EMA/VWAP/levels "as tagged lines"; only the four high/low levels carry tags
+  (EMA values are in the HUD, as the old app had no EMA labels).
+- `ChartAction::SetPositionSltp` carries a ticket list (merged lines), not one ticket.
