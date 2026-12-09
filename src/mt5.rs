@@ -247,11 +247,23 @@ pub struct Mt5Bridge {
     pub latest_tick: Mutex<Option<Tick>>,
     pub last_push_ms: AtomicI64,
     pub python_path: Mutex<Option<PathBuf>>,
+    /// Demo mode: every call is refused and no Python process is ever started.
+    disabled: bool,
 }
 
 impl Mt5Bridge {
     pub fn new(symbol: String, max_order_lots: f64, max_batch_lots: f64) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::build(symbol, max_order_lots, max_batch_lots, false))
+    }
+
+    /// A bridge for demo mode: it never starts the Python worker and refuses every call,
+    /// so nothing can reach MetaTrader 5.
+    pub fn disabled(symbol: String) -> Arc<Self> {
+        Arc::new(Self::build(symbol, 2.0, 5.0, true))
+    }
+
+    fn build(symbol: String, max_order_lots: f64, max_batch_lots: f64, disabled: bool) -> Self {
+        Self {
             proc: Mutex::new(None),
             next_id: AtomicU64::new(1),
             symbol: Mutex::new(symbol),
@@ -262,7 +274,8 @@ impl Mt5Bridge {
             latest_tick: Mutex::new(None),
             last_push_ms: AtomicI64::new(0),
             python_path: Mutex::new(None),
-        })
+            disabled,
+        }
     }
 
     pub fn set_symbol(&self, sym: String) {
@@ -526,6 +539,9 @@ impl Mt5Bridge {
     }
 
     fn spawn_proc(&self) -> Result<BridgeProc, String> {
+        if self.disabled {
+            return Err("bridge disabled (demo mode)".into());
+        }
         let script = Self::ensure_bridge_script()?;
         let py = {
             let mut cached = self.python_path.lock();
@@ -575,6 +591,9 @@ impl Mt5Bridge {
     }
 
     pub fn call(&self, cmd: &str, mut args: Value) -> Result<Value, String> {
+        if self.disabled {
+            return Err(format!("bridge disabled (demo mode): {cmd} refused"));
+        }
         if let Some(obj) = args.as_object_mut() {
             if !obj.contains_key("symbol") {
                 obj.insert("symbol".into(), json!(self.symbol()));

@@ -3,6 +3,7 @@
 mod analytics;
 mod config;
 mod db;
+mod demo;
 mod discipline;
 mod engine;
 mod indicators;

@@ -20,6 +20,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 
+/// What every engine action returns in demo mode.
+pub const DEMO_REFUSAL: &str = "demo";
+
 pub const TIMEFRAMES: &[&str] = &["M1", "M5", "M15", "M30", "H1", "H4", "D1"];
 
 #[derive(Debug, Clone)]
@@ -62,6 +65,8 @@ pub struct Engine {
     warned_3m_tickets: parking_lot::Mutex<HashSet<i64>>,
     prev_open_tickets: parking_lot::Mutex<HashMap<i64, f64>>,
     prev_guard_locked: parking_lot::Mutex<bool>,
+    /// Demo mode (`--demo`): no bridge process, no engine threads, every action refused.
+    demo: bool,
 }
 
 impl Engine {
@@ -155,10 +160,44 @@ impl Engine {
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
             prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
             prev_guard_locked: parking_lot::Mutex::new(false),
+            demo: false,
         });
 
         engine.spawn_loops();
         engine
+    }
+
+    /// An engine for `--demo` and UI tests: serves `snapshot`, starts no threads and no bridge
+    /// process (its bridge refuses every call), uses an in-memory database, and refuses every
+    /// action with `Err(DEMO_REFUSAL)`.
+    pub fn demo(snapshot: LiveSnapshot) -> Arc<Self> {
+        let db = Arc::new(Database::open(std::path::Path::new(":memory:")).expect("in-memory DB"));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("Tokio runtime failed");
+        Arc::new(Self {
+            db,
+            bridge: Mt5Bridge::disabled(snapshot.config.symbol.clone()),
+            state: Arc::new(RwLock::new(snapshot)),
+            rt,
+            warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
+            prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
+            prev_guard_locked: parking_lot::Mutex::new(false),
+            demo: true,
+        })
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.demo
+    }
+
+    /// Every action starts with this: in demo mode it does nothing and says so.
+    fn ensure_live(&self) -> Result<(), String> {
+        if self.demo {
+            Err(DEMO_REFUSAL.into())
+        } else {
+            Ok(())
+        }
     }
 
     fn spawn_loops(self: &Arc<Self>) {
@@ -514,13 +553,16 @@ impl Engine {
         });
     }
 
-    pub fn set_history_days(self: &Arc<Self>, days: i64) {
+    pub fn set_history_days(self: &Arc<Self>, days: i64) -> Result<(), String> {
+        self.ensure_live()?;
         self.state.write().history_days = days;
         let me = self.clone();
         self.rt.spawn_blocking(move || me.refresh_history_sync());
+        Ok(())
     }
 
-    pub fn save_new_config(self: &Arc<Self>, mut new_cfg: AppConfig) {
+    pub fn save_new_config(self: &Arc<Self>, mut new_cfg: AppConfig) -> Result<(), String> {
+        self.ensure_live()?;
         new_cfg.discipline = new_cfg.discipline.sanitized();
         let (sym_changed, limits_changed) = {
             let st = self.state.read();
@@ -533,8 +575,9 @@ impl Engine {
             (sym_c, lim_c)
         };
         if let Err(e) = save_config(&new_cfg) {
-            self.set_notice(format!("Could not save settings: {e}"), true);
-            return;
+            let msg = format!("Could not save settings: {e}");
+            self.set_notice(msg.clone(), true);
+            return Err(msg);
         }
         if sym_changed {
             self.bridge.set_symbol(new_cfg.symbol.clone());
@@ -585,9 +628,11 @@ impl Engine {
                 me.sync_candles_step(true);
             }
         });
+        Ok(())
     }
 
-    pub fn trigger_install_services(self: &Arc<Self>) {
+    pub fn trigger_install_services(self: &Arc<Self>) -> Result<(), String> {
+        self.ensure_live()?;
         let me = self.clone();
         self.rt.spawn_blocking(move || {
             let sym = me.state.read().config.symbol.clone();
@@ -595,6 +640,7 @@ impl Engine {
             me.state.write().service_status = msg.clone();
             me.set_notice(msg, false);
         });
+        Ok(())
     }
 
     pub fn place_orders(
@@ -604,7 +650,8 @@ impl Engine {
         profit: Option<f64>,
         loss: Option<f64>,
         count: usize,
-    ) {
+    ) -> Result<(), String> {
+        self.ensure_live()?;
         // Hard Iron Guard enforcement in Rust using TODAY'S FROZEN rules BEFORE touching MT5!
         let (check, eff_max_order, eff_max_batch) = {
             let st = self.state.read();
@@ -648,8 +695,8 @@ impl Engine {
             (res, eff.max_order_lots, eff.max_batch_lots)
         };
         if let Err(msg) = check {
-            self.set_notice(msg, true);
-            return;
+            self.set_notice(msg.clone(), true);
+            return Err(msg);
         }
 
         self.state.write().busy_trade = true;
@@ -683,14 +730,16 @@ impl Engine {
                 Err(e) => me.set_notice(e, true),
             }
         });
+        Ok(())
     }
 
-    pub fn close_tickets(self: &Arc<Self>, tickets: Vec<i64>) {
+    pub fn close_tickets(self: &Arc<Self>, tickets: Vec<i64>) -> Result<(), String> {
+        self.ensure_live()?;
         if tickets.is_empty() {
-            return;
+            return Ok(());
         }
         if self.state.read().busy_trade {
-            return;
+            return Ok(());
         }
         self.state.write().busy_trade = true;
         let me = self.clone();
@@ -721,9 +770,11 @@ impl Engine {
                 Err(e) => me.set_notice(e, true),
             }
         });
+        Ok(())
     }
 
-    pub fn move_to_breakeven(self: &Arc<Self>, ticket: i64, entry: f64, side: String) {
+    pub fn move_to_breakeven(self: &Arc<Self>, ticket: i64, entry: f64, side: String) -> Result<(), String> {
+        self.ensure_live()?;
         let me = self.clone();
         self.rt.spawn_blocking(move || {
             // Place SL slightly on the winning side of entry (+$0.05) to cover spread/tiny slippage
@@ -740,9 +791,11 @@ impl Engine {
                 Err(e) => me.set_notice(format!("Breakeven failed: {e}"), true),
             }
         });
+        Ok(())
     }
 
-    pub fn set_position_sltp(self: &Arc<Self>, ticket: i64, sl: Option<f64>, tp: Option<f64>) {
+    pub fn set_position_sltp(self: &Arc<Self>, ticket: i64, sl: Option<f64>, tp: Option<f64>) -> Result<(), String> {
+        self.ensure_live()?;
         let me = self.clone();
         self.rt.spawn_blocking(move || match me.bridge.modify_sltp(ticket, sl, tp) {
             Ok(_) => {
@@ -751,9 +804,11 @@ impl Engine {
             }
             Err(e) => me.set_notice(format!("Modify failed: {e}"), true),
         });
+        Ok(())
     }
 
-    pub fn lock_for_today(self: &Arc<Self>, reason: Option<String>) {
+    pub fn lock_for_today(self: &Arc<Self>, reason: Option<String>) -> Result<(), String> {
+        self.ensure_live()?;
         let (cfg_disc, tz_off, realized, sound_on) = {
             let st = self.state.read();
             (
@@ -771,9 +826,11 @@ impl Engine {
         self.state.write().guard = Some(g);
         sound::play(SoundKind::GuardLock, sound_on);
         self.set_notice("Iron Guard locked for the rest of today.", false);
+        Ok(())
     }
 
     pub fn try_override_lock(self: &Arc<Self>, phrase: &str) -> Result<(), String> {
+        self.ensure_live()?;
         let (cfg_disc, tz_off, realized) = {
             let st = self.state.read();
             (
@@ -792,11 +849,26 @@ impl Engine {
         Ok(())
     }
 
-    pub fn done_for_today(self: &Arc<Self>, close_mt5: bool) {
-        self.lock_for_today(Some("Done for Today — locked & closed cleanly.".into()));
+    pub fn done_for_today(self: &Arc<Self>, close_mt5: bool) -> Result<(), String> {
+        self.ensure_live()?;
+        self.lock_for_today(Some("Done for Today — locked & closed cleanly.".into()))?;
         if close_mt5 {
             close_mt5_terminal();
         }
+        Ok(())
+    }
+
+    /// Starts the MetaTrader 5 terminal (top strip "Open MT5").
+    pub fn launch_mt5_terminal(&self) -> Result<(), String> {
+        self.ensure_live()?;
+        crate::mt5::launch_mt5_terminal();
+        Ok(())
+    }
+
+    /// Saves the UI's layout and view choices (config.json `ui_state`); never the guard rules.
+    pub fn save_ui_state(&self, ui_state: &crate::config::UiState) -> Result<(), String> {
+        self.ensure_live()?;
+        crate::config::save_ui_state(ui_state)
     }
 
     pub fn clear_notice(&self) {
