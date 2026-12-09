@@ -20,8 +20,6 @@ const NOW_CHIP_TOP: f32 = 36.0;
 const CAPTION_TOP: f32 = 70.0;
 const CAPTION_ROW: f32 = 16.0;
 pub const BELOW_CAPTIONS: f32 = 100.0;
-/// Sessions show up to 1h candles; on 4h and 1D a session is a sliver of one candle.
-const MAX_BAR_SECS: i64 = 3600;
 
 pub fn color(city: City) -> Color32 {
     match city {
@@ -33,7 +31,8 @@ pub fn color(city: City) -> Color32 {
 }
 
 fn shown(f: &ChartFrame) -> bool {
-    f.overlays.show_sessions && f.bar_secs <= MAX_BAR_SECS && !f.bars.is_empty()
+    // Every timeframe, as the old app: on 4h and 1D a session covers part of a candle.
+    f.overlays.show_sessions && !f.bars.is_empty()
 }
 
 /// The sessions overlapping the visible stretch, future slots included.
