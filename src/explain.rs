@@ -196,6 +196,7 @@ pub fn result_text(plain_name: &str, e: &CalendarEvent) -> Option<String> {
 }
 
 /// "Gold rose $12.37 in the next hour" / "Gold was flat over the next hour".
+#[cfg_attr(not(test), expect(dead_code, reason = "Phase 7 (All news, Coming up) reads it; delete this line once used"))]
 pub fn gold_move(v: Option<f64>, horizon: &str) -> Option<String> {
     let v = v?;
     Some(if v == 0.0 {
@@ -206,6 +207,7 @@ pub fn gold_move(v: Option<f64>, horizon: &str) -> Option<String> {
 }
 
 /// Python's `round()` to a whole number: halves go to the even neighbour.
+#[cfg_attr(not(test), expect(dead_code, reason = "Phase 7 (All news, Coming up) reads it; delete this line once used"))]
 fn round_half_even(x: f64) -> f64 {
     let r = x.round();
     if (x - x.trunc()).abs() == 0.5 && r % 2.0 != 0.0 {
@@ -216,6 +218,7 @@ fn round_half_even(x: f64) -> f64 {
 }
 
 /// `_usual`: what gold usually did in one block of past releases, if there are three or more.
+#[cfg_attr(not(test), expect(dead_code, reason = "Phase 7 (All news, Coming up) reads it; delete this line once used"))]
 fn usual(d: Option<&Dist>) -> Option<String> {
     let d = d.filter(|d| d.n >= 3)?;
     let ups = round_half_even(d.pct_up * d.n as f64 / 100.0) as usize;
@@ -231,6 +234,7 @@ fn usual(d: Option<&Dist>) -> Option<String> {
 
 /// What `history_sentences` says about an event's past reactions.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(not(test), expect(dead_code, reason = "Phase 7 (All news, Coming up) reads it; delete this line once used"))]
 pub struct HistorySentences {
     pub typical_move_1h: Option<f64>,
     pub samples: usize,
@@ -240,6 +244,7 @@ pub struct HistorySentences {
 }
 
 /// The plain-English summary of an event's past gold reactions (`history_sentences`).
+#[cfg_attr(not(test), expect(dead_code, reason = "Phase 7 (All news, Coming up) reads it; delete this line once used"))]
 pub fn history_sentences(stats: &EventStats) -> HistorySentences {
     let Some(all) = stats.all.ret_1h else {
         return HistorySentences {

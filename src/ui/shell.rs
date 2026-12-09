@@ -16,6 +16,7 @@ use crate::config::UiState;
 use crate::engine::{Engine, LiveSnapshot};
 use crate::ui::chart::{self, ChartState, OrderPreview};
 use crate::ui::cockpit::{self, CockpitState, DeskTab};
+use crate::ui::release_desk::{self, DeskAction, DeskState};
 use crate::ui::theme;
 use crate::ui::widgets::{self, slot, Escape, SlotRegistry};
 use crate::ui::topbar;
@@ -69,6 +70,8 @@ pub struct Shell {
     pub chart: ChartState,
     pub cockpit: CockpitState,
     pub dock_tab: DockTab,
+    /// The release desk's open rows and tables.
+    pub desk: DeskState,
     panel_width: f32,
     dock_height: f32,
     open_at_start: Option<OpenAtStart>,
@@ -92,6 +95,7 @@ impl Shell {
             chart,
             cockpit,
             dock_tab,
+            desk: DeskState::default(),
             panel_width: ui_state.panel_width.clamp(theme::PANEL_MIN_W, theme::PANEL_MAX_W),
             dock_height: ui_state.dock_height.max(theme::DOCK_MIN_H),
             open_at_start,
@@ -268,6 +272,7 @@ impl Shell {
     pub fn open_releases(&mut self, ids: Vec<i64>) {
         self.chart.releases = ids;
         self.dock_tab = DockTab::ReleaseDesk;
+        self.desk = DeskState::default();
     }
 
     /// The armed ticket as the chart previews it: the lots the order would go out with (none
@@ -308,11 +313,11 @@ impl Shell {
                     Frame::new().inner_margin(Margin::same(theme::SPACE_S as i8)).show(ui, |ui| match self.dock_tab {
                         DockTab::Orders => cockpit::render_orders(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus),
                         DockTab::ReleaseDesk => {
-                            ui.add_space(theme::SPACE_M);
-                            ui.label(
-                                RichText::new("Pick a news release on the chart or in the News tab to see it here.")
-                                    .color(theme::TEXT_MUTED),
-                            );
+                            let (now, tz) = (chrono::Utc::now().timestamp(), snap.config.timezone_offset_mins as i64 * 60);
+                            let action = release_desk::render(ui, &snap.news, &self.chart.releases, &mut self.desk, now, tz);
+                            if action == Some(DeskAction::Close) {
+                                self.chart.releases.clear();
+                            }
                         }
                     });
                 });
@@ -695,6 +700,31 @@ mod tests {
         assert!(shell.cockpit.ticket_armed, "Esc went to the drag");
         h.run(vec![key(egui::Key::Escape)], |ctx| shell.show(ctx, &engine));
         assert!(!shell.cockpit.ticket_armed, "with no drag, Esc disarms");
+    }
+
+    fn click(h: &mut Harness, shell: &mut Shell, engine: &Arc<Engine>, at: Pos2) {
+        for events in [vec![egui::Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]] {
+            h.run(events, |ctx| shell.show(ctx, engine));
+        }
+    }
+
+    #[test]
+    fn opened_releases_show_in_the_desk_whose_rows_expand_and_whose_cross_closes_it() {
+        let (engine, mut shell, mut h) = window();
+        // Nonfarm payrolls with the two reports released with it.
+        let ids = engine.state.read().news.bundle(2000);
+        assert_eq!(ids.len(), 3);
+        shell.open_releases(ids);
+        assert_eq!(shell.dock_tab, DockTab::ReleaseDesk);
+        h.run(Vec::new(), |ctx| shell.show(ctx, &engine));
+        // The first row (payrolls: biggest, then by name) sits under the desk's header (44 px) and
+        // the column header (22 px), inside the body's 8 px margin.
+        let body = SlotRegistry::current(&h.ctx).get("dock.body").expect("dock body");
+        click(&mut h, &mut shell, &engine, Pos2::new(body.left() + 120.0, body.top() + 8.0 + 44.0 + 22.0 + 24.0));
+        assert!(shell.desk.expanded.contains(&2000), "{:?}", shell.desk.expanded);
+        // The × at the header's right closes the desk's selection.
+        click(&mut h, &mut shell, &engine, Pos2::new(body.right() - 8.0 - 16.0, body.top() + 8.0 + 16.0));
+        assert!(shell.chart.releases.is_empty());
     }
 
     #[test]

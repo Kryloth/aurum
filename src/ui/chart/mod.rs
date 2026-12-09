@@ -18,6 +18,7 @@ pub mod scale;
 pub mod ticks;
 mod toolbar;
 
+pub use overlays::news::dot_color as news_dot_color;
 pub use overlays::{ChartAction, ChartFocus, ChartSpan, OrderPreview};
 pub use toolbar::{render_legend, render_toolbar, CHART_POPOVERS};
 

@@ -106,6 +106,17 @@ struct DemoChart {
     focus: Option<DemoFocus>,
     /// `span=today|week|yesterday` shades that span.
     span: Option<DemoSpan>,
+    /// `release=past|next` opens the newest big release whose hour is over, or the next big
+    /// one ahead, with the releases due with it, in the release desk.
+    release: Option<DemoRelease>,
+    /// `expand=<row>` opens that desk row (0 is the first).
+    expand: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DemoRelease {
+    Past,
+    Next,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,6 +168,14 @@ impl DemoChart {
                         _ => return Err(format!("span={v}: use today, week or yesterday")),
                     })
                 }
+                "release" => {
+                    out.release = Some(match v {
+                        "past" => DemoRelease::Past,
+                        "next" => DemoRelease::Next,
+                        _ => return Err(format!("release={v}: use past or next")),
+                    })
+                }
+                "expand" => out.expand = Some(v.parse().map_err(|_| format!("expand={v}: use a row number"))?),
                 other => return Err(format!("unknown key {other}")),
             }
         }
@@ -280,6 +299,21 @@ fn main() -> eframe::Result<()> {
             None => None,
         };
         let (now, tz) = (chrono::Utc::now().timestamp(), snap.config.timezone_offset_mins);
+        let big = |e: &&calendar::NewsEvent| e.event.importance >= 3;
+        let pick = match view.release {
+            Some(DemoRelease::Past) => snap.news.events().iter().rev().filter(big).find(|e| e.event.time_utc <= now - 3600),
+            Some(DemoRelease::Next) => snap.news.events().iter().filter(big).find(|e| e.event.time_utc > now),
+            None => None,
+        };
+        if let Some(e) = pick {
+            shell.open_releases(snap.news.bundle(e.event.value_id));
+            if let Some(row) = view.expand {
+                let shown = ui::release_desk::loaded(&snap.news, &shell.chart.releases);
+                if let Some(e) = shown.get(row) {
+                    shell.desk.expanded.insert(e.event.value_id);
+                }
+            }
+        }
         shell.chart.span = view.span.map(|s| match s {
             DemoSpan::Today => ui::chart::ChartSpan::today(now, tz),
             DemoSpan::Week => ui::chart::ChartSpan::this_week(now, tz),
@@ -383,12 +417,18 @@ mod tests {
                 price: Some((3760.0, 3790.5)),
                 pointer: Some((600.0, 400.0)),
                 focus: None,
-                span: None
+                span: None,
+                release: None,
+                expand: None,
             })
         );
         let a = parse(&["--demo-chart", "focus=closed,span=week"]).unwrap().demo_chart.unwrap();
         assert_eq!((a.focus, a.span), (Some(DemoFocus::Closed), Some(DemoSpan::Week)));
         assert!(parse(&["--demo-chart", "focus=everything"]).is_err());
         assert!(parse(&["--demo-chart", "span=month"]).is_err());
+        let a = parse(&["--demo-chart", "release=past,expand=1"]).unwrap().demo_chart.unwrap();
+        assert_eq!((a.release, a.expand), (Some(DemoRelease::Past), Some(1)));
+        assert!(parse(&["--demo-chart", "release=soon"]).is_err());
+        assert!(parse(&["--demo-chart", "expand=first"]).is_err());
     }
 }

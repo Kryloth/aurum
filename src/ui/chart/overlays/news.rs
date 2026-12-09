@@ -5,7 +5,7 @@
 //!   dots, biggest on top, one per plain name, on a floor 12 px above the highest visible candle,
 //!   22 px apart. Purple for big, yellow for medium.
 //! - Names: the top dot of a column, when big, carries its short name ("+N" for more; a
-//!   scheduled one adds its weekday and time) 11 px above it. When names crowd, the nearest
+//!   scheduled one adds its weekday and time) just above it. When names crowd, the nearest
 //!   release ahead wins, then the most recent one behind.
 //! - Stems: dotted grey from the dots down to the candle's high; dashed gold to the bottom for
 //!   a scheduled release.
@@ -119,11 +119,10 @@ pub fn banner_text(soon: &BigSoon, now: i64) -> (String, String) {
     (when, text)
 }
 
-/// Dots stand this far above the highest visible candle, one floor apart; a name sits half a
-/// floor above its dot.
+/// Dots stand this far above the highest visible candle, one floor apart; a name sits just
+/// over its top dot's ring (the old app's half floor, with room for the 12 px type).
 const GROUND_PX: f32 = 12.0;
 const FLOOR_PX: f32 = 22.0;
-const SUBFLOOR_PX: f32 = 11.0;
 const MAX_STACK: usize = 4;
 /// The top dot keeps this far below the plot's top (a manual price range can push dots up).
 const TOP_MARGIN_PX: f32 = 10.0;
@@ -309,7 +308,7 @@ pub fn paint_dots(f: &ChartFrame, hits: &mut Hits) {
     }
 }
 
-/// Furniture: the big-news banner, in the first free place along the plot's top.
+/// Furniture: the big-news banner, in the first free place along the plot's top or bottom.
 pub fn paint_banner(f: &ChartFrame, hits: &mut Hits) {
     if !f.overlays.show_news {
         return;
@@ -327,7 +326,10 @@ pub fn paint_banner(f: &ChartFrame, hits: &mut Hits) {
     let (p, s) = (f.plot, theme::SPACE_S);
     let at = |x: f32, y: f32| Rect::from_min_size(Pos2::new(x, p.top() + y), size);
     let (centre, right) = (p.center().x - size.x * 0.5, p.right() - s - size.x);
-    let candidates = [at(centre, s), at(right, s), at(centre, 36.0), at(right, 36.0), at(right, 64.0)];
+    // Along the top under the HUD and the "Now" chip, else along the bottom (over the volume,
+    // where no dot or label goes).
+    let bottom = p.height() - s - size.y;
+    let candidates = [at(centre, s), at(right, s), at(right, 36.0), at(centre, 36.0), at(centre, bottom), at(right, bottom)];
     let Some(rect) = f.labels.place(candidates.into_iter().filter(|r| r.left() >= p.left())) else { return };
     f.painter.rect(rect, egui::CornerRadius::same(6), theme::mix(theme::BG_CARD, theme::NEWS_BIG, 0.32), Stroke::new(1.0_f32, theme::NEWS_BIG), egui::StrokeKind::Inside);
     f.painter.galley(rect.min + Vec2::new(theme::SPACE_M, 5.0), galley, theme::TEXT);
@@ -357,10 +359,12 @@ pub fn paint_labels(f: &ChartFrame) {
         let text = name_text(c.shown[0], c.total, c.future(), f.tz_offset_secs);
         let galley = f.painter.layout_no_wrap(text, theme::font(theme::FONT_SMALL), color);
         let size = galley.size() + Vec2::new(8.0, 2.0);
-        let y = c.top_y() - SUBFLOOR_PX - size.y * 0.5;
-        let candidates = [x - size.x * 0.5, x - size.x + 6.0, x - 6.0]
-            .map(|left| Rect::from_min_size(Pos2::new(left, y - size.y * 0.5), size))
+        // Centred just over the top dot's ring, else to either side, else a floor higher.
+        let lefts = [x - size.x * 0.5, x - size.x + 6.0, x - 6.0];
+        let first = c.top_y() - RING_R - 2.0 - size.y * 0.5;
+        let candidates = [first, first - FLOOR_PX]
             .into_iter()
+            .flat_map(|y| lefts.map(|left| Rect::from_min_size(Pos2::new(left, y - size.y * 0.5), size)))
             .filter(|r| f.plot.contains_rect(*r));
         if let Some(rect) = f.labels.place(candidates) {
             text_in(f, rect, galley, color);
