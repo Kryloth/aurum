@@ -480,6 +480,99 @@ impl UiStateSaver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::demo::{self, DemoState};
+    use crate::ui::test_support::Harness;
+
+    const NOW: i64 = 1_796_800_000; // 2026-12-09 07:06 UTC
+
+    /// How much data the sample carries.
+    #[derive(Debug, Clone, Copy)]
+    enum Data {
+        /// Nothing loaded yet: no tick, no account, no guard, empty lists, bootstrap message.
+        Nothing,
+        /// The normal demo sample.
+        Sample,
+        /// Eight positions, sixty headlines, long history.
+        Lots,
+    }
+
+    fn snapshot(state: DemoState, data: Data) -> LiveSnapshot {
+        let mut snap = demo::snapshot(state, NOW);
+        match data {
+            Data::Sample => {}
+            Data::Nothing => {
+                snap.tick = None;
+                snap.tick_live = false;
+                snap.desk = None;
+                snap.guard = None;
+                snap.radar = None;
+                snap.flow = None;
+                snap.retail = None;
+                snap.upcoming.clear();
+                snap.headlines.clear();
+                snap.history_trades.clear();
+                snap.history_stats = None;
+                snap.outlook_1h = None;
+                snap.outlook_4h = None;
+                snap.outlook_12h = None;
+                snap.bootstrap_status = Some("Checking MT5 bridge runtime…".into());
+                for bars in snap.candles.values_mut() {
+                    bars.clear();
+                }
+            }
+            Data::Lots => {
+                snap.desk.as_mut().unwrap().positions = demo::positions(NOW, 8);
+                snap.headlines = demo::headlines(NOW, 60);
+                let more = snap.history_trades.clone();
+                snap.history_trades.extend(more.iter().cloned().chain(more.iter().cloned()));
+            }
+        }
+        snap
+    }
+
+    /// Renders the whole window headless for a few frames and returns the slots of the last.
+    fn slots(state: DemoState, data: Data, tab: DeskTab, dock_tab: DockTab) -> SlotRegistry {
+        let engine = Engine::demo(snapshot(state, data));
+        let mut shell = Shell::new(UiState { tab: tab.id().into(), ..UiState::default() }, None);
+        shell.dock_tab = dock_tab;
+        let mut h = Harness::new(Vec2::new(1520.0, 920.0));
+        for _ in 0..4 {
+            h.run(Vec::new(), |ctx| shell.show(ctx, &engine));
+        }
+        SlotRegistry::current(&h.ctx)
+    }
+
+    #[test]
+    fn no_slot_moves_or_resizes_when_the_data_changes() {
+        let expected_slots = [
+            "top", "top.brand", "top.price", "top.session", "top.guard",
+            "panel", "panel.account", "panel.tabs", "panel.body",
+            "panel.account.balance", "panel.account.equity", "panel.account.margin", "panel.account.today", "panel.account.open",
+            "chart.toolbar", "chart.plot", "dock", "dock.tabs", "dock.body",
+        ];
+        for tab in DeskTab::ALL {
+            for dock_tab in [DockTab::Orders, DockTab::ReleaseDesk] {
+                let reference = slots(DemoState::Normal, Data::Sample, tab, dock_tab);
+                let names: Vec<&str> = reference.names().collect();
+                for name in expected_slots {
+                    assert!(names.contains(&name), "{tab:?}: slot {name} missing; have {names:?}");
+                }
+                for state in [DemoState::Normal, DemoState::Cooldown, DemoState::Locked] {
+                    for data in [Data::Nothing, Data::Sample, Data::Lots] {
+                        let other = slots(state, data, tab, dock_tab);
+                        for name in &names {
+                            assert_eq!(
+                                other.get(name),
+                                reference.get(name),
+                                "slot {name} differs: tab {tab:?}, dock {dock_tab:?}, {state:?}, {data:?}"
+                            );
+                        }
+                        assert_eq!(other.names().count(), names.len(), "{tab:?} {state:?} {data:?}: slot set differs");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn layout_saves_once_after_it_settles() {
