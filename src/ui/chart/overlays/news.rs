@@ -18,6 +18,7 @@
 //!
 //! Every dot, name, the arrow's label and the banner take their places from the label board.
 
+use super::draw::vdash;
 use super::ChartAction;
 use crate::calendar::{BigSoon, NewsEvent};
 use crate::explain::short_name;
@@ -239,15 +240,6 @@ fn arrow(f: &ChartFrame) -> Option<(Pos2, Pos2, HourMove)> {
     Some((a, b, m))
 }
 
-/// A dashed vertical line at `x` from `top` to `bottom`.
-fn vdash(f: &ChartFrame, x: f32, top: f32, bottom: f32, dash: f32, gap: f32, stroke: Stroke) {
-    let mut y = top;
-    while y < bottom {
-        f.painter.vline(x, y..=(y + dash).min(bottom), stroke);
-        y += dash + gap;
-    }
-}
-
 /// The lines pass: stems, the selected candle, the one-hour arrow.
 pub fn paint_lines(f: &ChartFrame) {
     let cols = columns(f);
@@ -258,11 +250,11 @@ pub fn paint_lines(f: &ChartFrame) {
             Some(i) if i >= f.first_bar && i <= f.last_bar => {
                 let end = f.y(f.bars.get(i).high);
                 if end - start >= 3.0 {
-                    vdash(f, x, start, end, 1.0, 3.0, Stroke::new(1.0_f32, Color32::from_rgb(156, 163, 175).gamma_multiply(0.7)));
+                    vdash(&f.painter, x, start, end, 2.0, 2.0, Stroke::new(1.0_f32, Color32::from_rgb(156, 163, 175).gamma_multiply(0.7)));
                 }
             }
             Some(_) => {}
-            None => vdash(f, x, start, f.plot.bottom(), 4.0, 4.0, Stroke::new(1.0_f32, theme::GOLD.gamma_multiply(0.35))),
+            None => vdash(&f.painter, x, start, f.plot.bottom(), 4.0, 4.0, Stroke::new(1.0_f32, theme::GOLD.gamma_multiply(0.35))),
         }
     }
     let Some((_, time)) = picked(f) else { return };

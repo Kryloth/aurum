@@ -18,7 +18,7 @@
 
 pub mod day;
 pub mod dayfit;
-mod draw;
+pub(crate) mod draw;
 mod levels;
 pub mod news;
 pub mod order_lines;

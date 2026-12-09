@@ -535,12 +535,7 @@ fn axis_labels(f: &ChartFrame, painter: &egui::Painter, time_ticks: &[(isize, St
 
 /// A dashed line across the plot at `y`.
 fn dashed_hline(f: &ChartFrame, y: f32, dash: f32, gap: f32, color: Color32) {
-    let y = y.round() + 0.5;
-    let mut x = f.plot.left();
-    while x < f.plot.right() {
-        f.painter.hline(x..=(x + dash).min(f.plot.right()), y, Stroke::new(1.0_f32, color));
-        x += dash + gap;
-    }
+    overlays::draw::hdash(&f.painter, y.round() + 0.5, f.plot.left(), f.plot.right(), dash, gap, Stroke::new(1.0_f32, color));
 }
 
 /// The ask (Buy) dotted line and the bid dashed line (C2.6); their tags come later.
@@ -588,11 +583,7 @@ fn crosshair_lines(f: &ChartFrame) {
     let (Some(p), Some(slot)) = (f.hover, crosshair_slot(f)) else { return };
     let x = f.x(slot as f32).round() + 0.5;
     let color = theme::TEXT_MUTED.gamma_multiply(0.7);
-    let mut y = f.plot.top();
-    while y < f.plot.bottom() {
-        f.painter.vline(x, y..=(y + 4.0).min(f.plot.bottom()), Stroke::new(1.0_f32, color));
-        y += 8.0;
-    }
+    overlays::draw::vdash(&f.painter, x, f.plot.top(), f.plot.bottom(), 4.0, 4.0, Stroke::new(1.0_f32, color));
     dashed_hline(f, p.y, 4.0, 4.0, color);
 }
 
