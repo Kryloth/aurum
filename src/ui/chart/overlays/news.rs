@@ -10,8 +10,9 @@
 //! - Stems: dotted grey from the dots down to the candle's high; dashed gold to the bottom for
 //!   a scheduled release.
 //! - The selected release (the release desk's first): its candle outlined and filled gold, its
-//!   dots ringed, and the one-hour move as an arrow from the candle's open to the price an
-//!   hour on, "+$4.20 · 1h" (or "· so far" while the hour runs).
+//!   dots ringed, and on candles shorter than an hour the one-hour move as an arrow from the
+//!   base price at the release to the price an hour on, labelled with the release's measured
+//!   `ret_1h` (the release desk's number), "+$4.20 · 1h" (or "· so far" while the hour runs).
 //! - The banner: a big release due within 15 minutes, with a live countdown; it opens it.
 //! - A click (a press that moved under 4 px) on the banner, the spike pill, a dot or a candle
 //!   opens its releases in the release desk, in that order of priority.
@@ -54,39 +55,56 @@ pub fn stack_of<'a>(events: &[&'a NewsEvent]) -> (Vec<&'a NewsEvent>, usize) {
     (unique, total)
 }
 
-/// The one-hour move after a release in the bar opening at `news_bar` (C2.14): from that bar's
-/// open to the close of the last bar finished by an hour later (or the newest bar, while the
-/// hour runs).
+/// The one-hour move after a release (C2.14): from the base price (the close of the last bar
+/// finished before it) to the price an hour on, or to now while the hour runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HourMove {
-    /// The news bar and the bar the move ends on.
-    pub from: usize,
-    pub to: usize,
-    pub open: f64,
-    pub close: f64,
+    /// The release time and the time the move ends at.
+    pub start: i64,
+    pub end: i64,
+    pub base: f64,
+    /// Price at `end` minus `base`.
+    pub change: f64,
     /// The hour is over.
     pub done: bool,
 }
 
-/// `None` when the bar is not loaded or no later bar exists yet.
-pub fn hour_move(bars: &BarView, news_bar: i64, step: i64) -> Option<HourMove> {
-    let from = bars.index_at_or_before(news_bar).filter(|&i| bars.get(i).time == news_bar)?;
-    let n = bars.len();
-    // The last bar finished by an hour after the bar opened; the newest while the hour runs.
-    let to = match bars.index_at_or_before(news_bar + 3600 - step) {
-        Some(j) if j >= from => j,
-        _ => n - 1,
-    };
-    if to <= from {
+/// The selected release's one-hour move at `now`, on bars of `step` seconds. The release's
+/// measured reaction gives it (base and `ret_1h`, the number the release desk shows); until the
+/// hour is measured, the reaction's base (else the close of the chart's last bar finished before
+/// the release) to the close of the bar finished an hour on, or to the newest price while the
+/// hour runs. `None` on 1h and longer candles (the hour is one candle or less, and the desk
+/// carries the number), and when the chart has no bar before or after the release.
+pub fn hour_move(bars: &BarView, release: &NewsEvent, step: i64, now: i64) -> Option<HourMove> {
+    if step >= 3600 {
         return None;
     }
-    let end = bars.get(to).time + step;
-    Some(HourMove { from, to, open: bars.get(from).open, close: bars.get(to).close, done: end >= news_bar + 3600 - 1 })
+    let t = release.event.time_utc;
+    let reaction = release.reaction.as_ref();
+    if let Some((r, change)) = reaction.and_then(|r| Some((r, r.ret_1h?))) {
+        return Some(HourMove { start: t, end: t + 3600, base: r.base_price, change, done: true });
+    }
+    // The close of the last chart bar finished by `ts`.
+    let close_by = |ts: i64| bars.index_at_or_before(ts - step).map(|i| bars.get(i).close);
+    let base = reaction.map(|r| r.base_price).or_else(|| close_by(t))?;
+    let newest = bars.last()?;
+    if newest.time + step <= t || now <= t {
+        return None;
+    }
+    // Over once the chart has the bar closing the hour; until then (or while bars lag, say with
+    // MetaTrader 5 away) to the newest price, where the newest bar ends or now.
+    let hour_end = t + 3600;
+    let (end, price, done) = if now >= hour_end && newest.time + step >= hour_end {
+        (hour_end, close_by(hour_end)?, true)
+    } else {
+        (now.min(newest.time + step).min(hour_end), newest.close, false)
+    };
+    Some(HourMove { start: t, end, base, change: price - base, done })
 }
 
 /// The arrow's label: "+$4.20 · 1h", "−$1.05 · so far".
 pub fn hour_move_text(m: &HourMove) -> String {
-    format!("{} · {}", theme::fmt_signed_money(m.close - m.open), if m.done { "1h" } else { "so far" })
+    format!("{} · {}", theme::fmt_signed_money(m.change), if m.done { "1h" } else { "so far" })
 }
 
 /// A column's name: "US Jobs report +2", and for a scheduled one " · Wed 14:30" in the
@@ -226,17 +244,13 @@ fn picked<'a>(f: &'a ChartFrame) -> Option<(&'a NewsEvent, i64)> {
     Some((e, time))
 }
 
-/// Screen x of a bar time's centre (future slots included), as the old `logicalOf`.
-fn x_of_open(f: &ChartFrame, t: i64) -> f32 {
-    f.x(f.bars.position_of_time(t, f.bar_secs) + 0.5)
-}
-
-/// The selected release's one-hour arrow, from the news bar's open to the move's end.
+/// The selected release's one-hour arrow, from the base price at the release to the price at
+/// the move's end.
 fn arrow(f: &ChartFrame) -> Option<(Pos2, Pos2, HourMove)> {
-    let (_, time) = picked(f)?;
-    let m = hour_move(f.bars, time, f.bar_secs)?;
-    let a = Pos2::new(x_of_open(f, f.bars.get(m.from).time), f.y(m.open));
-    let b = Pos2::new(x_of_open(f, f.bars.get(m.to).time + f.bar_secs), f.y(m.close));
+    let (e, _) = picked(f)?;
+    let m = hour_move(f.bars, e, f.bar_secs, f.now)?;
+    let a = Pos2::new(f.x_of_time(m.start), f.y(m.base));
+    let b = Pos2::new(f.x_of_time(m.end), f.y(m.base + m.change));
     Some((a, b, m))
 }
 
@@ -270,7 +284,7 @@ pub fn paint_lines(f: &ChartFrame) {
         f.painter.rect_stroke(body, 0.0, stroke, egui::StrokeKind::Middle);
     }
     if let Some((a, b, m)) = arrow(f) {
-        let c = if m.close >= m.open { theme::UP } else { theme::DOWN };
+        let c = if m.change >= 0.0 { theme::UP } else { theme::DOWN };
         super::draw::fat_arrow(&f.painter, a, b, c.gamma_multiply(0.62), theme::mix(c, theme::TEXT, 0.35));
     }
 }
@@ -363,7 +377,7 @@ pub fn paint_labels(f: &ChartFrame) {
         }
     }
     if let Some((a, b, m)) = arrow(f) {
-        let color = if m.close >= m.open { theme::LEVEL_LOW } else { theme::LEVEL_HIGH };
+        let color = if m.change >= 0.0 { theme::LEVEL_LOW } else { theme::LEVEL_HIGH };
         let galley = f.painter.layout_no_wrap(hour_move_text(&m), theme::font_semibold(theme::FONT_SMALL), color);
         let size = galley.size() + Vec2::new(8.0, 2.0);
         let mid = a + (b - a) * 0.5;
@@ -455,30 +469,61 @@ mod tests {
         Candle { time, open, high: open.max(close) + 1.0, low: open.min(close) - 1.0, close, tick_volume: 1, spread: 0 }
     }
 
+    /// A release at `t` with a measured reaction (`None`: not measured yet).
+    fn released(t: i64, reaction: Option<(f64, Option<f64>)>) -> NewsEvent {
+        let book = NewsBook::build(vec![ev(1, t, "Nonfarm Payrolls", 3)], &[], 0, i64::MAX);
+        let mut e = book.get(1).unwrap().clone();
+        e.reaction = reaction.map(|(base, ret_1h)| crate::reactions::Reaction { value_id: 1, event_id: 1, time_utc: t, base_price: base, ret_1h, ..Default::default() });
+        e
+    }
+
     #[test]
-    fn the_hour_move_runs_from_the_news_candles_open_to_an_hour_later() {
-        // 15-minute bars from 0, opens 3,700 + i, closes 3,700.5 + i (bar 4: + 5 more). News in
-        // the bar at 900; the hour ends at 4,500, and the last bar finished by then opens at
-        // 3,600 (bar 4, close 3,709.5).
+    fn the_hour_move_is_the_reactions_from_its_base_price() {
+        // 15-minute bars from 0 whose own closes say otherwise; the release at 900 was measured
+        // on M1 from a base of 3,700.20 to +$4.256 an hour on: the arrow says what the desk says.
+        let bars: Vec<Candle> = (0..12).map(|i| bar(i * 900, 3700.0 + i as f64, 3700.5 + i as f64)).collect();
+        let view = BarView::new(&bars, None);
+        let m = hour_move(&view, &released(900, Some((3700.2, Some(4.256)))), 900, 11 * 900).unwrap();
+        assert_eq!(m, HourMove { start: 900, end: 4500, base: 3700.2, change: 4.256, done: true });
+        assert_eq!(hour_move_text(&m), "+$4.26 · 1h");
+        // Measured, the hour still running: from the reaction's base to the newest price (bar 2
+        // closes at 3,702.50).
+        let m = hour_move(&BarView::new(&bars[..3], None), &released(900, Some((3700.2, None))), 900, 2000).unwrap();
+        assert_eq!((m.start, m.end, m.base, m.done), (900, 2000, 3700.2, false));
+        assert!((m.change - 2.3).abs() < 1e-9, "{m:?}");
+        assert_eq!(hour_move_text(&m), "+$2.30 · so far");
+    }
+
+    #[test]
+    fn without_a_reaction_the_hour_move_reads_the_chart() {
+        // Base: the close of the bar before the release's (bar 0, 3,700.5); an hour on: the close
+        // of the bar finished by 4,500 (bar 4 opening at 3,600: 3,704.5 + 5 = 3,709.5).
         let bars: Vec<Candle> = (0..8).map(|i| bar(i * 900, 3700.0 + i as f64, 3700.5 + i as f64 + if i == 4 { 5.0 } else { 0.0 })).collect();
         let view = BarView::new(&bars, None);
-        let m = hour_move(&view, 900, 900).unwrap();
-        assert_eq!((m.from, m.to, m.open, m.close, m.done), (1, 4, 3701.0, 3709.5, true));
-        assert_eq!(hour_move_text(&m), "+$8.50 · 1h");
-        // While the hour runs: to the newest bar, "so far".
-        let short = BarView::new(&bars[..3], None);
-        let m = hour_move(&short, 900, 900).unwrap();
-        assert_eq!((m.to, m.done), (2, false));
-        assert_eq!(hour_move_text(&m), "+$1.50 · so far");
-        // Not a bar's open, or no bar after it yet: no arrow. On 1h bars the hour is the bar
-        // itself, so there is none either (as the old app).
-        assert_eq!(hour_move(&view, 950, 900), None);
-        assert_eq!(hour_move(&BarView::new(&bars[..2], None), 900, 900), None);
-        let hours: Vec<Candle> = (0..4).map(|i| bar(i * 3600, 3700.0, 3699.0)).collect();
-        assert_eq!(hour_move(&BarView::new(&hours, None), 3600, 3600), None);
+        let m = hour_move(&view, &released(900, None), 900, 7200).unwrap();
+        assert_eq!((m.start, m.end, m.base, m.done), (900, 4500, 3700.5, true));
+        assert_eq!(hour_move_text(&m), "+$9.00 · 1h");
+        // The hour is over but the bars stop at bar 2 (MetaTrader 5 away): "so far", to where
+        // they end.
+        let m = hour_move(&BarView::new(&bars[..3], None), &released(900, None), 900, 7200).unwrap();
+        assert_eq!((m.end, m.change, m.done), (2700, 2.0, false));
+        // No bar finished before the release, or none after it yet: no arrow.
+        assert_eq!(hour_move(&view, &released(0, None), 900, 7200), None);
+        assert_eq!(hour_move(&BarView::new(&bars[..2], None), &released(1800, None), 900, 1800), None);
         // A fall reads with the minus sign.
-        let down = HourMove { from: 0, to: 1, open: 3710.0, close: 3708.95, done: true };
+        let down = HourMove { start: 0, end: 3600, base: 3710.0, change: -1.05, done: true };
         assert_eq!(hour_move_text(&down), "\u{2212}$1.05 · 1h");
+    }
+
+    #[test]
+    fn on_1h_and_longer_candles_there_is_no_hour_arrow() {
+        // The hour is one candle or less: the desk carries the number.
+        for step in [3600, 4 * 3600, 86_400] {
+            let bars: Vec<Candle> = (0..6).map(|i| bar(i * step, 3700.0, 3699.0 + i as f64)).collect();
+            let view = BarView::new(&bars, None);
+            assert_eq!(hour_move(&view, &released(step, Some((3700.0, Some(4.0)))), step, 5 * step), None, "{step}");
+            assert_eq!(hour_move(&view, &released(step, None), step, 5 * step), None, "{step}");
+        }
     }
 
     #[test]
