@@ -21,6 +21,7 @@ quick-xml = "0.37"
 regex = "1"
 parking_lot = "0.12"
 dirs = "6"
+chrono-tz = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
