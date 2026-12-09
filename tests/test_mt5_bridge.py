@@ -132,5 +132,85 @@ class RefusedStopTests(unittest.TestCase):
         self.assertIn("target", done["warning"])
 
 
+class RatesTests(unittest.TestCase):
+    """The `rates` command: what the chart's history is built from."""
+
+    START = 1_796_800_000 // 60 * 60  # 2026-12-09, a minute boundary
+
+    def bridge(self, *, connected=True, rates=None, offset=7200):
+        b = bridge.Bridge("XAUUSD247")
+        b.server_offset = offset
+        b.ensure_connected = lambda symbol=None: connected
+        self.asked = []
+
+        def copy_rates_range(symbol, tf, start, end):
+            self.asked.append((symbol, tf, start, end))
+            return rates
+
+        mt5.copy_rates_range = copy_rates_range
+        mt5.last_error = lambda: (-10004, "No IPC connection")
+        return b
+
+    def rates(self, b, start, end, tf="M1"):
+        return b.cmd_rates({"tf": tf, "start_utc": start, "end_utc": end})
+
+    def test_a_terminal_that_is_not_connected_is_an_error_not_an_empty_history(self):
+        b = self.bridge(connected=False)
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            self.rates(b, self.START, self.START + 3600)
+        self.assertEqual(self.asked, [])
+
+    def test_a_failed_copy_is_an_error_with_the_terminal_reason(self):
+        b = self.bridge(rates=None)
+        with self.assertRaisesRegex(RuntimeError, "No IPC connection"):
+            self.rates(b, self.START, self.START + 3600)
+
+    def test_no_bars_from_a_connected_terminal_is_an_empty_answer(self):
+        b = self.bridge(rates=[])
+        self.assertEqual(self.rates(b, self.START, self.START + 3600),
+                         {"connected": True, "symbol": "XAUUSD247", "rows": []})
+
+    def test_bars_come_back_in_utc_with_the_symbol_they_belong_to(self):
+        bar = {"time": self.START + 7200, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5,
+               "tick_volume": 9, "spread": 14}
+        b = self.bridge(rates=[bar])
+        got = self.rates(b, self.START, self.START + 60)
+        self.assertEqual(got["symbol"], "XAUUSD247")
+        self.assertEqual(got["rows"], [[self.START, 1.0, 2.0, 0.5, 1.5, 9, 14]])
+        # The window was shifted to server time.
+        self.assertEqual(self.asked[0][2].timestamp(), self.START + 7200)
+
+    def test_a_window_wider_than_the_limit_is_refused_before_reaching_the_terminal(self):
+        b = self.bridge(rates=[])
+        limit = bridge.MAX_RATES_BARS
+        self.rates(b, self.START, self.START + (limit - 1) * 3600, tf="H1")  # exactly the limit
+        with self.assertRaisesRegex(RuntimeError, "too wide"):
+            self.rates(b, self.START, self.START + limit * 3600, tf="H1")
+        with self.assertRaisesRegex(RuntimeError, "start_utc and end_utc"):
+            b.cmd_rates({"tf": "M1", "count": 500})
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_2000_bar_chunk_is_served_well_under_100_ms(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy not installed")
+        # The structured array MetaTrader5 returns.
+        dtype = [("time", "<i8"), ("open", "<f8"), ("high", "<f8"), ("low", "<f8"), ("close", "<f8"),
+                 ("tick_volume", "<u8"), ("spread", "<i4"), ("real_volume", "<u8")]
+        n = 2000
+        arr = np.zeros(n, dtype=dtype)
+        arr["time"] = self.START + 60 * np.arange(n)
+        arr["open"] = arr["high"] = arr["low"] = arr["close"] = 4211.123
+        b = self.bridge(rates=arr)
+        import json, time as clock
+        t0 = clock.perf_counter()
+        line = json.dumps({"id": 1, "ok": True, "data": self.rates(b, self.START, self.START + (n - 1) * 60)},
+                          separators=(",", ":"))
+        took_ms = (clock.perf_counter() - t0) * 1000
+        self.assertIn("4211.123", line)
+        self.assertLess(took_ms, 100.0)
+
+
 if __name__ == "__main__":
     unittest.main()

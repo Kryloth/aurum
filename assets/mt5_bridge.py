@@ -63,6 +63,11 @@ MT5_TF = {
     "D1": mt5.TIMEFRAME_D1,
 }
 
+TF_SECS = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
+# Most bars one `rates` call may span. Aurum asks for 2,000 at a time (`CHUNK_BARS` in
+# src/candles.rs); this is the bridge's own ceiling, not a target.
+MAX_RATES_BARS = 5000
+
 _FILLED = {mt5.TRADE_RETCODE_DONE, mt5.TRADE_RETCODE_PLACED}
 _PARTIAL = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", None)
 if _PARTIAL is not None:
@@ -449,21 +454,25 @@ class Bridge:
         }
 
     def cmd_rates(self, args: dict) -> dict:
+        """Bars of `tf` opening in `start_utc..=end_utc` (UTC seconds), oldest first, with the
+        symbol they belong to. An empty `rows` means the connected terminal has no bars there;
+        a terminal that is not connected, or a copy that fails, is an error, never an empty
+        answer. A window wider than MAX_RATES_BARS bars is refused, so one call cannot hold
+        the bridge for long."""
         tf = str(args.get("tf") or "M1").upper()
         if tf not in MT5_TF:
             raise RuntimeError(f"Unknown timeframe {tf}")
+        if args.get("start_utc") is None or args.get("end_utc") is None:
+            raise RuntimeError("rates needs start_utc and end_utc")
+        start, end = int(args["start_utc"]), int(args["end_utc"])
+        if (end - start) // TF_SECS[tf] + 1 > MAX_RATES_BARS:
+            raise RuntimeError(f"rates window too wide: more than {MAX_RATES_BARS} {tf} bars")
         if not self.ensure_connected(args.get("symbol")):
-            return {"connected": False, "rows": []}
+            raise RuntimeError("MetaTrader 5 is not connected")
         off = self.server_offset
-        if "start_utc" in args and args["start_utc"] is not None:
-            s = int(args["start_utc"]) + off
-            e = int(args.get("end_utc") or (time.time() + 86400)) + off
-            rates = mt5.copy_rates_range(self.symbol, MT5_TF[tf], srv_dt(s), srv_dt(e))
-        else:
-            count = max(1, min(int(args.get("count") or 500), 10000))
-            rates = mt5.copy_rates_from_pos(self.symbol, MT5_TF[tf], 0, count)
-        if rates is None or len(rates) == 0:
-            return {"connected": True, "rows": []}
+        rates = mt5.copy_rates_range(self.symbol, MT5_TF[tf], srv_dt(start + off), srv_dt(end + off))
+        if rates is None:
+            raise RuntimeError(f"copy_rates_range failed: {mt5.last_error()}")
         rows = [
             [
                 int(r["time"]) - off,
@@ -476,7 +485,7 @@ class Bridge:
             ]
             for r in rates
         ]
-        return {"connected": True, "rows": rows}
+        return {"connected": True, "symbol": self.symbol, "rows": rows}
 
     def cmd_tick_flow(self, args: dict) -> dict:
         window_s = int(args.get("window_s") or 300)

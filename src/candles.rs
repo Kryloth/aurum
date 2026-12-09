@@ -41,14 +41,22 @@ pub fn tf_seconds(tf: &str) -> i64 {
     }
 }
 
+/// Bars a `RatesSource` served, and the symbol they belong to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rates {
+    pub symbol: String,
+    pub rows: Vec<Candle>,
+}
+
 /// Where candles come from when SQLite does not have them: the bridge's `rates` command.
 pub trait RatesSource {
-    /// Bars of `tf` opening in `from..=to` (UTC seconds), oldest first.
-    fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Vec<Candle>, String>;
+    /// Bars of `tf` opening in `from..=to` (UTC seconds), oldest first. Empty rows mean the
+    /// connected terminal has no bars there; a terminal that is not connected is an `Err`.
+    fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Rates, String>;
 }
 
 impl RatesSource for crate::mt5::Mt5Bridge {
-    fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Vec<Candle>, String> {
+    fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Rates, String> {
         self.fetch_rates_range(tf, from, to)
     }
 }
@@ -301,7 +309,7 @@ fn load_before(db: &Database, source: &dyn RatesSource, tf: &str, before: i64, f
     if rows.len() < max_bars && !reaches_start {
         match source.rates_range(tf, window_start, before - 1) {
             Ok(fetched) => {
-                db.upsert_candles(tf, &fetched);
+                db.upsert_candles(tf, &fetched.rows);
                 rows = db.candles_before(tf, before, floor, max_bars);
             }
             Err(_) => source_ok = false,
@@ -349,7 +357,7 @@ pub fn catch_up(db: &Database, source: &dyn RatesSource, tf: &str, now: i64) -> 
     };
     let mut all = Vec::new();
     for (start, end) in chunks(from, now + step, step) {
-        let rows = source.rates_range(tf, start, end)?;
+        let rows = source.rates_range(tf, start, end)?.rows;
         db.upsert_candles(tf, &rows);
         all.extend(rows);
     }
@@ -380,7 +388,7 @@ pub fn backfill(db: &Database, source: &dyn RatesSource, tf: &str, now: i64, mut
     loop {
         let earliest = db.first_candle_time(tf).unwrap_or(now).min(reached);
         let Some((from, to)) = next_backfill_chunk(earliest, floor, step) else { break };
-        let rows = source.rates_range(tf, from, to)?;
+        let rows = source.rates_range(tf, from, to)?.rows;
         saved += db.upsert_candles(tf, &rows);
         reached = from;
         db.set_meta(&key, &from.to_string());
@@ -400,6 +408,7 @@ mod tests {
     use std::cell::RefCell;
 
     const NOW: i64 = 1_796_800_000; // 2026-12-09 07:06 UTC
+    const SYMBOL: &str = "XAUUSD247";
 
     fn bar(time: i64, close: f64) -> Candle {
         Candle { time, open: close, high: close + 1.0, low: close - 1.0, close, tick_volume: 10, spread: 14 }
@@ -432,7 +441,7 @@ mod tests {
     }
 
     impl RatesSource for FakeBroker {
-        fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Vec<Candle>, String> {
+        fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Rates, String> {
             self.calls.borrow_mut().push((tf.to_string(), from, to));
             if self.fail {
                 return Err("bridge down".into());
@@ -440,7 +449,8 @@ mod tests {
             let first = from.max(self.history_from).div_euclid(self.step) * self.step;
             let first = if first < from.max(self.history_from) { first + self.step } else { first };
             let last = to.min(NOW);
-            Ok((0..).map(|i| first + i * self.step).take_while(|t| *t <= last).map(|t| bar(t, 3000.0 + (t % 97) as f64)).collect())
+            let rows = (0..).map(|i| first + i * self.step).take_while(|t| *t <= last).map(|t| bar(t, 3000.0 + (t % 97) as f64)).collect();
+            Ok(Rates { symbol: SYMBOL.into(), rows })
         }
     }
 

@@ -1,4 +1,5 @@
 use crate::config::{data_dir, positive_finite};
+use crate::candles::Rates;
 use crate::db::Candle;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -684,31 +685,9 @@ impl Mt5Bridge {
     }
 
     /// Bars of `tf` opening in `from..=to` (UTC seconds), oldest first, through the bridge
-    /// `rates` command (`copy_rates_range`).
-    pub fn fetch_rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Vec<Candle>, String> {
-        let val = self.call("rates", json!({ "tf": tf, "start_utc": from, "end_utc": to }))?;
-        let rows = val
-            .get("rows")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let mut out = Vec::with_capacity(rows.len());
-        for r in rows {
-            let Some(arr) = r.as_array() else { continue };
-            if arr.len() < 7 {
-                continue;
-            }
-            out.push(Candle {
-                time: arr[0].as_i64().unwrap_or(0),
-                open: arr[1].as_f64().unwrap_or(0.0),
-                high: arr[2].as_f64().unwrap_or(0.0),
-                low: arr[3].as_f64().unwrap_or(0.0),
-                close: arr[4].as_f64().unwrap_or(0.0),
-                tick_volume: arr[5].as_i64().unwrap_or(0),
-                spread: arr[6].as_i64().unwrap_or(0),
-            });
-        }
-        Ok(out)
+    /// `rates` command (`copy_rates_range`), with the symbol the terminal served.
+    pub fn fetch_rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Rates, String> {
+        parse_rates(&self.call("rates", json!({ "tf": tf, "start_utc": from, "end_utc": to }))?)
     }
 
     pub fn fetch_tick_flow(&self) -> Option<TickFlow> {
@@ -1170,10 +1149,60 @@ fn strip_service_block(text: &str, name: &str) -> String {
     out.join("\r\n")
 }
 
+/// The `rates` reply: `{"connected": true, "symbol": .., "rows": [[time, o, h, l, c, tick_volume,
+/// spread], ..]}`. Anything else is an error: an empty history must come from a connected
+/// terminal that says which symbol it served.
+fn parse_rates(val: &Value) -> Result<Rates, String> {
+    if val.get("connected").and_then(Value::as_bool) != Some(true) {
+        return Err("MetaTrader 5 is not connected".into());
+    }
+    let symbol = val.get("symbol").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("rates reply without a symbol")?;
+    let rows = val.get("rows").and_then(Value::as_array).ok_or("rates reply without rows")?;
+    let bad = || "malformed rates row".to_string();
+    let rows = rows
+        .iter()
+        .map(|r| {
+            let a = r.as_array().filter(|a| a.len() >= 7).ok_or_else(bad)?;
+            let int = |i: usize| a[i].as_i64().ok_or_else(bad);
+            let num = |i: usize| a[i].as_f64().ok_or_else(bad);
+            Ok(Candle {
+                time: int(0)?,
+                open: num(1)?,
+                high: num(2)?,
+                low: num(3)?,
+                close: num(4)?,
+                tick_volume: int(5)?,
+                spread: int(6)?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Rates { symbol: symbol.to_string(), rows })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn a_rates_reply_counts_only_when_a_connected_terminal_says_which_symbol_it_served() {
+        // An old bridge's "not connected" answer is not an empty history.
+        assert!(parse_rates(&json!({ "connected": false, "rows": [] })).is_err());
+        assert!(parse_rates(&json!({ "connected": true, "rows": [] })).is_err(), "no symbol");
+        assert!(parse_rates(&json!({ "connected": true, "symbol": "XAUUSD247" })).is_err(), "no rows");
+        assert!(parse_rates(&json!(null)).is_err());
+        let empty = parse_rates(&json!({ "connected": true, "symbol": "XAUUSD247", "rows": [] })).unwrap();
+        assert_eq!(empty, Rates { symbol: "XAUUSD247".into(), rows: vec![] });
+        let one = parse_rates(&json!({
+            "connected": true, "symbol": "XAUUSD", "rows": [[1_796_800_020, 1.0, 2.0, 0.5, 1.5, 9, 14]]
+        }))
+        .unwrap();
+        assert_eq!(one.symbol, "XAUUSD");
+        assert_eq!(one.rows, vec![Candle { time: 1_796_800_020, open: 1.0, high: 2.0, low: 0.5, close: 1.5, tick_volume: 9, spread: 14 }]);
+        // A malformed row is an error, not a bar at time 0.
+        assert!(parse_rates(&json!({ "connected": true, "symbol": "X", "rows": [["x", 1, 2, 3, 4, 5, 6]] })).is_err());
+        assert!(parse_rates(&json!({ "connected": true, "symbol": "X", "rows": [[1, 2, 3]] })).is_err());
+    }
 
     #[test]
     fn session_token_is_unique_64_hex_chars() {
