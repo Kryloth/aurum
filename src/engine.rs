@@ -2,7 +2,7 @@ use crate::analytics::{
     analyze_history, estimate_swing, upcoming_with_reactions, HistoryAnalytics, SwingEstimate,
     UpcomingItem,
 };
-use crate::candles::{backfill, catch_up, serve, CandleRequest, CandleStore, ChartCandles, INITIAL_BARS};
+use crate::candles::{backfill, catch_up, serve, CandleRequest, CandleStore, ChartCandles, CHUNK_PAUSE, INITIAL_BARS};
 use crate::config::{db_path, load_config, save_config, AppConfig};
 use crate::db::{Database, Headline};
 use crate::discipline::{
@@ -21,6 +21,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+/// The rest between two history chunks of the bridge (`CHUNK_PAUSE`).
+fn history_pause() {
+    std::thread::sleep(CHUNK_PAUSE);
+}
 
 /// What every engine action returns in demo mode.
 pub const DEMO_REFUSAL: &str = "demo";
@@ -284,7 +289,7 @@ impl Engine {
             while let Some(req) = candle_rx.recv().await {
                 let m = me.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    if serve(&m.candles, &m.db, m.bridge.as_ref(), &req) {
+                    if serve(&m.candles, &m.db, m.bridge.as_ref(), &req, &history_pause) {
                         m.publish_chart();
                     }
                 })
@@ -520,7 +525,7 @@ impl Engine {
         let now = Utc::now().timestamp();
         let mut synced = false;
         for &tf in TIMEFRAMES {
-            let Ok(rows) = catch_up(&self.db, self.bridge.as_ref(), tf, now) else { continue };
+            let Ok(rows) = catch_up(&self.db, self.bridge.as_ref(), tf, now, &history_pause) else { continue };
             synced = true;
             let mut store = self.candles.lock();
             if rows.len() > INITIAL_BARS {
@@ -539,8 +544,7 @@ impl Engine {
     fn backfill_candles(&self) {
         let now = Utc::now().timestamp();
         for &tf in TIMEFRAMES.iter().rev() {
-            let pause = || std::thread::sleep(std::time::Duration::from_millis(250));
-            let _ = backfill(&self.db, self.bridge.as_ref(), tf, now, pause);
+            let _ = backfill(&self.db, self.bridge.as_ref(), tf, now, &history_pause);
         }
     }
 
