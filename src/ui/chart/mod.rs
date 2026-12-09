@@ -1182,6 +1182,18 @@ mod tests {
     }
 
     #[test]
+    fn hiding_news_keeps_the_banner_and_the_spike_note() {
+        // As the old app: the News toggle hides the dots, names and stems only.
+        let (mut chart, snap, mut h) = setup();
+        chart.overlays.show_news = false;
+        actions_at(&mut chart, &snap, &mut h, NOW, vec![vec![]]);
+        let hits = &chart.overlay_state.news;
+        assert!(hits.banner.is_some(), "the big-news banner");
+        assert!(hits.pill.is_some(), "the spike note");
+        assert!(hits.dots.is_empty(), "no dots");
+    }
+
+    #[test]
     fn a_selected_release_zooms_once_to_four_hours_before_and_eight_after() {
         let (mut chart, snap, mut h) = setup();
         let engine = crate::demo::engine(DemoState::Normal, NOW);

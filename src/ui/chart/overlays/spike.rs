@@ -75,10 +75,8 @@ pub fn explain_move(bars: &BarView, step: i64, book: &NewsBook, now: i64) -> Opt
     Some(SpikeMark { bar, text: format!("{title} · {movement}"), event_bar })
 }
 
+/// The note on screen; it shows with the News toggle off too (as the old app).
 fn mark(f: &ChartFrame) -> Option<SpikeMark> {
-    if !f.overlays.show_news {
-        return None;
-    }
     explain_move(f.bars, f.bar_secs, &f.snap.news, f.now).filter(|m| m.bar >= f.first_bar && m.bar <= f.last_bar)
 }
 

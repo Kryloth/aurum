@@ -314,11 +314,9 @@ pub fn paint_dots(f: &ChartFrame, hits: &mut Hits) {
     }
 }
 
-/// Furniture: the big-news banner, in the first free place along the plot's top or bottom.
+/// Furniture: the big-news banner, in the first free place along the plot's top or bottom. It
+/// shows with the News toggle off too (as the old app: the toggle hides dots, names and stems).
 pub fn paint_banner(f: &ChartFrame, hits: &mut Hits) {
-    if !f.overlays.show_news {
-        return;
-    }
     let Some(soon) = f.snap.news.big_soon(f.now) else { return };
     let (when, text) = banner_text(&soon, f.now);
     let mut job = egui::text::LayoutJob::default();
