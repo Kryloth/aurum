@@ -1,5 +1,9 @@
 pub mod chart;
-pub mod fonts;
 pub mod cockpit;
+pub mod fonts;
 pub mod theme;
 pub mod topbar;
+pub mod widgets;
+
+#[cfg(test)]
+pub mod test_support;
