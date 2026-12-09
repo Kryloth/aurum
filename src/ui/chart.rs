@@ -94,7 +94,7 @@ pub fn render_chart(
     let painter = ui.painter_at(full_rect);
 
     // Background
-    painter.rect_filled(full_rect, 0.0, theme::BG_VOID);
+    painter.rect_filled(full_rect, 0.0, theme::BG_BASE);
 
     let axis_right_w = 72.0;
     let axis_bottom_h = 24.0;
@@ -275,7 +275,7 @@ pub fn render_chart(
         let y = y_of(g);
         plot_painter.line_segment(
             [Pos2::new(plot.min.x, y), Pos2::new(plot.max.x, y)],
-            Stroke::new(1.0_f32, Color32::from_rgb(20, 25, 36)),
+            Stroke::new(1.0_f32, theme::CHART_GRID),
         );
         painter.text(
             Pos2::new(plot.max.x + 6.0, y),
@@ -295,7 +295,7 @@ pub fn render_chart(
         let x = x_of(i as isize);
         plot_painter.line_segment(
             [Pos2::new(x, plot.min.y), Pos2::new(x, plot.max.y)],
-            Stroke::new(1.0_f32, Color32::from_rgb(18, 22, 32)),
+            Stroke::new(1.0_f32, theme::CHART_GRID),
         );
         if let Some(dt) = tz_off.timestamp_opt(bars[i].time, 0).single() {
             let txt = if step >= 86400 {
@@ -367,7 +367,7 @@ pub fn render_chart(
         let b = &bars[i];
         let x = x_of(i as isize);
         let up = b.close >= b.open;
-        let col = if up { theme::GREEN } else { theme::RED };
+        let col = if up { theme::UP } else { theme::DOWN };
         let y_h = y_of(b.high);
         let y_l = y_of(b.low);
         let y_o = y_of(b.open);
@@ -398,10 +398,10 @@ pub fn render_chart(
             .map(|i| Pos2::new(x_of(i as isize), y_of(e50[i])))
             .collect();
         if pts20.len() >= 2 {
-            plot_painter.add(egui::Shape::line(pts20, Stroke::new(1.8_f32, theme::SKY)));
+            plot_painter.add(egui::Shape::line(pts20, Stroke::new(1.8_f32, theme::EMA20)));
         }
         if pts50.len() >= 2 {
-            plot_painter.add(egui::Shape::line(pts50, Stroke::new(1.8_f32, theme::AMBER)));
+            plot_painter.add(egui::Shape::line(pts50, Stroke::new(1.8_f32, theme::EMA50)));
         }
     }
 
@@ -434,12 +434,12 @@ pub fn render_chart(
                 draw_dashed_polyline(
                     &plot_painter,
                     &p20,
-                    Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(56, 189, 248, 165)),
+                    Stroke::new(1.3_f32, theme::EMA20.gamma_multiply(0.7)),
                 );
                 draw_dashed_polyline(
                     &plot_painter,
                     &p50,
-                    Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(245, 158, 11, 165)),
+                    Stroke::new(1.3_f32, theme::EMA50.gamma_multiply(0.7)),
                 );
             }
         }
@@ -468,7 +468,7 @@ pub fn render_chart(
         if vwap_pts.len() >= 2 {
             plot_painter.add(egui::Shape::line(
                 vwap_pts,
-                Stroke::new(1.4_f32, theme::VIOLET),
+                Stroke::new(1.4_f32, theme::VWAP),
             ));
         }
     }
@@ -482,7 +482,7 @@ pub fn render_chart(
             .collect();
         for p in &sym_pos {
             let sell = p.side.starts_with("sell");
-            let col = if sell { theme::RED_SOFT } else { theme::GREEN_SOFT };
+            let col = if sell { theme::DOWN } else { theme::UP };
             if p.price >= y_lo && p.price <= y_hi {
                 let y = y_of(p.price);
                 plot_painter.line_segment(
@@ -494,32 +494,32 @@ pub fn render_chart(
                     "{} {:.2} {}",
                     if sell { "SELL" } else { "BUY" },
                     p.volume,
-                    theme::fmt_signed(live_pl)
+                    theme::fmt_signed_money(live_pl)
                 );
                 let badge = Rect::from_min_size(Pos2::new(plot.max.x - 134.0, y - 9.0), Vec2::new(130.0, 17.0));
-                plot_painter.rect_filled(badge, 3.0, if sell { theme::RED_BG } else { theme::GREEN_BG });
+                plot_painter.rect_filled(badge, 3.0, if sell { theme::DOWN_BG } else { theme::UP_BG });
                 plot_painter.text(badge.center(), Align2::CENTER_CENTER, lbl, FontId::monospace(10.0), col);
             }
             if p.tp > 0.0 && p.tp >= y_lo && p.tp <= y_hi {
                 let y = y_of(p.tp);
-                draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 4.0, 4.0, Stroke::new(1.2_f32, theme::SKY));
+                draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 4.0, 4.0, Stroke::new(1.2_f32, theme::EMA20));
                 plot_painter.text(
                     Pos2::new(plot.max.x - 6.0, y - 2.0),
                     Align2::RIGHT_BOTTOM,
                     format!("TP {:.2}", p.tp),
                     FontId::monospace(9.5),
-                    theme::SKY,
+                    theme::EMA20,
                 );
             }
             if p.sl > 0.0 && p.sl >= y_lo && p.sl <= y_hi {
                 let y = y_of(p.sl);
-                draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 4.0, 4.0, Stroke::new(1.2_f32, theme::AMBER));
+                draw_dashed_hline(&plot_painter, plot.min.x, plot.max.x, y, 4.0, 4.0, Stroke::new(1.2_f32, theme::WARNING));
                 plot_painter.text(
                     Pos2::new(plot.max.x - 6.0, y - 2.0),
                     Align2::RIGHT_BOTTOM,
                     format!("SL {:.2}", p.sl),
                     FontId::monospace(9.5),
-                    theme::AMBER,
+                    theme::WARNING,
                 );
             }
         }
@@ -562,7 +562,7 @@ pub fn render_chart(
                     Align2::LEFT_BOTTOM,
                     format!("PREVIEW TP {:.2} (+${:.0})", tp_px, tp_pts * 100.0 * prev.lots),
                     FontId::monospace(9.5),
-                    theme::SKY,
+                    theme::EMA20,
                 );
             }
         }
@@ -577,7 +577,7 @@ pub fn render_chart(
                     Align2::LEFT_BOTTOM,
                     format!("PREVIEW SL {:.2} (-${:.0})", sl_px, sl_pts * 100.0 * prev.lots),
                     FontId::monospace(9.5),
-                    theme::AMBER,
+                    theme::WARNING,
                 );
             }
         }
@@ -616,7 +616,7 @@ pub fn render_chart(
                 y_ask,
                 2.0,
                 3.0,
-                Stroke::new(1.0_f32, theme::GREEN_SOFT),
+                Stroke::new(1.0_f32, theme::UP),
             );
         }
     }
@@ -640,9 +640,9 @@ pub fn render_chart(
                     }
                     last_marker_x = x;
                     let col = if ev.importance >= 3 {
-                        theme::RED_SOFT
+                        theme::DOWN
                     } else {
-                        theme::AMBER
+                        theme::WARNING
                     };
                     plot_painter.line_segment(
                         [Pos2::new(x, plot.min.y + 30.0), Pos2::new(x, plot.max.y - 16.0)],
@@ -652,7 +652,7 @@ pub fn render_chart(
                         Pos2::new(x, plot.max.y - 9.0),
                         Vec2::new(34.0, 14.0),
                     );
-                    plot_painter.rect_filled(badge, 3.0, if ev.importance >= 3 { theme::RED_BG } else { theme::AMBER_BG });
+                    plot_painter.rect_filled(badge, 3.0, if ev.importance >= 3 { theme::DOWN_BG } else { theme::WARNING_BG });
                     plot_painter.text(badge.center(), Align2::CENTER_CENTER, &ev.currency, FontId::monospace(8.5), col);
                 }
             }
@@ -670,8 +670,8 @@ pub fn render_chart(
                 Pos2::new(plot.center().x, plot.min.y + 18.0),
                 Vec2::new(430.0_f32.min(plot.width() - 24.0), 24.0),
             );
-            plot_painter.rect_filled(pill_rect, 6.0, theme::AMBER_BG);
-            plot_painter.rect_stroke(pill_rect, 6.0, Stroke::new(1.0_f32, theme::AMBER), egui::StrokeKind::Inside);
+            plot_painter.rect_filled(pill_rect, 6.0, theme::WARNING_BG);
+            plot_painter.rect_stroke(pill_rect, 6.0, Stroke::new(1.0_f32, theme::WARNING), egui::StrokeKind::Inside);
             plot_painter.text(
                 pill_rect.center(),
                 Align2::CENTER_CENTER,
@@ -694,8 +694,8 @@ pub fn render_chart(
             );
             let hp = price_of_y(pos.y);
             let p_tag = Rect::from_min_size(Pos2::new(plot.max.x + 2.0, pos.y - 9.0), Vec2::new(axis_right_w - 4.0, 18.0));
-            painter.rect_filled(p_tag, 3.0, theme::BG_ELEVATED);
-            painter.text(p_tag.center(), Align2::CENTER_CENTER, format!("{hp:.2}"), FontId::monospace(10.0), theme::TEXT_BRIGHT);
+            painter.rect_filled(p_tag, 3.0, theme::BG_RAISED);
+            painter.text(p_tag.center(), Align2::CENTER_CENTER, format!("{hp:.2}"), FontId::monospace(10.0), theme::TEXT);
 
             let approx_idx = (right_idx as f32 - (plot.max.x - pos.x) / chart.bar_px).round() as isize;
             if approx_idx >= start_i as isize && approx_idx <= end_i as isize {
@@ -705,13 +705,13 @@ pub fn render_chart(
                         Pos2::new(pos.x.clamp(plot.min.x + 48.0, plot.max.x - 48.0), plot.max.y + axis_bottom_h * 0.5),
                         Vec2::new(92.0, 18.0),
                     );
-                    painter.rect_filled(t_tag, 3.0, theme::BG_ELEVATED);
+                    painter.rect_filled(t_tag, 3.0, theme::BG_RAISED);
                     painter.text(
                         t_tag.center(),
                         Align2::CENTER_CENTER,
                         dt.format("%m-%d %H:%M").to_string(),
                         FontId::monospace(10.0),
-                        theme::TEXT_BRIGHT,
+                        theme::TEXT,
                     );
                 }
             }
@@ -731,13 +731,13 @@ pub fn render_chart(
         e20[hud_idx],
         e50[hud_idx]
     );
-    let galley = plot_painter.layout_no_wrap(hud_text, FontId::monospace(10.5), theme::TEXT_BRIGHT);
+    let galley = plot_painter.layout_no_wrap(hud_text, FontId::monospace(10.5), theme::TEXT);
     let hud_w = (galley.size().x + 16.0).min(plot.width() - 16.0);
     let hud_bg = Rect::from_min_size(Pos2::new(plot.min.x + 8.0, plot.min.y + 6.0), Vec2::new(hud_w, 22.0));
     plot_painter.rect_filled(hud_bg, 4.0, Color32::from_rgba_unmultiplied(8, 10, 15, 215));
     plot_painter.galley(
         Pos2::new(hud_bg.min.x + 8.0, hud_bg.center().y - galley.size().y * 0.5),
         galley,
-        theme::TEXT_BRIGHT,
+        theme::TEXT,
     );
 }

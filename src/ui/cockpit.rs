@@ -138,9 +138,9 @@ pub fn render_cockpit(
                 RichText::new(label)
                     .size(11.5)
                     .strong()
-                    .color(if active { Color32::BLACK } else { theme::TEXT_BODY }),
+                    .color(if active { Color32::BLACK } else { theme::TEXT_SECONDARY }),
             )
-            .fill(if active { theme::GOLD } else { theme::BG_ELEVATED });
+            .fill(if active { theme::GOLD } else { theme::BG_RAISED });
             if ui.add(btn).clicked() {
                 state.tab = t;
             }
@@ -152,9 +152,9 @@ pub fn render_cockpit(
         if Utc::now().timestamp() - notice.at_utc <= 8 {
             ui.add_space(4.0);
             let (bg, border, fg) = if notice.is_error {
-                (theme::RED_BG, theme::RED, theme::RED_SOFT)
+                (theme::DOWN_BG, theme::DOWN, theme::DOWN)
             } else {
-                (theme::GREEN_BG, theme::GREEN, theme::GREEN_SOFT)
+                (theme::UP_BG, theme::UP, theme::UP)
             };
             theme::tinted_frame(bg, border).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -192,11 +192,11 @@ fn render_trade_tab(
     // 1. SETUP RADAR CARD
     if let Some(ref radar) = snap.radar {
         let (accent, bg) = match radar.verdict {
-            SetupVerdict::BuyDip => (theme::GREEN_SOFT, theme::GREEN_BG),
-            SetupVerdict::SellBounce => (theme::RED_SOFT, theme::RED_BG),
-            SetupVerdict::AlignedUp | SetupVerdict::AlignedDown => (theme::SKY, Color32::from_rgb(13, 28, 44)),
-            SetupVerdict::Chasing | SetupVerdict::Chop => (theme::AMBER, theme::AMBER_BG),
-            SetupVerdict::DangerSession => (theme::RED_SOFT, theme::RED_BG),
+            SetupVerdict::BuyDip => (theme::UP, theme::UP_BG),
+            SetupVerdict::SellBounce => (theme::DOWN, theme::DOWN_BG),
+            SetupVerdict::AlignedUp | SetupVerdict::AlignedDown => (theme::EMA20, Color32::from_rgb(13, 28, 44)),
+            SetupVerdict::Chasing | SetupVerdict::Chop => (theme::WARNING, theme::WARNING_BG),
+            SetupVerdict::DangerSession => (theme::DOWN, theme::DOWN_BG),
         };
         theme::tinted_frame(bg, accent.gamma_multiply(0.55)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -219,8 +219,8 @@ fn render_trade_tab(
             ui.horizontal_wrapped(|ui| {
                 for tf in &radar.mtf {
                     let (arrow, col) = match tf.dir {
-                        TrendDir::Up => ("UP", theme::GREEN_SOFT),
-                        TrendDir::Down => ("DN", theme::RED_SOFT),
+                        TrendDir::Up => ("UP", theme::UP),
+                        TrendDir::Down => ("DN", theme::DOWN),
                         TrendDir::Flat => ("--", theme::TEXT_MUTED),
                     };
                     let lbl = match tf.tf.as_str() {
@@ -231,14 +231,14 @@ fn render_trade_tab(
                         "H4" => "4h",
                         x => x,
                     };
-                    theme::pill(ui, &format!("{lbl} {arrow}"), col, theme::BG_VOID);
+                    theme::pill(ui, &format!("{lbl} {arrow}"), col, theme::BG_BASE);
                 }
                 if let Some(m1) = radar.mtf.first() {
                     if let Some(rsi) = m1.rsi14 {
                         let rcol = if rsi >= 70.0 {
-                            theme::RED_SOFT
+                            theme::DOWN
                         } else if rsi <= 30.0 {
-                            theme::GREEN_SOFT
+                            theme::UP
                         } else {
                             theme::TEXT_MUTED
                         };
@@ -246,7 +246,7 @@ fn render_trade_tab(
                     }
                 }
                 if let Some(st) = radar.stretch_atr {
-                    let scol = if st.abs() >= 1.5 { theme::AMBER } else { theme::TEXT_MUTED };
+                    let scol = if st.abs() >= 1.5 { theme::WARNING } else { theme::TEXT_MUTED };
                     ui.label(RichText::new(format!("ATR {st:+.1}×")).monospace().size(10.5).color(scol));
                 }
             });
@@ -254,7 +254,7 @@ fn render_trade_tab(
             if !radar.cautions.is_empty() {
                 ui.add_space(3.0);
                 for c in &radar.cautions {
-                    ui.label(RichText::new(format!("[!] {c}")).size(10.5).color(theme::AMBER));
+                    ui.label(RichText::new(format!("[!] {c}")).size(10.5).color(theme::WARNING));
                 }
             }
         });
@@ -265,7 +265,7 @@ fn render_trade_tab(
     let guard_blocked = snap.guard.as_ref().map(|g| !g.can_trade).unwrap_or(false);
     if guard_blocked {
         if let Some(ref g) = snap.guard {
-            theme::tinted_frame(theme::RED_BG, theme::RED).show(ui, |ui| {
+            theme::tinted_frame(theme::DOWN_BG, theme::DOWN).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new(if g.state == GuardStateKind::Locked {
@@ -273,19 +273,19 @@ fn render_trade_tab(
                     } else {
                         "IRON GUARD — ANTI-TILT COOLDOWN"
                     })
-                    .color(theme::RED_SOFT)
+                    .color(theme::DOWN)
                     .strong()
                     .size(13.0),
                 );
                 if let Some(ref r) = g.lock_reason {
-                    ui.label(RichText::new(r).color(theme::TEXT_BRIGHT).size(11.5));
+                    ui.label(RichText::new(r).color(theme::TEXT).size(11.5));
                 } else if let Some(ref r) = g.cooldown_reason {
                     ui.label(
                         RichText::new(format!(
                             "{r} ({} left)",
                             theme::fmt_duration(g.cooldown_remaining_secs)
                         ))
-                        .color(theme::TEXT_BRIGHT)
+                        .color(theme::TEXT)
                         .size(11.5),
                     );
                 }
@@ -304,11 +304,11 @@ fn render_trade_tab(
                             ui.label(
                                 RichText::new(format!("Type exact phrase: {UNLOCK_PHRASE}"))
                                     .size(10.5)
-                                    .color(theme::AMBER),
+                                    .color(theme::WARNING),
                             );
                             ui.text_edit_singleline(&mut state.override_input);
                             if let Some(ref err) = state.override_err {
-                                ui.label(RichText::new(err).color(theme::RED_SOFT).size(10.5));
+                                ui.label(RichText::new(err).color(theme::DOWN).size(10.5));
                             }
                             if ui.button("Unlock Override").clicked() {
                                 match engine.try_override_lock(&state.override_input) {
@@ -328,7 +328,7 @@ fn render_trade_tab(
         // Guard soft warnings (e.g. target hit!)
         if let Some(ref g) = snap.guard {
             for w in &g.warnings {
-                theme::tinted_frame(theme::AMBER_BG, theme::AMBER).show(ui, |ui| {
+                theme::tinted_frame(theme::WARNING_BG, theme::WARNING).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(format!("[!] {w}")).color(theme::GOLD).size(11.0));
                 });
@@ -340,7 +340,7 @@ fn render_trade_tab(
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("NEW ORDER").strong().size(11.5).color(theme::TEXT_BRIGHT));
+                ui.label(RichText::new("NEW ORDER").strong().size(11.5).color(theme::TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let arm_lbl = if state.ticket_armed { "ARMED" } else { "LOCKED" };
                     let arm_btn = egui::Button::new(
@@ -349,7 +349,7 @@ fn render_trade_tab(
                             .strong()
                             .color(if state.ticket_armed { Color32::BLACK } else { theme::TEXT_MUTED }),
                     )
-                    .fill(if state.ticket_armed { theme::GOLD } else { theme::BG_ELEVATED });
+                    .fill(if state.ticket_armed { theme::GOLD } else { theme::BG_RAISED });
                     if ui.add(arm_btn).clicked() {
                         state.ticket_armed = !state.ticket_armed;
                     }
@@ -364,9 +364,9 @@ fn render_trade_tab(
                         RichText::new("SELL")
                             .strong()
                             .size(13.0)
-                            .color(if !state.side_buy { Color32::WHITE } else { theme::RED_SOFT }),
+                            .color(if !state.side_buy { Color32::WHITE } else { theme::DOWN }),
                     )
-                    .fill(if !state.side_buy { theme::RED } else { theme::BG_ELEVATED })
+                    .fill(if !state.side_buy { theme::DOWN } else { theme::BG_RAISED })
                     .min_size(Vec2::new(cols[0].available_width(), 30.0));
                     if cols[0].add(sell_btn).clicked() {
                         state.side_buy = false;
@@ -376,9 +376,9 @@ fn render_trade_tab(
                         RichText::new("BUY")
                             .strong()
                             .size(13.0)
-                            .color(if state.side_buy { Color32::BLACK } else { theme::GREEN_SOFT }),
+                            .color(if state.side_buy { Color32::BLACK } else { theme::UP }),
                     )
-                    .fill(if state.side_buy { theme::GREEN } else { theme::BG_ELEVATED })
+                    .fill(if state.side_buy { theme::UP } else { theme::BG_RAISED })
                     .min_size(Vec2::new(cols[1].available_width(), 30.0));
                     if cols[1].add(buy_btn).clicked() {
                         state.side_buy = true;
@@ -398,7 +398,7 @@ fn render_trade_tab(
                                         fav.to_uppercase(),
                                         chosen.to_uppercase()
                                     ))
-                                    .color(theme::AMBER)
+                                    .color(theme::WARNING)
                                     .size(11.0)
                                     .strong(),
                                 );
@@ -436,9 +436,9 @@ fn render_trade_tab(
                         let b = egui::Button::new(
                             RichText::new(format!("{n}"))
                                 .size(11.0)
-                                .color(if on { Color32::BLACK } else { theme::TEXT_BODY }),
+                                .color(if on { Color32::BLACK } else { theme::TEXT_SECONDARY }),
                         )
-                        .fill(if on { theme::GOLD } else { theme::BG_ELEVATED });
+                        .fill(if on { theme::GOLD } else { theme::BG_RAISED });
                         if ui.add(b).clicked() {
                             state.count = n;
                         }
@@ -474,7 +474,7 @@ fn render_trade_tab(
                         }
                     }
                     if !state.use_sl {
-                        ui.label(RichText::new("NO STOP").color(theme::AMBER).size(10.0).strong());
+                        ui.label(RichText::new("NO STOP").color(theme::WARNING).size(10.0).strong());
                     }
                 });
 
@@ -555,7 +555,7 @@ fn render_trade_tab(
                         .size(13.0)
                         .color(if state.side_buy { Color32::BLACK } else { Color32::WHITE }),
                 )
-                .fill(if state.side_buy { theme::GREEN } else { theme::RED })
+                .fill(if state.side_buy { theme::UP } else { theme::DOWN })
                 .min_size(Vec2::new(ui.available_width(), 34.0));
                 if ui.add_enabled(valid, submit_btn).clicked() {
                     let side = if state.side_buy { "buy" } else { "sell" }.to_string();
@@ -590,17 +590,17 @@ fn render_trade_tab(
                 RichText::new(format!("OPEN POSITIONS ({})", positions.len()))
                     .strong()
                     .size(11.5)
-                    .color(theme::TEXT_BRIGHT),
+                    .color(theme::TEXT),
             );
             if !positions.is_empty() {
-                let fcol = if floating >= 0.0 { theme::GREEN_SOFT } else { theme::RED_SOFT };
+                let fcol = if floating >= 0.0 { theme::UP } else { theme::DOWN };
                 let pct = if equity > 0.0 {
                     format!(" ({:+.1}%)", floating / equity * 100.0)
                 } else {
                     String::new()
                 };
                 ui.label(
-                    RichText::new(format!("{}{pct}", theme::fmt_signed(floating)))
+                    RichText::new(format!("{}{pct}", theme::fmt_signed_money(floating)))
                         .monospace()
                         .strong()
                         .size(12.0)
@@ -615,7 +615,7 @@ fn render_trade_tab(
                         .strong()
                         .color(if state.close_unlocked { Color32::WHITE } else { theme::TEXT_MUTED }),
                 )
-                .fill(if state.close_unlocked { theme::RED } else { theme::BG_ELEVATED });
+                .fill(if state.close_unlocked { theme::DOWN } else { theme::BG_RAISED });
                 if ui.add(b).clicked() {
                     state.close_unlocked = !state.close_unlocked;
                 }
@@ -668,8 +668,8 @@ fn render_trade_tab(
                     };
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(a_txt).color(theme::RED_SOFT))
-                                .fill(theme::RED_BG),
+                            egui::Button::new(RichText::new(a_txt).color(theme::DOWN))
+                                .fill(theme::DOWN_BG),
                         )
                         .clicked()
                         && state.guarded_confirm("batch_all")
@@ -700,27 +700,27 @@ fn render_trade_tab(
                 let held = (now - p.time_utc).max(0);
                 let overheld = warn_s > 0 && held >= warn_s && pl < 0.0;
                 let border = if overheld {
-                    theme::RED
+                    theme::DOWN
                 } else if sell {
-                    theme::RED.gamma_multiply(0.4)
+                    theme::DOWN.gamma_multiply(0.4)
                 } else {
-                    theme::GREEN.gamma_multiply(0.4)
+                    theme::UP.gamma_multiply(0.4)
                 };
 
-                theme::tinted_frame(theme::BG_VOID, border).show(ui, |ui| {
+                theme::tinted_frame(theme::BG_BASE, border).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         theme::pill(
                             ui,
                             if sell { "SELL" } else { "BUY" },
-                            if sell { theme::RED_SOFT } else { theme::GREEN_SOFT },
-                            if sell { theme::RED_BG } else { theme::GREEN_BG },
+                            if sell { theme::DOWN } else { theme::UP },
+                            if sell { theme::DOWN_BG } else { theme::UP_BG },
                         );
                         ui.label(RichText::new(format!("{:.2}L", p.volume)).monospace().strong());
                         let held_col = if overheld {
-                            theme::RED_SOFT
+                            theme::DOWN
                         } else if held >= 120 {
-                            theme::AMBER
+                            theme::WARNING
                         } else {
                             theme::TEXT_MUTED
                         };
@@ -732,9 +732,9 @@ fn render_trade_tab(
                         ui.label(RichText::new(held_lbl).monospace().size(10.5).color(held_col));
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let pl_col = if pl >= 0.0 { theme::GREEN_SOFT } else { theme::RED_SOFT };
+                            let pl_col = if pl >= 0.0 { theme::UP } else { theme::DOWN };
                             ui.label(
-                                RichText::new(theme::fmt_signed(pl))
+                                RichText::new(theme::fmt_signed_money(pl))
                                     .monospace()
                                     .strong()
                                     .size(13.0)
@@ -753,7 +753,7 @@ fn render_trade_tab(
                             ))
                             .monospace()
                             .size(10.5)
-                            .color(if p.sl <= 0.0 { theme::AMBER } else { theme::TEXT_MUTED }),
+                            .color(if p.sl <= 0.0 { theme::WARNING } else { theme::TEXT_MUTED }),
                         );
                     });
 
@@ -786,7 +786,7 @@ fn render_trade_tab(
                             if ui
                                 .add_enabled(
                                     state.close_unlocked && !snap.busy_trade,
-                                    egui::Button::new(RichText::new(clbl).size(10.5).color(theme::RED_SOFT)),
+                                    egui::Button::new(RichText::new(clbl).size(10.5).color(theme::DOWN)),
                                 )
                                 .clicked()
                                 && state.guarded_confirm(&ckey)
@@ -812,7 +812,7 @@ fn render_guard_tab(
     // Active Guard Lock/Cooldown banner at top of Guard tab when triggered
     if let Some(ref g) = snap.guard {
         if !g.can_trade {
-            theme::tinted_frame(theme::RED_BG, theme::RED).show(ui, |ui| {
+            theme::tinted_frame(theme::DOWN_BG, theme::DOWN).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new(if g.state == GuardStateKind::Locked {
@@ -820,12 +820,12 @@ fn render_guard_tab(
                     } else {
                         "COOLDOWN ACTIVE"
                     })
-                    .color(theme::RED_SOFT)
+                    .color(theme::DOWN)
                     .strong()
                     .size(12.0),
                 );
                 if let Some(reason) = g.lock_reason.as_ref().or(g.cooldown_reason.as_ref()) {
-                    ui.label(RichText::new(reason).color(theme::TEXT_BRIGHT).size(11.0));
+                    ui.label(RichText::new(reason).color(theme::TEXT).size(11.0));
                 }
             });
             ui.add_space(6.0);
@@ -846,7 +846,7 @@ fn render_guard_tab(
             .unwrap_or(&[]);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 110.0), egui::Sense::hover());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 6.0, theme::BG_VOID);
+        p.rect_filled(rect, 6.0, theme::BG_BASE);
 
         let peak = snap.guard.as_ref().map(|g| g.peak_pnl).unwrap_or(0.0);
         let floor = snap.guard.as_ref().and_then(|g| g.peak_lock_floor);
@@ -870,14 +870,14 @@ fn render_guard_tab(
         // Peak line
         if peak > 0.0 {
             let yp = y_of(peak);
-            p.line_segment([Pos2::new(rect.min.x, yp), Pos2::new(rect.max.x, yp)], Stroke::new(1.0_f32, theme::GOLD_DIM));
+            p.line_segment([Pos2::new(rect.min.x, yp), Pos2::new(rect.max.x, yp)], Stroke::new(1.0_f32, theme::GOLD));
             p.text(Pos2::new(rect.min.x + 5.0, yp - 2.0), Align2::LEFT_BOTTOM, format!("Peak +${peak:.0}"), FontId::monospace(9.5), theme::GOLD);
         }
         // Give-back lock floor line
         if let Some(fl) = floor {
             let yf = y_of(fl);
-            p.line_segment([Pos2::new(rect.min.x, yf), Pos2::new(rect.max.x, yf)], Stroke::new(1.2_f32, theme::RED));
-            p.text(Pos2::new(rect.max.x - 5.0, yf - 2.0), Align2::RIGHT_BOTTOM, format!("Lock Floor +${fl:.0}"), FontId::monospace(9.5), theme::RED_SOFT);
+            p.line_segment([Pos2::new(rect.min.x, yf), Pos2::new(rect.max.x, yf)], Stroke::new(1.2_f32, theme::DOWN));
+            p.text(Pos2::new(rect.max.x - 5.0, yf - 2.0), Align2::RIGHT_BOTTOM, format!("Lock Floor +${fl:.0}"), FontId::monospace(9.5), theme::DOWN);
         }
         // Curve points
         if !curve.is_empty() {
@@ -889,7 +889,7 @@ fn render_guard_tab(
                 pts.push(Pos2::new(x, y_of(pt.cum_pnl)));
             }
             let last_val = curve.last().unwrap().cum_pnl;
-            let col = if last_val >= 0.0 { theme::GREEN_SOFT } else { theme::RED_SOFT };
+            let col = if last_val >= 0.0 { theme::UP } else { theme::DOWN };
             p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, col)));
         } else {
             p.text(rect.center(), Align2::CENTER_CENTER, "No closed trades today yet", FontId::proportional(11.0), theme::TEXT_MUTED);
@@ -898,9 +898,9 @@ fn render_guard_tab(
         if let Some(ref g) = snap.guard {
             let eff = &g.effective_rules;
             ui.add_space(6.0);
-            progress_row(ui, &format!("Daily Target (+${:.0})", eff.daily_profit_target), g.target_progress_pct, theme::GREEN);
+            progress_row(ui, &format!("Daily Target (+${:.0})", eff.daily_profit_target), g.target_progress_pct, theme::UP);
             progress_row(ui, &format!("Hard Ceiling (+${:.0})", eff.daily_profit_ceiling), g.ceiling_progress_pct, theme::GOLD);
-            progress_row(ui, &format!("Daily Loss Limit (-${:.0})", eff.daily_loss_limit), g.loss_progress_pct, theme::RED);
+            progress_row(ui, &format!("Daily Loss Limit (-${:.0})", eff.daily_loss_limit), g.loss_progress_pct, theme::DOWN);
             ui.add_space(5.0);
             ui.label(
                 RichText::new(format!(
@@ -919,7 +919,7 @@ fn render_guard_tab(
                 ui.label(
                     RichText::new("[!] Pending rule edits saved — will take effect next trading day (cannot loosen mid-session).")
                         .size(10.5)
-                        .color(theme::AMBER),
+                        .color(theme::WARNING),
                 );
             }
         }
@@ -930,12 +930,12 @@ fn render_guard_tab(
     // Big Action Buttons: Lock Today & Done For Today
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("WALK AWAY CLEAN").strong().size(11.5).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new("WALK AWAY CLEAN").strong().size(11.5).color(theme::TEXT));
         ui.add_space(4.0);
         if ui
             .add(
                 egui::Button::new(RichText::new("Lock Trading For Rest of Today").strong().color(theme::GOLD))
-                    .fill(theme::AMBER_BG)
+                    .fill(theme::WARNING_BG)
                     .min_size(Vec2::new(ui.available_width(), 30.0)),
             )
             .clicked()
@@ -960,8 +960,8 @@ fn render_guard_tab(
         };
         if ui
             .add(
-                egui::Button::new(RichText::new(done_lbl).strong().color(theme::RED_SOFT))
-                    .fill(theme::RED_BG)
+                egui::Button::new(RichText::new(done_lbl).strong().color(theme::DOWN))
+                    .fill(theme::DOWN_BG)
                     .min_size(Vec2::new(ui.available_width(), 32.0)),
             )
             .clicked()
@@ -988,7 +988,7 @@ fn render_guard_tab(
         .get_or_insert_with(|| snap.config.clone());
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("IRON GUARD RULES (CHANGES APPLY NEXT DAY)").strong().size(11.0).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new("IRON GUARD RULES (CHANGES APPLY NEXT DAY)").strong().size(11.0).color(theme::TEXT));
         ui.add_space(4.0);
         egui::Grid::new("guard_rules").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Daily profit target ($)");
@@ -1054,7 +1054,7 @@ fn progress_row(ui: &mut egui::Ui, label: &str, pct: f64, color: Color32) {
     });
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), egui::Sense::hover());
     let p = ui.painter_at(r);
-    p.rect_filled(r, 3.0, theme::BG_VOID);
+    p.rect_filled(r, 3.0, theme::BG_BASE);
     let w = r.width() * (pct as f32 / 100.0).clamp(0.0, 1.0);
     if w > 0.5 {
         p.rect_filled(Rect::from_min_size(r.min, Vec2::new(w, r.height())), 3.0, color);
@@ -1069,9 +1069,9 @@ fn render_history_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsh
             let btn = egui::Button::new(
                 RichText::new(lbl)
                     .size(11.0)
-                    .color(if active { Color32::BLACK } else { theme::TEXT_BODY }),
+                    .color(if active { Color32::BLACK } else { theme::TEXT_SECONDARY }),
             )
-            .fill(if active { theme::GOLD } else { theme::BG_ELEVATED });
+            .fill(if active { theme::GOLD } else { theme::BG_RAISED });
             if ui.add(btn).clicked() {
                 engine.set_history_days(days);
             }
@@ -1084,22 +1084,22 @@ fn render_history_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsh
             ui.set_width(ui.available_width());
             let t = &st.total;
             ui.columns(3, |cols| {
-                kpi(&mut cols[0], "Net P&L", &theme::fmt_signed(t.net), if t.net >= 0.0 { theme::GREEN_SOFT } else { theme::RED_SOFT });
+                kpi(&mut cols[0], "Net P&L", &theme::fmt_signed_money(t.net), if t.net >= 0.0 { theme::UP } else { theme::DOWN });
                 kpi(&mut cols[1], "Win Rate", &format!("{:.1}% ({}/{})", t.win_rate, t.wins, t.count), theme::GOLD);
-                kpi(&mut cols[2], "Profit Factor", &format!("{:.2}", t.profit_factor), if t.profit_factor >= 1.2 { theme::GREEN_SOFT } else { theme::AMBER });
+                kpi(&mut cols[2], "Profit Factor", &format!("{:.2}", t.profit_factor), if t.profit_factor >= 1.2 { theme::UP } else { theme::WARNING });
             });
             ui.add_space(4.0);
             ui.columns(2, |cols| {
-                kpi(&mut cols[0], "Avg Win / Loss", &format!("+${:.2} / -${:.2}", t.avg_win, t.avg_loss.abs()), theme::TEXT_BRIGHT);
+                kpi(&mut cols[0], "Avg Win / Loss", &format!("+${:.2} / -${:.2}", t.avg_win, t.avg_loss.abs()), theme::TEXT);
                 kpi(
                     &mut cols[1],
                     "Best / Worst",
                     &format!(
                         "{} / {}",
-                        st.best.map(theme::fmt_signed).unwrap_or_else(|| "-".into()),
-                        st.worst.map(theme::fmt_signed).unwrap_or_else(|| "-".into())
+                        st.best.map(theme::fmt_signed_money).unwrap_or_else(|| "-".into()),
+                        st.worst.map(theme::fmt_signed_money).unwrap_or_else(|| "-".into())
                     ),
-                    theme::TEXT_BODY,
+                    theme::TEXT_SECONDARY,
                 );
             });
         });
@@ -1122,7 +1122,7 @@ fn render_history_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsh
     ui.add_space(6.0);
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("RECENT CLOSED TRADES").strong().size(11.0).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new("RECENT CLOSED TRADES").strong().size(11.0).color(theme::TEXT));
         ui.add_space(4.0);
         let tz = FixedOffset::east_opt(snap.config.timezone_offset_mins * 60)
             .unwrap_or_else(|| FixedOffset::east_opt(7 * 3600).unwrap());
@@ -1142,18 +1142,18 @@ fn render_history_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsh
                     RichText::new(if sell { "S" } else { "B" })
                         .monospace()
                         .strong()
-                        .color(if sell { theme::RED_SOFT } else { theme::GREEN_SOFT }),
+                        .color(if sell { theme::DOWN } else { theme::UP }),
                 );
                 ui.label(RichText::new(format!("{:.2}", t.volume)).monospace().size(10.5));
                 ui.label(RichText::new(format!("{ts} · {}", theme::fmt_duration(dur))).monospace().size(10.0).color(theme::TEXT_MUTED));
-                ui.label(RichText::new(&t.reason).size(10.0).color(if t.reason == "stop out" { theme::RED_SOFT } else { theme::TEXT_MUTED }));
+                ui.label(RichText::new(&t.reason).size(10.0).color(if t.reason == "stop out" { theme::DOWN } else { theme::TEXT_MUTED }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        RichText::new(theme::fmt_signed(t.net))
+                        RichText::new(theme::fmt_signed_money(t.net))
                             .monospace()
                             .strong()
                             .size(11.0)
-                            .color(if t.net >= 0.0 { theme::GREEN_SOFT } else { theme::RED_SOFT }),
+                            .color(if t.net >= 0.0 { theme::UP } else { theme::DOWN }),
                     );
                 });
             });
@@ -1170,13 +1170,13 @@ fn kpi(ui: &mut egui::Ui, label: &str, val: &str, color: Color32) {
 
 fn bucket_row(ui: &mut egui::Ui, b: &crate::analytics::BucketStats) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(&b.label).size(11.0).color(theme::TEXT_BODY));
+        ui.label(RichText::new(&b.label).size(11.0).color(theme::TEXT_SECONDARY));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let col = if b.net >= 0.0 { theme::GREEN_SOFT } else { theme::RED_SOFT };
+            let col = if b.net >= 0.0 { theme::UP } else { theme::DOWN };
             ui.label(
                 RichText::new(format!(
                     "{} ({} · {:.0}% · PF {:.2})",
-                    theme::fmt_signed(b.net),
+                    theme::fmt_signed_money(b.net),
                     b.count,
                     b.win_rate,
                     b.profit_factor
@@ -1207,11 +1207,11 @@ fn render_news_tab(ui: &mut egui::Ui, snap: &LiveSnapshot) {
                 .monospace()
                 .size(10.5)
                 .color(if fl.buy_pct >= 56.0 {
-                    theme::GREEN_SOFT
+                    theme::UP
                 } else if fl.buy_pct <= 44.0 {
-                    theme::RED_SOFT
+                    theme::DOWN
                 } else {
-                    theme::TEXT_BODY
+                    theme::TEXT_SECONDARY
                 }),
             );
         }
@@ -1256,7 +1256,7 @@ fn render_news_tab(ui: &mut egui::Ui, snap: &LiveSnapshot) {
                         ))
                         .monospace()
                         .size(10.5)
-                        .color(theme::TEXT_BODY),
+                        .color(theme::TEXT_SECONDARY),
                     );
                 });
             }
@@ -1267,7 +1267,7 @@ fn render_news_tab(ui: &mut egui::Ui, snap: &LiveSnapshot) {
     // 3. Upcoming Calendar
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("UPCOMING ECONOMIC NEWS").strong().size(11.0).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new("UPCOMING ECONOMIC NEWS").strong().size(11.0).color(theme::TEXT));
         ui.add_space(4.0);
         let now = Utc::now().timestamp();
         let tz = FixedOffset::east_opt(snap.config.timezone_offset_mins * 60)
@@ -1282,11 +1282,11 @@ fn render_news_tab(ui: &mut egui::Ui, snap: &LiveSnapshot) {
                 .single()
                 .map(|d| d.format("%a %H:%M").to_string())
                 .unwrap_or_default();
-            let imp_col = if u.event.importance >= 3 { theme::VIOLET } else { theme::GOLD };
+            let imp_col = if u.event.importance >= 3 { theme::NEWS_BIG } else { theme::GOLD };
             ui.horizontal(|ui| {
                 theme::dot(ui, imp_col, 3.5);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(format!("{} ({})", u.event.name, u.event.currency)).size(11.0).color(theme::TEXT_BRIGHT));
+                    ui.label(RichText::new(format!("{} ({})", u.event.name, u.event.currency)).size(11.0).color(theme::TEXT));
                     let hist = u
                         .typical_1h_move
                         .map(|m| format!(" · typ ~${m:.0}/1h"))
@@ -1307,19 +1307,19 @@ fn render_news_tab(ui: &mut egui::Ui, snap: &LiveSnapshot) {
     // 4. Headlines
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("LATEST GOLD HEADLINES").strong().size(11.0).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new("LATEST GOLD HEADLINES").strong().size(11.0).color(theme::TEXT));
         ui.add_space(4.0);
         for h in snap.headlines.iter().take(18) {
             let dot_col = if h.tone > 0.05 {
-                theme::GREEN_SOFT
+                theme::UP
             } else if h.tone < -0.05 {
-                theme::RED_SOFT
+                theme::DOWN
             } else {
                 theme::TEXT_MUTED
             };
             ui.horizontal_wrapped(|ui| {
                 theme::dot(ui, dot_col, 3.0);
-                ui.label(RichText::new(&h.title).size(11.0).color(theme::TEXT_BODY));
+                ui.label(RichText::new(&h.title).size(11.0).color(theme::TEXT_SECONDARY));
             });
         }
     });
@@ -1366,7 +1366,7 @@ fn render_settings_tab(
     ui.add_space(6.0);
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("MT5 SERVICES (1ms Ticks + Calendar)").strong().size(11.5).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new("MT5 SERVICES (1ms Ticks + Calendar)").strong().size(11.5).color(theme::TEXT));
         ui.label(RichText::new(&snap.service_status).size(11.0).color(theme::TEXT_MUTED));
         ui.add_space(4.0);
         if ui.button("Install / Verify MT5 Services").clicked() {
@@ -1377,7 +1377,7 @@ fn render_settings_tab(
     ui.add_space(6.0);
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("BUILT-IN MCP SERVER").strong().size(11.5).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new("BUILT-IN MCP SERVER").strong().size(11.5).color(theme::TEXT));
         ui.label(
             RichText::new("Run `Aurum.exe --mcp` from any AI client (Antigravity / Claude / Cursor) to query Setup Radar, Iron Guard status, news, and swing outlooks directly from SQLite.")
                 .size(10.5)
@@ -1404,7 +1404,7 @@ fn render_settings_tab(
     ui.add_space(6.0);
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("KEYBOARD SHORTCUTS").strong().size(11.5).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new("KEYBOARD SHORTCUTS").strong().size(11.5).color(theme::TEXT));
         ui.label(
             RichText::new("1–7 : Switch timeframe (1m → 1D)   ·   R : Reset chart zoom\nDouble-click chart : Snap to live   ·   Esc : Disarm ticket & close lock")
                 .size(10.5)

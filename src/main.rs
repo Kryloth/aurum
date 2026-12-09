@@ -35,6 +35,7 @@ impl AurumApp {
         dump_frame_path: Option<String>,
         initial_tab: ui::cockpit::DeskTab,
     ) -> Self {
+        ui::fonts::install(&cc.egui_ctx);
         ui::theme::apply_theme(&cc.egui_ctx);
         let mut cockpit = CockpitState::default();
         cockpit.tab = initial_tab;
@@ -156,7 +157,7 @@ impl eframe::App for AurumApp {
         };
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(ui::theme::BG_VOID).inner_margin(0))
+            .frame(egui::Frame::new().fill(ui::theme::BG_BASE).inner_margin(0))
             .show(ctx, |ui| {
                 ui::chart::render_chart(ui, &mut self.chart, &snap, preview.as_ref());
             });

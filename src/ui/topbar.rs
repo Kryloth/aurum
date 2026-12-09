@@ -16,7 +16,7 @@ pub fn render_topbar(
         ui.spacing_mut().item_spacing.x = 8.0;
 
         // Brand + Live indicator (GPU vector shapes — zero missing glyph boxes)
-        let live_col = if snap.tick_live { theme::GREEN } else { theme::RED };
+        let live_col = if snap.tick_live { theme::UP } else { theme::DOWN };
         theme::diamond(ui, theme::GOLD, 12.0);
         ui.label(RichText::new("AURUM").color(theme::GOLD).strong().size(14.0));
         theme::dot(ui, live_col, 4.0).on_hover_text(if snap.tick_live {
@@ -31,24 +31,24 @@ pub fn render_topbar(
                 RichText::new(format!("${:.2}", tick.bid))
                     .monospace()
                     .strong()
-                    .color(theme::TEXT_BRIGHT)
+                    .color(theme::TEXT)
                     .size(16.0),
             );
             let spread = tick.ask - tick.bid;
             let sp_col = if spread > snap.config.discipline.max_spread_warn {
-                theme::RED_SOFT
+                theme::DOWN
             } else {
                 theme::TEXT_MUTED
             };
             ui.label(RichText::new(format!("Sp ${spread:.2}")).monospace().size(11.0).color(sp_col));
         } else if let Some(ref setup_msg) = snap.bootstrap_status {
-            theme::pill(ui, setup_msg, theme::GOLD, theme::AMBER_BG);
+            theme::pill(ui, setup_msg, theme::GOLD, theme::WARNING_BG);
         } else {
             ui.label(RichText::new("MT5 Offline").size(11.5).color(theme::TEXT_MUTED));
             if ui
                 .add(
                     egui::Button::new(RichText::new("Open MT5").size(10.5).color(theme::GOLD))
-                        .fill(theme::BG_ELEVATED),
+                        .fill(theme::BG_RAISED),
                 )
                 .on_hover_text("Launch MetaTrader 5 terminal")
                 .clicked()
@@ -62,10 +62,10 @@ pub fn render_topbar(
         // Session Quality Pill
         if let Some(ref radar) = snap.radar {
             let (fg, bg) = match radar.session.quality {
-                SessionQuality::Prime => (theme::GREEN_SOFT, theme::GREEN_BG),
-                SessionQuality::Normal => (theme::SKY, Color32::from_rgb(14, 34, 52)),
-                SessionQuality::Caution => (theme::AMBER, theme::AMBER_BG),
-                SessionQuality::Danger => (theme::RED_SOFT, theme::RED_BG),
+                SessionQuality::Prime => (theme::UP, theme::UP_BG),
+                SessionQuality::Normal => (theme::EMA20, Color32::from_rgb(14, 34, 52)),
+                SessionQuality::Caution => (theme::WARNING, theme::WARNING_BG),
+                SessionQuality::Danger => (theme::DOWN, theme::DOWN_BG),
             };
             theme::pill(ui, &radar.session.label, fg, bg);
         }
@@ -78,17 +78,17 @@ pub fn render_topbar(
                 RichText::new(theme::fmt_money(acct.balance))
                     .monospace()
                     .strong()
-                    .color(theme::TEXT_BRIGHT)
+                    .color(theme::TEXT)
                     .size(12.0),
             );
 
             ui.label(RichText::new("Eq").size(10.5).color(theme::TEXT_MUTED));
             let eq_col = if acct.equity < acct.balance {
-                theme::RED_SOFT
+                theme::DOWN
             } else if acct.equity > acct.balance {
-                theme::GREEN_SOFT
+                theme::UP
             } else {
-                theme::TEXT_BRIGHT
+                theme::TEXT
             };
             ui.label(
                 RichText::new(theme::fmt_money(acct.equity))
@@ -100,14 +100,14 @@ pub fn render_topbar(
 
             ui.label(RichText::new("Today").size(10.5).color(theme::TEXT_MUTED));
             let td_col = if acct.realized_today > 0.0 {
-                theme::GREEN_SOFT
+                theme::UP
             } else if acct.realized_today < 0.0 {
-                theme::RED_SOFT
+                theme::DOWN
             } else {
-                theme::TEXT_BODY
+                theme::TEXT_SECONDARY
             };
             ui.label(
-                RichText::new(theme::fmt_signed(acct.realized_today))
+                RichText::new(theme::fmt_signed_money(acct.realized_today))
                     .monospace()
                     .strong()
                     .color(td_col)
@@ -125,20 +125,20 @@ pub fn render_topbar(
                     } else {
                         "GUARD OPEN".into()
                     },
-                    theme::GREEN_SOFT,
-                    theme::GREEN_BG,
+                    theme::UP,
+                    theme::UP_BG,
                 ),
                 GuardStateKind::TargetReached => (
                     format!("TARGET HIT (+${:.0})", g.realized_today),
                     theme::GOLD,
-                    theme::AMBER_BG,
+                    theme::WARNING_BG,
                 ),
                 GuardStateKind::Cooldown => (
                     format!("COOLDOWN {}", theme::fmt_duration(g.cooldown_remaining_secs)),
-                    theme::AMBER,
-                    theme::AMBER_BG,
+                    theme::WARNING,
+                    theme::WARNING_BG,
                 ),
-                GuardStateKind::Locked => ("LOCKED TODAY".into(), theme::RED_SOFT, theme::RED_BG),
+                GuardStateKind::Locked => ("LOCKED TODAY".into(), theme::DOWN, theme::DOWN_BG),
             };
             let btn = egui::Button::new(RichText::new(label).color(fg).strong().size(11.0))
                 .fill(bg)
@@ -166,9 +166,9 @@ pub fn render_topbar(
                     RichText::new(lbl)
                         .size(11.0)
                         .strong()
-                        .color(if selected { Color32::BLACK } else { theme::TEXT_BODY }),
+                        .color(if selected { Color32::BLACK } else { theme::TEXT_SECONDARY }),
                 )
-                .fill(if selected { theme::GOLD } else { theme::BG_ELEVATED });
+                .fill(if selected { theme::GOLD } else { theme::BG_RAISED });
                 if ui.add(btn).clicked() {
                     chart.tf = tf.to_string();
                 }
@@ -176,12 +176,12 @@ pub fn render_topbar(
 
             ui.separator();
 
-            toggle_chip(ui, "News", &mut chart.overlays.show_news, theme::RED_SOFT);
+            toggle_chip(ui, "News", &mut chart.overlays.show_news, theme::DOWN);
             toggle_chip(ui, "Sess", &mut chart.overlays.show_sessions, theme::GOLD);
-            toggle_chip(ui, "Lvl", &mut chart.overlays.show_levels, theme::GREEN_SOFT);
-            toggle_chip(ui, "VWAP", &mut chart.overlays.show_vwap, theme::VIOLET);
-            toggle_chip(ui, "15m", &mut chart.overlays.show_m15_ema, theme::AMBER);
-            toggle_chip(ui, "EMA", &mut chart.overlays.show_ema, theme::SKY);
+            toggle_chip(ui, "Lvl", &mut chart.overlays.show_levels, theme::UP);
+            toggle_chip(ui, "VWAP", &mut chart.overlays.show_vwap, theme::VWAP);
+            toggle_chip(ui, "15m", &mut chart.overlays.show_m15_ema, theme::WARNING);
+            toggle_chip(ui, "EMA", &mut chart.overlays.show_ema, theme::EMA20);
         });
     });
 }
