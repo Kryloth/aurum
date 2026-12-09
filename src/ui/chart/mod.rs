@@ -848,6 +848,30 @@ mod tests {
     }
 
     #[test]
+    fn a_target_dragged_past_the_plot_edge_keeps_its_drag_and_lands_there() {
+        let (mut chart, snap, mut h) = setup();
+        manual(&mut chart);
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        let tag = grip_rect(&chart, &shared_target());
+        // Up past the plot's top (8) to y = 1: the line leaves the 3,760-3,785 range.
+        let (actions, _) = frames_with(&mut chart, &snap, &mut h, None, drag(tag.center(), Pos2::new(tag.center().x, 1.0)));
+        let [ChartAction::SetPositionSltp { sl: None, tp: Some(tp), .. }] = actions[..] else { panic!("one action: {actions:?}") };
+        // The pointer moved 1 - centre px from where the 3,775.20 line was grabbed.
+        let want = 3775.20 + (tag.center().y - 1.0) as f64 * (HI - LO) / PLOT_H;
+        assert!(tp > HI && (tp - want).abs() < 0.011, "{tp} vs {want}");
+    }
+
+    #[test]
+    fn a_target_above_the_visible_range_can_still_be_grabbed_at_the_edge() {
+        let (mut chart, snap, mut h) = setup();
+        chart.price = PriceScale::Manual { lo: 3760.0, hi: 3772.0 };
+        run(&mut chart, &snap, &mut h, vec![vec![]]);
+        // 3,775.20 is above 3,772: its tag is pinned to the plot's top.
+        let tag = grip_rect(&chart, &shared_target());
+        assert_eq!(tag.top(), 8.0, "{tag:?}");
+    }
+
+    #[test]
     fn esc_cancels_a_drag_and_nothing_moves() {
         let (mut chart, snap, mut h) = setup();
         manual(&mut chart);

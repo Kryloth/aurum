@@ -79,7 +79,7 @@ struct Column {
 /// its place under the pointer; the others make room.
 fn column(f: &ChartFrame, book: &Book, state: &OverlayState) -> Column {
     let held = state.dragged().map(|(g, _)| g.clone());
-    let lines: Vec<OrderLine> = lines(f, book, state).into_iter().filter(|l| visible(f, l.price)).collect();
+    let lines: Vec<OrderLine> = lines(f, book, state).into_iter().filter(|l| l.grip.is_some() || visible(f, l.price)).collect();
     let ask = f.snap.tick.as_ref().map(|t| t.ask).filter(|a| visible(f, *a));
     let ask_w = f.painter.layout_no_wrap(ASK_LABEL.into(), theme::font(theme::FONT_SMALL), theme::UP).size().x + 4.0;
     let edge = |price: f64| f.y(price).clamp(f.plot.top() + TAG_H * 0.5, f.plot.bottom() - TAG_H * 0.5);
