@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -237,6 +237,46 @@ impl Drop for BridgeProc {
     }
 }
 
+/// Bridge commands that trade (they also carry the session token).
+const TRADE_CMDS: [&str; 3] = ["place_orders", "modify_sltp", "close_trades"];
+/// Bridge commands that load candle history, which give way to trades (`TradeFirst`).
+const HISTORY_CMDS: [&str; 1] = ["rates"];
+
+/// Lets a trading call take the bridge ahead of the next history chunk. Every call shares one
+/// bridge process, so a trade could otherwise queue behind a run of history chunks; with this,
+/// it waits at most for the call already holding the bridge (a history chunk takes about 5 ms
+/// of bridge time, see `CHUNK_BARS` in candles.rs). Ticks and desk reads are not held back.
+#[derive(Default)]
+struct TradeFirst {
+    /// Trading calls between asking for the bridge and finishing.
+    waiting: AtomicUsize,
+}
+
+impl TradeFirst {
+    /// Marks a trading call as waiting for (then holding) the bridge until the turn drops.
+    fn trade(&self) -> TradeTurn<'_> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        TradeTurn(self)
+    }
+
+    /// Called by a history call before it asks for the bridge: returns once no trading call
+    /// is waiting or running.
+    fn yield_to_trades(&self) {
+        while self.waiting.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// A trading call's claim on the bridge (`TradeFirst::trade`).
+struct TradeTurn<'a>(&'a TradeFirst);
+
+impl Drop for TradeTurn<'_> {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct Mt5Bridge {
     proc: Mutex<Option<BridgeProc>>,
     next_id: AtomicU64,
@@ -248,6 +288,8 @@ pub struct Mt5Bridge {
     pub latest_tick: Mutex<Option<Tick>>,
     pub last_push_ms: AtomicI64,
     pub python_path: Mutex<Option<PathBuf>>,
+    /// Trades go before history chunks.
+    trade_first: TradeFirst,
     /// Demo mode: every call is refused and no Python process is ever started.
     disabled: bool,
 }
@@ -275,6 +317,7 @@ impl Mt5Bridge {
             latest_tick: Mutex::new(None),
             last_push_ms: AtomicI64::new(0),
             python_path: Mutex::new(None),
+            trade_first: TradeFirst::default(),
             disabled,
         }
     }
@@ -601,13 +644,18 @@ impl Mt5Bridge {
             }
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let payload = if matches!(cmd, "place_orders" | "modify_sltp" | "close_trades") {
+        let trading = TRADE_CMDS.contains(&cmd);
+        let payload = if trading {
             json!({ "id": id, "cmd": cmd, "token": self.session_token, "args": args })
         } else {
             json!({ "id": id, "cmd": cmd, "args": args })
         };
         let line_out = format!("{}\n", payload);
 
+        let _turn = trading.then(|| self.trade_first.trade());
+        if HISTORY_CMDS.contains(&cmd) {
+            self.trade_first.yield_to_trades();
+        }
         let mut guard = self.proc.lock();
         if guard.is_none() {
             *guard = Some(self.spawn_proc()?);
@@ -1183,6 +1231,28 @@ fn parse_rates(val: &Value) -> Result<Rates, String> {
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn a_history_call_waits_while_a_trade_wants_the_bridge() {
+        let gate = Arc::new(TradeFirst::default());
+        let turn = gate.trade();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let history = {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.yield_to_trades();
+                tx.send(()).unwrap();
+            })
+        };
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "the history chunk went first");
+        drop(turn);
+        rx.recv_timeout(Duration::from_secs(2)).expect("the history chunk goes on once the trade is done");
+        history.join().unwrap();
+        // With no trade waiting, history does not wait at all.
+        let t0 = std::time::Instant::now();
+        gate.yield_to_trades();
+        assert!(t0.elapsed() < Duration::from_millis(5));
+    }
 
     #[test]
     fn a_rates_reply_counts_only_when_a_connected_terminal_says_which_symbol_it_served() {
