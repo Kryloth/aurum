@@ -133,24 +133,38 @@ Minor findings left for later phases (from the Phase 1 review):
 ### Where things live
 
 - `src/candles.rs`: `CandleStore` (engine-owned, one contiguous run per timeframe, a
-  `generation` that changes when a run is replaced wholesale: `replace`, `reload`),
-  `ChartCandles` (what the snapshot carries: `tf`, `generation`, `bars` and `m15` as
-  `Arc<Vec<Candle>>`, `older_exhausted`), `CandleRequest::{Older, Range}`, `serve` (SQLite
-  first, then the bridge through `RatesSource`; stale generations dropped), `catch_up` (SQLite
-  up to now from the newest saved bar, 10,000-bar windows), `backfill` (730 days back, once,
-  remembered in `meta` key `candles.backfill_reached.<tf>`), `live_bar` (C2.5 forming bar),
-  `merge`, `tf_seconds` (the one copy; demo and chart use it). Tests use a `FakeBroker`.
+  `generation` that changes when a run is replaced wholesale: `replace`, `reload`;
+  `merge_within` for gap bars inside the run), `ChartCandles` (what the snapshot carries:
+  `tf`, `generation`, `bars` and `m15` as `Arc<Vec<Candle>>`, `older_exhausted`),
+  `CandleRequest::{Older, Range}`, `serve` (walks back one 2,000-bar window at a time, SQLite
+  when it holds the window whole, else the bridge through `RatesSource`; stale generations
+  dropped), `catch_up` (SQLite up to now from the newest saved bar, 2,000-bar chunks), `sync`
+  (catch_up plus the merge into the store, dropped if the run was replaced meanwhile),
+  `backfill` (730 days back), `fill_gaps` and `closure_explains` (holes, below),
+  `learn_weekend_trading`, `CHUNK_PAUSE`, `live_bar` (C2.5 forming bar), `merge`, `tf_seconds`
+  (the one copy; demo and chart use it). Tests use a `FakeBroker` (closures, a served symbol,
+  a hook inside each call, the bridge's 5,000-bar refusal).
 - `LiveSnapshot.candles` is gone; `LiveSnapshot.chart: ChartCandles` replaces it. The radar
   reads the store directly. `Engine::select_timeframe(tf) -> ChartCandles` (sync, allowed in
   demo), `load_older(tf)`, `ensure_range(tf, from, to)` (both refused in demo; `ensure_range`
   has no caller yet: Phase 3 calls it for day shading and closed-trade focus, then deletes its
   `expect(dead_code)`). `Engine::demo(snapshot, store)`; `demo::engine(state, now)` and
   `demo::candle_store(now)` build both.
-- Bridge: `Mt5Bridge::fetch_rates_range(tf, from, to)` (`rates` with `start_utc` and
-  `end_utc`) replaces `fetch_rates`. The Python bridge is unchanged.
-- `db.rs`: `candles_before(tf, before, floor, limit)`, `first_candle_time`; the legacy seed
-  copies every candle of the last 730 days (was 5,000 rows per timeframe).
-- `src/ui/chart/`: `mod.rs` (`ChartState`, `render_chart -> ChartOutput { wants_older }`,
+- Bridge: `Mt5Bridge::fetch_rates_range(tf, from, to) -> Rates { symbol, rows }` (`rates`
+  with `start_utc` and `end_utc`, both required now) replaces `fetch_rates`; `parse_rates`
+  accepts only `connected: true` with a symbol and well-formed rows. The Python `rates`
+  raises for "not connected" and a failed `copy_rates_range` (never an empty answer), names
+  the symbol it served, and refuses a window wider than `MAX_RATES_BARS` (5,000); its `count`
+  form is gone.
+- `db.rs`: `candles_before(tf, before, floor, limit)`, `first_candle_time`, `candle_times`;
+  `upsert_candles(symbol, tf, rows) -> Result` (refused unless SQLite's candles belong to
+  `symbol`), `use_candle_symbol`, `candle_symbol`, `set_candle_meta(symbol, key, value)` (same
+  check). The legacy seed copies every candle of the last 730 days (was 5,000 rows per
+  timeframe), and only into a database that never recorded a candle symbol.
+- `meta` keys for candles, all under `candles.` so a symbol change clears them together:
+  `candles.symbol`, `candles.backfill_reached.<tf>`, `candles.gaps_checked.<tf>`,
+  `candles.trades_weekends`. Add any new candle bookkeeping key under the same prefix.
+- `src/ui/chart/`: `mod.rs` (`ChartState`, `render_chart -> ChartOutput { wants_older, action }`,
   grid, candles, volume, price tags, crosshair, HUD, "A" button), `scale.rs` (`TimeScale`,
   `PriceScale::{Auto, Manual}`, `PriceMap`, `auto_fit`, `future_slots`, constants),
   `ticks.rs` (`nice_step`, `price_ticks`, `time_ticks`, `bar_countdown`, `crosshair_label`),
@@ -165,8 +179,9 @@ Minor findings left for later phases (from the Phase 1 review):
 
 - An overlay is a function of `&ChartFrame` called from one of the passes in
   `overlays/mod.rs`: `paint_under` (after the grid, before volume and candles),
-  `paint_over` (after candles, before tags, crosshair and HUD), `interact` (pointer input).
-  Add the new overlay's call there; delete the matching `legacy::` call when it replaces one.
+  `paint_over` (after candles, before tags, crosshair and HUD), `interact(ui, &f, &mut
+  OverlayState) -> Option<ChartAction>` (pointer input). Add the new overlay's call there;
+  delete the matching `legacy::` call when it replaces one.
 - Geometry: `f.plot`, `f.price_axis`, `f.time_axis`. Transforms: `f.x(index)`,
   `f.index_at(x)`, `f.x_of_time(t)` (any UTC time: inside a bar, pinned to the bar end in a
   weekend gap, extrapolated into future slots and before the first bar),
@@ -179,8 +194,16 @@ Minor findings left for later phases (from the Phase 1 review):
 - Pointer: `f.hover` is the pointer over the plot. To take input, register a rect with
   `ui.interact(rect, id, sense)` inside `overlays::interact`: it runs after the chart registered
   its plot / axis responses, so egui gives the overlay's rect the press and the chart does not
-  pan (tested: `an_overlay_rect_registered_after_the_chart_takes_the_drag`). Store drag state
-  in `ChartState` or egui memory.
+  pan (tested: `an_overlay_rect_registered_after_the_chart_takes_the_drag`).
+- State and actions: drag state goes in a field of `overlays::OverlayState`
+  (`ChartState::overlay_state`, kept across frames). What the overlay wants done it returns
+  as a `ChartAction` (today `SetPositionSltp { ticket, sl, tp }`; add variants as needed);
+  `render_chart` passes it out in `ChartOutput::action` and `shell.rs` turns it into the engine
+  call (`engine.set_position_sltp`, which reports the result in a notice). The test-only
+  `overlays::probe` overlay shows the whole path (drag kept across frames, action on release,
+  no pan: `an_overlay_keeps_its_drag_across_frames_and_its_action_reaches_the_caller`); Phase 3
+  replaces it with the real TP/SL grips (and then drops the `expect(dead_code)` on
+  `SetPositionSltp`).
 
 ### Screenshots
 
@@ -200,9 +223,10 @@ Minor findings left for later phases (from the Phase 1 review):
 - `load_older` dedupes per oldest bar: one request per (timeframe, generation, oldest bar). A
   request that failed (bridge down) is not retried until the timeframe or the oldest bar
   changes; `older_exhausted` stops it for good.
-- The 15 s sync replaces its whole run with the newest 3,000 bars after an absence of more
-  than 3,000 bars (instead of holding everything since). The first sync after start no longer
-  refetches the last 1,500 bars by count: it catches up from the newest saved bar.
+- The 15 s sync (`candles::sync`) replaces its whole run with the newest 3,000 bars after an
+  absence of more than 3,000 bars (instead of holding everything since). The first sync after
+  start no longer refetches the last 1,500 bars by count: it catches up from the newest saved
+  bar.
 - The legacy seed copies about two years in one transaction on first launch, synchronously in
   `Engine::start` (a few seconds once, if the old gold.db holds that much).
 - The legend strip leaves out whole items that do not fit (never cut mid-word): at the
@@ -213,3 +237,49 @@ Minor findings left for later phases (from the Phase 1 review):
   `color.gamma_multiply(0.12)` (as volume does with 0.28) for the design's 12% / 20% fills.
 - The demo's H4 and D1 bars are aligned to UTC multiples of the bar; live MT5 bars may open at
   the broker's midnight. `live_bar` keeps the series' own alignment, so both work.
+
+### Fix pass after the Phase 2 review (e90737d..d6a782a)
+
+- No empty history from a terminal that cannot answer: the bridge raises for "not connected"
+  and for a failed copy, so nothing is marked done while MetaTrader 5 is closed. History ends
+  (backfill marks its floor, `older_exhausted` is set) only after `HISTORY_END_SECS`, a week,
+  of empty windows from a connected terminal, because a weekend, a holiday or a hole in the
+  terminal's history leaves a 2,000-bar M1 window (33 hours) empty too. If a real terminal
+  answers a range before its earliest bar with `None` rather than an empty array (not checked
+  against a live MT5), history is simply never marked exhausted: one failing call per run.
+- One symbol per store: SQLite records `candles.symbol`; a symbol change (Settings or the
+  bridge's auto-detect) deletes the candles and every `candles.*` key in one transaction and
+  reloads the empty store under the store's lock; writes of another symbol's bars or
+  bookkeeping are refused. A database from before this fix keeps its candles for the
+  configured symbol. Switching back and forth refetches; that is the price of the simple rule.
+- Holes: a hole is missing time that `closure_explains` does not explain: up to 90 minutes is
+  any symbol's daily break; a weekend (missing span inside Friday 18:00 to Monday 02:00 UTC)
+  only for a symbol that does not trade at weekends. `learn_weekend_trading` asks once per
+  symbol for one H1 Saturday (XAUUSD247 trades 24/7, most brokers' gold does not) and keeps the
+  answer in `candles.trades_weekends`; until then weekends count as holes (asked for, never
+  missed). A window is served from SQLite only when its bars join their neighbours without a
+  hole; otherwise it comes from the bridge (or, with the bridge down, only the part that joins
+  the bars above). `fill_gaps` asks the bridge for each hole once: `candles.gaps_checked.<tf>`
+  keeps how far the check got, so a hole the broker cannot fill either (a holiday, an outage)
+  is not asked again and later runs only look at newer bars. Neither a 24/7 nor a
+  weekday-only symbol can refetch forever.
+- History upkeep (engine loop 4): after a sync reaches the bridge, `keep_history` learns
+  weekend trading, then per timeframe (daily first) backfills and fills holes. It runs until
+  it completes for the current candle symbol, again after a symbol change, and 5 minutes
+  after a failure (`HISTORY_RETRY`); the `meta` bookkeeping lets each run resume where the
+  last stopped.
+- Bridge traffic and order latency (fault 6): every history request (`load_older`,
+  `ensure_range`, backfill, catch-up, gap fill) goes through windows of at most `CHUNK_BARS` =
+  2,000 bars, with `CHUNK_PAUSE` = 100 ms between bridge calls; the bridge itself refuses
+  more than 5,000. Measured on this PC with the fake terminal: 4.8 ms of bridge time for a
+  2,000-bar M1 chunk (numpy structured array to JSON, 76 KB; 12 ms for 5,000), 0.58 ms to
+  parse the 104 KB reply in Rust (release). `copy_rates_range` in a real terminal adds its own
+  time, not measured (no live MT5 may be used). So a chunk holds the bridge for well under
+  100 ms and history uses a small share of it. On top, `TradeFirst` in `mt5.rs`: a
+  `place_orders`, `close_trades` or `modify_sltp` call registers before it asks for the
+  bridge, and a `rates` call waits while one is registered, so an order waits at most for the
+  call already holding the bridge. Ticks and desk reads are not held back (they were not the
+  problem, and an order still queues behind at most one of them). Chose a counter over a
+  priority queue: it needs no change to how every other call takes the bridge.
+- One request may return a little more than asked: `load_older` stops after the window that
+  reaches 2,000 bars, `ensure_range` after the one that reaches 20,000.
