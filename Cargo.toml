@@ -23,6 +23,10 @@ parking_lot = "0.12"
 dirs = "6"
 chrono-tz = "0.10"
 
+# Tests read golden fixtures written by Python, whose floats must parse to the same doubles.
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

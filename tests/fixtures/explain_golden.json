@@ -1,0 +1,1010 @@
+{
+ "describe": [
+  {
+   "name": "Fed Interest Rate Decision",
+   "currency": "USD",
+   "plain_name": "US Interest rate decision",
+   "what_it_is": "The central bank decides its main interest rate.",
+   "why_it_matters": "Higher rates make interest-paying assets more attractive than gold, so hikes usually push gold down and cuts push it up."
+  },
+  {
+   "name": "ECB Interest Rate Decision",
+   "currency": "EUR",
+   "plain_name": "Eurozone Interest rate decision",
+   "what_it_is": "The central bank decides its main interest rate.",
+   "why_it_matters": "Higher rates make interest-paying assets more attractive than gold, so hikes usually push gold down and cuts push it up."
+  },
+  {
+   "name": "FOMC Statement",
+   "currency": "USD",
+   "plain_name": "US Interest rate decision",
+   "what_it_is": "The central bank decides its main interest rate.",
+   "why_it_matters": "Higher rates make interest-paying assets more attractive than gold, so hikes usually push gold down and cuts push it up."
+  },
+  {
+   "name": "BoE Rate Statement",
+   "currency": "GBP",
+   "plain_name": "UK Interest rate decision",
+   "what_it_is": "The central bank decides its main interest rate.",
+   "why_it_matters": "Higher rates make interest-paying assets more attractive than gold, so hikes usually push gold down and cuts push it up."
+  },
+  {
+   "name": "FOMC Press Conference",
+   "currency": "USD",
+   "plain_name": "US FOMC Press Conference",
+   "what_it_is": "Extra detail on what the US central bank (the Fed) is thinking.",
+   "why_it_matters": "Hints about future rate hikes usually hurt gold; hints about cuts usually help it."
+  },
+  {
+   "name": "FOMC Minutes",
+   "currency": "USD",
+   "plain_name": "US FOMC Minutes",
+   "what_it_is": "Extra detail on what the US central bank (the Fed) is thinking.",
+   "why_it_matters": "Hints about future rate hikes usually hurt gold; hints about cuts usually help it."
+  },
+  {
+   "name": "Beige Book",
+   "currency": "USD",
+   "plain_name": "US Beige Book",
+   "what_it_is": "Extra detail on what the US central bank (the Fed) is thinking.",
+   "why_it_matters": "Hints about future rate hikes usually hurt gold; hints about cuts usually help it."
+  },
+  {
+   "name": "Fed Chair Powell Speech",
+   "currency": "USD",
+   "plain_name": "US Fed Chair Powell Speech",
+   "what_it_is": "A central bank official speaks in public.",
+   "why_it_matters": "Comments about future interest rates can move gold quickly, especially from the Fed Chair."
+  },
+  {
+   "name": "ECB President Lagarde Speech",
+   "currency": "EUR",
+   "plain_name": "Eurozone ECB President Lagarde Speech",
+   "what_it_is": "A central bank official speaks in public.",
+   "why_it_matters": "Comments about future interest rates can move gold quickly, especially from the Fed Chair."
+  },
+  {
+   "name": "BoJ Governor Ueda Speech",
+   "currency": "JPY",
+   "plain_name": "Japan BoJ Governor Ueda Speech",
+   "what_it_is": "A central bank official speaks in public.",
+   "why_it_matters": "Comments about future interest rates can move gold quickly, especially from the Fed Chair."
+  },
+  {
+   "name": "Fed Member Testimony",
+   "currency": "USD",
+   "plain_name": "US Fed Member Testimony",
+   "what_it_is": "A central bank official speaks in public.",
+   "why_it_matters": "Comments about future interest rates can move gold quickly, especially from the Fed Chair."
+  },
+  {
+   "name": "Nonfarm Payrolls",
+   "currency": "USD",
+   "plain_name": "US Jobs report (new jobs added)",
+   "what_it_is": "How many jobs the US economy added last month.",
+   "why_it_matters": "Strong hiring means the Fed can keep rates high, which usually weighs on gold. Weak hiring usually helps gold."
+  },
+  {
+   "name": "Private Nonfarm Payrolls",
+   "currency": "USD",
+   "plain_name": "US Jobs report (new jobs added)",
+   "what_it_is": "How many jobs the US economy added last month.",
+   "why_it_matters": "Strong hiring means the Fed can keep rates high, which usually weighs on gold. Weak hiring usually helps gold."
+  },
+  {
+   "name": "ADP Nonfarm Employment Change",
+   "currency": "USD",
+   "plain_name": "US Private jobs estimate (ADP)",
+   "what_it_is": "An early estimate of private-sector hiring, two days before the official jobs report.",
+   "why_it_matters": "Often read as a preview of the main jobs report."
+  },
+  {
+   "name": "Unemployment Rate",
+   "currency": "USD",
+   "plain_name": "US Unemployment rate",
+   "what_it_is": "The share of people who want a job but can't find one.",
+   "why_it_matters": "Rising unemployment makes rate cuts more likely, which usually helps gold."
+  },
+  {
+   "name": "Unemployment Rate",
+   "currency": "EUR",
+   "plain_name": "Eurozone Unemployment rate",
+   "what_it_is": "The share of people who want a job but can't find one.",
+   "why_it_matters": "Rising unemployment makes rate cuts more likely, which usually helps gold."
+  },
+  {
+   "name": "Initial Jobless Claims",
+   "currency": "USD",
+   "plain_name": "US Weekly unemployment claims",
+   "what_it_is": "How many people filed for unemployment benefits last week.",
+   "why_it_matters": "More claims point to a weaker job market, which usually helps gold."
+  },
+  {
+   "name": "JOLTS Job Openings",
+   "currency": "USD",
+   "plain_name": "US Job openings",
+   "what_it_is": "How many jobs employers are trying to fill.",
+   "why_it_matters": "Fewer openings point to a cooling economy, which usually helps gold."
+  },
+  {
+   "name": "Average Hourly Earnings m/m",
+   "currency": "USD",
+   "plain_name": "US Wage growth",
+   "what_it_is": "How fast pay is rising.",
+   "why_it_matters": "Fast wage growth keeps inflation and interest rates high, which usually weighs on gold."
+  },
+  {
+   "name": "Employment Cost Index q/q",
+   "currency": "USD",
+   "plain_name": "US Wage growth",
+   "what_it_is": "How fast pay is rising.",
+   "why_it_matters": "Fast wage growth keeps inflation and interest rates high, which usually weighs on gold."
+  },
+  {
+   "name": "Unit Labor Costs q/q",
+   "currency": "USD",
+   "plain_name": "US Wage growth",
+   "what_it_is": "How fast pay is rising.",
+   "why_it_matters": "Fast wage growth keeps inflation and interest rates high, which usually weighs on gold."
+  },
+  {
+   "name": "Core PCE Price Index m/m",
+   "currency": "USD",
+   "plain_name": "US Inflation (Fed's favourite measure)",
+   "what_it_is": "The PCE price index, the inflation gauge the Fed targets.",
+   "why_it_matters": "Hotter inflation means higher rates for longer, which usually weighs on gold in the short term."
+  },
+  {
+   "name": "PCE Price Index y/y",
+   "currency": "USD",
+   "plain_name": "US Inflation (Fed's favourite measure)",
+   "what_it_is": "The PCE price index, the inflation gauge the Fed targets.",
+   "why_it_matters": "Hotter inflation means higher rates for longer, which usually weighs on gold in the short term."
+  },
+  {
+   "name": "CPI y/y",
+   "currency": "USD",
+   "plain_name": "US Inflation (consumer prices)",
+   "what_it_is": "How fast prices of everyday goods and services are rising.",
+   "why_it_matters": "Hotter-than-expected inflation means rates stay high, which usually pushes gold down in the short term."
+  },
+  {
+   "name": "Core CPI m/m",
+   "currency": "USD",
+   "plain_name": "US Inflation (consumer prices)",
+   "what_it_is": "How fast prices of everyday goods and services are rising.",
+   "why_it_matters": "Hotter-than-expected inflation means rates stay high, which usually pushes gold down in the short term."
+  },
+  {
+   "name": "Consumer Price Index (CPI) y/y",
+   "currency": "JPY",
+   "plain_name": "Japan Inflation (consumer prices)",
+   "what_it_is": "How fast prices of everyday goods and services are rising.",
+   "why_it_matters": "Hotter-than-expected inflation means rates stay high, which usually pushes gold down in the short term."
+  },
+  {
+   "name": "HICP y/y",
+   "currency": "EUR",
+   "plain_name": "Eurozone Inflation (consumer prices)",
+   "what_it_is": "How fast prices of everyday goods and services are rising.",
+   "why_it_matters": "Hotter-than-expected inflation means rates stay high, which usually pushes gold down in the short term."
+  },
+  {
+   "name": "CPI m/m",
+   "currency": "CNY",
+   "plain_name": "China Inflation (consumer prices)",
+   "what_it_is": "How fast prices of everyday goods and services are rising.",
+   "why_it_matters": "Hotter-than-expected inflation means rates stay high, which usually pushes gold down in the short term."
+  },
+  {
+   "name": "PPI m/m",
+   "currency": "USD",
+   "plain_name": "US Inflation (producer prices)",
+   "what_it_is": "How fast prices charged by businesses are rising; an early sign for consumer inflation.",
+   "why_it_matters": "Higher producer prices can mean higher inflation ahead, which usually weighs on gold."
+  },
+  {
+   "name": "Producer Price Index y/y",
+   "currency": "CNY",
+   "plain_name": "China Inflation (producer prices)",
+   "what_it_is": "How fast prices charged by businesses are rising; an early sign for consumer inflation.",
+   "why_it_matters": "Higher producer prices can mean higher inflation ahead, which usually weighs on gold."
+  },
+  {
+   "name": "Michigan Inflation Expectations",
+   "currency": "USD",
+   "plain_name": "US Inflation expectations",
+   "what_it_is": "How much inflation people expect in the future.",
+   "why_it_matters": "Higher expected inflation can support gold as a store of value, but can also mean higher rates."
+  },
+  {
+   "name": "Retail Sales m/m",
+   "currency": "USD",
+   "plain_name": "US Shopping / consumer spending",
+   "what_it_is": "How much people spent in shops last month.",
+   "why_it_matters": "Strong spending means a strong economy and possibly higher rates, which usually weighs on gold."
+  },
+  {
+   "name": "Retail Control m/m",
+   "currency": "USD",
+   "plain_name": "US Shopping / consumer spending",
+   "what_it_is": "How much people spent in shops last month.",
+   "why_it_matters": "Strong spending means a strong economy and possibly higher rates, which usually weighs on gold."
+  },
+  {
+   "name": "GDP q/q",
+   "currency": "USD",
+   "plain_name": "US Economic growth (GDP)",
+   "what_it_is": "How fast the whole economy grew.",
+   "why_it_matters": "Strong growth tends to weigh on gold; weak growth or recession fears tend to help it."
+  },
+  {
+   "name": "GDP y/y",
+   "currency": "GBP",
+   "plain_name": "UK Economic growth (GDP)",
+   "what_it_is": "How fast the whole economy grew.",
+   "why_it_matters": "Strong growth tends to weigh on gold; weak growth or recession fears tend to help it."
+  },
+  {
+   "name": "ISM Manufacturing PMI",
+   "currency": "USD",
+   "plain_name": "US Business activity survey",
+   "what_it_is": "A survey asking companies whether business is getting better or worse.",
+   "why_it_matters": "Weak readings raise growth worries, which usually help gold."
+  },
+  {
+   "name": "Caixin Services PMI",
+   "currency": "CNY",
+   "plain_name": "China Business activity survey",
+   "what_it_is": "A survey asking companies whether business is getting better or worse.",
+   "why_it_matters": "Weak readings raise growth worries, which usually help gold."
+  },
+  {
+   "name": "Chicago Business Barometer",
+   "currency": "USD",
+   "plain_name": "US Business activity survey",
+   "what_it_is": "A survey asking companies whether business is getting better or worse.",
+   "why_it_matters": "Weak readings raise growth worries, which usually help gold."
+  },
+  {
+   "name": "NY Empire State Manufacturing Index",
+   "currency": "USD",
+   "plain_name": "US Business activity survey",
+   "what_it_is": "A survey asking companies whether business is getting better or worse.",
+   "why_it_matters": "Weak readings raise growth worries, which usually help gold."
+  },
+  {
+   "name": "Philadelphia Fed Manufacturing Index",
+   "currency": "USD",
+   "plain_name": "US Business activity survey",
+   "what_it_is": "A survey asking companies whether business is getting better or worse.",
+   "why_it_matters": "Weak readings raise growth worries, which usually help gold."
+  },
+  {
+   "name": "Michigan Consumer Sentiment",
+   "currency": "USD",
+   "plain_name": "US Consumer mood survey",
+   "what_it_is": "How confident people feel about the economy.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "CB Consumer Confidence",
+   "currency": "USD",
+   "plain_name": "US Consumer mood survey",
+   "what_it_is": "How confident people feel about the economy.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Consumer Expectations",
+   "currency": "EUR",
+   "plain_name": "Eurozone Consumer mood survey",
+   "what_it_is": "How confident people feel about the economy.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Industrial Production m/m",
+   "currency": "JPY",
+   "plain_name": "Japan Factory output and orders",
+   "what_it_is": "How much factories produced or were asked to produce.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Factory Orders m/m",
+   "currency": "USD",
+   "plain_name": "US Factory output and orders",
+   "what_it_is": "How much factories produced or were asked to produce.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Durable Goods Orders m/m",
+   "currency": "USD",
+   "plain_name": "US Factory output and orders",
+   "what_it_is": "How much factories produced or were asked to produce.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Existing Home Sales",
+   "currency": "USD",
+   "plain_name": "US Housing market data",
+   "what_it_is": "Activity in the housing market.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Housing Starts",
+   "currency": "USD",
+   "plain_name": "US Housing market data",
+   "what_it_is": "Activity in the housing market.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Building Permits",
+   "currency": "USD",
+   "plain_name": "US Housing market data",
+   "what_it_is": "Activity in the housing market.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "HPI m/m",
+   "currency": "GBP",
+   "plain_name": "UK Housing market data",
+   "what_it_is": "Activity in the housing market.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Construction Spending m/m",
+   "currency": "USD",
+   "plain_name": "US Housing market data",
+   "what_it_is": "Activity in the housing market.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "EIA Crude Oil Inventories",
+   "currency": "USD",
+   "plain_name": "US Oil supply data",
+   "what_it_is": "US oil stockpiles or drilling activity.",
+   "why_it_matters": "Moves oil prices; gold is affected only indirectly."
+  },
+  {
+   "name": "Baker Hughes US Oil Rig Count",
+   "currency": "USD",
+   "plain_name": "US Oil supply data",
+   "what_it_is": "US oil stockpiles or drilling activity.",
+   "why_it_matters": "Moves oil prices; gold is affected only indirectly."
+  },
+  {
+   "name": "Trade Balance",
+   "currency": "CNY",
+   "plain_name": "China Trade balance",
+   "what_it_is": "Exports minus imports.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Current Account",
+   "currency": "EUR",
+   "plain_name": "Eurozone Trade balance",
+   "what_it_is": "Exports minus imports.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Exports y/y",
+   "currency": "CNY",
+   "plain_name": "China Trade balance",
+   "what_it_is": "Exports minus imports.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "Imports y/y",
+   "currency": "CNY",
+   "plain_name": "China Trade balance",
+   "what_it_is": "Exports minus imports.",
+   "why_it_matters": "Usually a smaller effect on gold."
+  },
+  {
+   "name": "10-Year Note Auction",
+   "currency": "USD",
+   "plain_name": "US Government bond auction",
+   "what_it_is": "The government borrows money by selling bonds.",
+   "why_it_matters": "Weak demand can push bond yields up, which can weigh on gold."
+  },
+  {
+   "name": "CFTC Gold Non-Commercial Net Positions",
+   "currency": "USD",
+   "plain_name": "US Big traders' gold positions",
+   "what_it_is": "How many bets large speculators hold on gold rising vs falling.",
+   "why_it_matters": "Shows positioning; usually not a short-term driver."
+  },
+  {
+   "name": "BoJ Outlook Report",
+   "currency": "JPY",
+   "plain_name": "Japan BoJ Outlook Report",
+   "what_it_is": null,
+   "why_it_matters": null
+  },
+  {
+   "name": "Bank Holiday",
+   "currency": "GBP",
+   "plain_name": "UK Bank Holiday",
+   "what_it_is": null,
+   "why_it_matters": null
+  },
+  {
+   "name": "Tankan Large Manufacturers Index",
+   "currency": "JPY",
+   "plain_name": "Japan Tankan Large Manufacturers Index",
+   "what_it_is": null,
+   "why_it_matters": null
+  },
+  {
+   "name": "SNB Interest Rate Decision",
+   "currency": "CHF",
+   "plain_name": "CHF Interest rate decision",
+   "what_it_is": "The central bank decides its main interest rate.",
+   "why_it_matters": "Higher rates make interest-paying assets more attractive than gold, so hikes usually push gold down and cuts push it up."
+  },
+  {
+   "name": "Retail sales y/y",
+   "currency": "USD",
+   "plain_name": "US Shopping / consumer spending",
+   "what_it_is": "How much people spent in shops last month.",
+   "why_it_matters": "Strong spending means a strong economy and possibly higher rates, which usually weighs on gold."
+  },
+  {
+   "name": "FOMC Economic Projections",
+   "currency": "USD",
+   "plain_name": "US FOMC Economic Projections",
+   "what_it_is": "Extra detail on what the US central bank (the Fed) is thinking.",
+   "why_it_matters": "Hints about future rate hikes usually hurt gold; hints about cuts usually help it."
+  }
+ ],
+ "fmt_value": [
+  {
+   "value": 3.7,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "3.7%"
+  },
+  {
+   "value": 0.3,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "0.3%"
+  },
+  {
+   "value": -0.1,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "-0.1%"
+  },
+  {
+   "value": 0.25,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "0.25%"
+  },
+  {
+   "value": 3.0,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "3%"
+  },
+  {
+   "value": 100000.0,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "100000%"
+  },
+  {
+   "value": 1234567.0,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "1.23457e+06%"
+  },
+  {
+   "value": 0.0001,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "0.0001%"
+  },
+  {
+   "value": 12.345678,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "12.3457%"
+  },
+  {
+   "value": -0.0,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": "-0%"
+  },
+  {
+   "value": 225.0,
+   "unit": "job",
+   "multiplier": 1,
+   "text": "225K"
+  },
+  {
+   "value": 221.5,
+   "unit": "job",
+   "multiplier": 1,
+   "text": "221.5K"
+  },
+  {
+   "value": 1.234,
+   "unit": "currency",
+   "multiplier": 3,
+   "text": "$1.234B"
+  },
+  {
+   "value": -92.4,
+   "unit": "currency",
+   "multiplier": 3,
+   "text": "$-92.4B"
+  },
+  {
+   "value": 12345.6789,
+   "unit": "currency",
+   "multiplier": 0,
+   "text": "$12,345.679"
+  },
+  {
+   "value": 0.5,
+   "unit": "currency",
+   "multiplier": 2,
+   "text": "$0.5M"
+  },
+  {
+   "value": 7.0,
+   "unit": "currency",
+   "multiplier": 4,
+   "text": "$7T"
+  },
+  {
+   "value": 1234.5,
+   "unit": "none",
+   "multiplier": 0,
+   "text": "1,234.5"
+  },
+  {
+   "value": 2.0005,
+   "unit": "none",
+   "multiplier": 0,
+   "text": "2.001"
+  },
+  {
+   "value": 3.14159,
+   "unit": "",
+   "multiplier": 0,
+   "text": "3.142"
+  },
+  {
+   "value": 50.1,
+   "unit": "",
+   "multiplier": 1,
+   "text": "50.1K"
+  },
+  {
+   "value": null,
+   "unit": "percent",
+   "multiplier": 0,
+   "text": null
+  },
+  {
+   "value": 0.0,
+   "unit": "none",
+   "multiplier": 0,
+   "text": "0"
+  },
+  {
+   "value": 999999.9996,
+   "unit": "none",
+   "multiplier": 0,
+   "text": "1,000,000"
+  },
+  {
+   "value": 5.0,
+   "unit": "rig",
+   "multiplier": 0,
+   "text": "5"
+  },
+  {
+   "value": 1.23456789,
+   "unit": "usd",
+   "multiplier": 2,
+   "text": "1.235M"
+  }
+ ],
+ "outcomes": [
+  {
+   "actual": 3.7,
+   "forecast": 3.5,
+   "previous": 3.4,
+   "unit": "percent",
+   "multiplier": 0,
+   "ret_1h": 12.37,
+   "label": "higher than expected",
+   "sentence": "came in higher than expected (3.7% vs 3.5% expected)",
+   "result_text": "US Inflation (consumer prices) came in higher than expected (3.7% vs 3.5% expected).",
+   "gold_reaction_text": "Gold rose $12.37 in the next hour",
+   "actual_text": "3.7%",
+   "forecast_text": "3.5%",
+   "previous_text": "3.4%"
+  },
+  {
+   "actual": 3.3,
+   "forecast": 3.5,
+   "previous": 3.4,
+   "unit": "percent",
+   "multiplier": 0,
+   "ret_1h": -8.5,
+   "label": "lower than expected",
+   "sentence": "came in lower than expected (3.3% vs 3.5% expected)",
+   "result_text": "US Inflation (consumer prices) came in lower than expected (3.3% vs 3.5% expected).",
+   "gold_reaction_text": "Gold fell $8.50 in the next hour",
+   "actual_text": "3.3%",
+   "forecast_text": "3.5%",
+   "previous_text": "3.4%"
+  },
+  {
+   "actual": 3.5,
+   "forecast": 3.5,
+   "previous": 3.4,
+   "unit": "percent",
+   "multiplier": 0,
+   "ret_1h": 0.0,
+   "label": "as expected",
+   "sentence": "came in as expected (3.5%)",
+   "result_text": "US Inflation (consumer prices) came in as expected (3.5%).",
+   "gold_reaction_text": "Gold was flat over the next hour",
+   "actual_text": "3.5%",
+   "forecast_text": "3.5%",
+   "previous_text": "3.4%"
+  },
+  {
+   "actual": 3.5,
+   "forecast": 3.500000000001,
+   "previous": 3.4,
+   "unit": "percent",
+   "multiplier": 0,
+   "ret_1h": null,
+   "label": "as expected",
+   "sentence": "came in as expected (3.5%)",
+   "result_text": "US Inflation (consumer prices) came in as expected (3.5%).",
+   "gold_reaction_text": null,
+   "actual_text": "3.5%",
+   "forecast_text": "3.5%",
+   "previous_text": "3.4%"
+  },
+  {
+   "actual": 225.0,
+   "forecast": null,
+   "previous": 221.0,
+   "unit": "job",
+   "multiplier": 1,
+   "ret_1h": 4.004,
+   "label": "up from last time",
+   "sentence": "came in at 225K, up from last time (221K)",
+   "result_text": "US Inflation (consumer prices) came in at 225K, up from last time (221K).",
+   "gold_reaction_text": "Gold rose $4.00 in the next hour",
+   "actual_text": "225K",
+   "forecast_text": null,
+   "previous_text": "221K"
+  },
+  {
+   "actual": 218.0,
+   "forecast": null,
+   "previous": 221.0,
+   "unit": "job",
+   "multiplier": 1,
+   "ret_1h": -0.005,
+   "label": "down from last time",
+   "sentence": "came in at 218K, down from last time (221K)",
+   "result_text": "US Inflation (consumer prices) came in at 218K, down from last time (221K).",
+   "gold_reaction_text": "Gold fell $0.01 in the next hour",
+   "actual_text": "218K",
+   "forecast_text": null,
+   "previous_text": "221K"
+  },
+  {
+   "actual": 221.0,
+   "forecast": null,
+   "previous": 221.0,
+   "unit": "job",
+   "multiplier": 1,
+   "ret_1h": 1.0,
+   "label": "same as last time",
+   "sentence": "came in at 221K, same as last time (221K)",
+   "result_text": "US Inflation (consumer prices) came in at 221K, same as last time (221K).",
+   "gold_reaction_text": "Gold rose $1.00 in the next hour",
+   "actual_text": "221K",
+   "forecast_text": null,
+   "previous_text": "221K"
+  },
+  {
+   "actual": 1.2,
+   "forecast": null,
+   "previous": null,
+   "unit": "currency",
+   "multiplier": 3,
+   "ret_1h": null,
+   "label": "released",
+   "sentence": "came in at $1.2B",
+   "result_text": "US Inflation (consumer prices) came in at $1.2B.",
+   "gold_reaction_text": null,
+   "actual_text": "$1.2B",
+   "forecast_text": null,
+   "previous_text": null
+  },
+  {
+   "actual": null,
+   "forecast": 3.5,
+   "previous": 3.4,
+   "unit": "percent",
+   "multiplier": 0,
+   "ret_1h": null,
+   "label": null,
+   "sentence": null,
+   "result_text": null,
+   "gold_reaction_text": null,
+   "actual_text": null,
+   "forecast_text": "3.5%",
+   "previous_text": "3.4%"
+  },
+  {
+   "actual": -92.4,
+   "forecast": -95.3,
+   "previous": null,
+   "unit": "currency",
+   "multiplier": 3,
+   "ret_1h": 2.5,
+   "label": "higher than expected",
+   "sentence": "came in higher than expected ($-92.4B vs $-95.3B expected)",
+   "result_text": "US Inflation (consumer prices) came in higher than expected ($-92.4B vs $-95.3B expected).",
+   "gold_reaction_text": "Gold rose $2.50 in the next hour",
+   "actual_text": "$-92.4B",
+   "forecast_text": "$-95.3B",
+   "previous_text": null
+  },
+  {
+   "actual": 0.0,
+   "forecast": 0.1,
+   "previous": -0.1,
+   "unit": "percent",
+   "multiplier": 0,
+   "ret_1h": -0.0,
+   "label": "lower than expected",
+   "sentence": "came in lower than expected (0% vs 0.1% expected)",
+   "result_text": "US Inflation (consumer prices) came in lower than expected (0% vs 0.1% expected).",
+   "gold_reaction_text": "Gold was flat over the next hour",
+   "actual_text": "0%",
+   "forecast_text": "0.1%",
+   "previous_text": "-0.1%"
+  }
+ ],
+ "history": [
+  {
+   "stats": {
+    "samples": 0,
+    "all": {
+     "ret_1h": null
+    }
+   },
+   "sentences": {
+    "typical_move_1h": null,
+    "samples": 0,
+    "summary": "Not enough history yet to say how gold usually reacts."
+   }
+  },
+  {
+   "stats": {
+    "samples": 12,
+    "all": {
+     "ret_1h": {
+      "n": 12,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 2.5,
+      "pct_up": 50.0
+     }
+    }
+   },
+   "sentences": {
+    "typical_move_1h": 2.5,
+    "samples": 12,
+    "summary": "Over the last 12 releases, gold typically moved about $2 (up or down) in the hour after this news."
+   }
+  },
+  {
+   "stats": {
+    "samples": 12,
+    "all": {
+     "ret_1h": {
+      "n": 12,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 3.5,
+      "pct_up": 50.0
+     }
+    },
+    "beat_forecast": {
+     "ret_1h": {
+      "n": 5,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 12.5,
+      "pct_up": 80.0
+     }
+    },
+    "missed_forecast": {
+     "ret_1h": {
+      "n": 7,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 9.49,
+      "pct_up": 28.6
+     }
+    }
+   },
+   "sentences": {
+    "typical_move_1h": 3.5,
+    "samples": 12,
+    "summary": "Over the last 12 releases, gold typically moved about $4 (up or down) in the hour after this news.",
+    "if_higher": "When it came in higher than expected, gold usually rose (up 4 of 5 times, typically about $12 within an hour; only 5 past cases, so this could be chance).",
+    "if_lower": "When it came in lower than expected, gold usually fell (down 5 of 7 times, typically about $9 within an hour)."
+   }
+  },
+  {
+   "stats": {
+    "samples": 20,
+    "all": {
+     "ret_1h": {
+      "n": 20,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 14.0,
+      "pct_up": 55.0
+     }
+    },
+    "beat_forecast": {
+     "ret_1h": {
+      "n": 9,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 11.0,
+      "pct_up": 22.2
+     }
+    },
+    "missed_forecast": {
+     "ret_1h": {
+      "n": 8,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 6.0,
+      "pct_up": 50.0
+     }
+    }
+   },
+   "sentences": {
+    "typical_move_1h": 14.0,
+    "samples": 20,
+    "summary": "Over the last 20 releases, gold typically moved about $14 (up or down) in the hour after this news.",
+    "if_higher": "When it came in higher than expected, gold usually fell (down 7 of 9 times, typically about $11 within an hour).",
+    "if_lower": "When it came in lower than expected, gold went either way (no clear pattern in 8 past releases)."
+   }
+  },
+  {
+   "stats": {
+    "samples": 9,
+    "all": {
+     "ret_1h": {
+      "n": 9,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 0.5,
+      "pct_up": 66.7
+     }
+    },
+    "beat_forecast": {
+     "ret_1h": {
+      "n": 2,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 4.0,
+      "pct_up": 100.0
+     }
+    },
+    "missed_forecast": {
+     "ret_1h": {
+      "n": 3,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 1.5,
+      "pct_up": 66.7
+     }
+    }
+   },
+   "sentences": {
+    "typical_move_1h": 0.5,
+    "samples": 9,
+    "summary": "Over the last 9 releases, gold typically moved about $0 (up or down) in the hour after this news.",
+    "if_lower": "When it came in lower than expected, gold usually rose (up 2 of 3 times, typically about $2 within an hour; only 3 past cases, so this could be chance)."
+   }
+  },
+  {
+   "stats": {
+    "samples": 30,
+    "all": {
+     "ret_1h": {
+      "n": 30,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 22.75,
+      "pct_up": 35.0
+     }
+    },
+    "beat_forecast": {
+     "ret_1h": {
+      "n": 6,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 7.0,
+      "pct_up": 65.0
+     }
+    },
+    "missed_forecast": {
+     "ret_1h": {
+      "n": 6,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 8.0,
+      "pct_up": 35.0
+     }
+    },
+    "in_line": {
+     "ret_1h": {
+      "n": 4,
+      "mean": 0.0,
+      "median": 0.0,
+      "p10": 0.0,
+      "p90": 0.0,
+      "median_abs": 1.0,
+      "pct_up": 50.0
+     }
+    }
+   },
+   "sentences": {
+    "typical_move_1h": 22.75,
+    "samples": 30,
+    "summary": "Over the last 30 releases, gold typically moved about $23 (up or down) in the hour after this news.",
+    "if_higher": "When it came in higher than expected, gold usually rose (up 4 of 6 times, typically about $7 within an hour).",
+    "if_lower": "When it came in lower than expected, gold usually fell (down 4 of 6 times, typically about $8 within an hour)."
+   }
+  }
+ ]
+}
