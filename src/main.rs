@@ -39,8 +39,10 @@ struct Args {
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args::default();
     let mut it = args.iter().skip(1);
-    let value = |flag: &str, it: &mut dyn Iterator<Item = &String>| {
-        it.next().cloned().ok_or_else(|| format!("{flag} needs a value"))
+    // A value that looks like a flag means the real value is missing.
+    let value = |flag: &str, it: &mut dyn Iterator<Item = &String>| match it.next() {
+        Some(v) if !v.starts_with("--") => Ok(v.clone()),
+        _ => Err(format!("{flag} needs a value")),
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -51,7 +53,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 out.demo = Some(DemoState::parse(&v).ok_or_else(|| format!("--demo-state {v}: use normal, cooldown or locked"))?);
             }
             "--demo-open" => {
-                out.demo_open = Some(OpenAtStart::parse(&value(arg, &mut it)?));
+                let v = value(arg, &mut it)?;
+                out.demo_open = Some(OpenAtStart::parse(&v).ok_or_else(|| format!("--demo-open {v}: nothing opens by that name"))?);
                 out.demo = out.demo.or(Some(DemoState::Normal));
             }
             "--dump-frame" => out.dump_frame = Some(value(arg, &mut it)?),
@@ -59,7 +62,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 let v = value(arg, &mut it)?;
                 out.tab = Some(DeskTab::from_id(&v).ok_or_else(|| format!("--tab {v}: unknown tab"))?);
             }
-            _ => {}
+            // Stop on anything unknown: falling through would start the live engine.
+            other => return Err(format!("unknown argument {other}")),
         }
     }
     Ok(out)
@@ -204,5 +208,16 @@ mod tests {
         assert!(parse(&["--demo-state", "panic"]).is_err());
         assert!(parse(&["--tab", "nowhere"]).is_err());
         assert!(parse(&["--dump-frame"]).is_err());
+    }
+
+    /// A mistyped flag must stop the program, never fall through to the live engine: a screenshot
+    /// run opens off-screen, so a live app started by accident would go unseen.
+    #[test]
+    fn unknown_or_malformed_flags_are_refused() {
+        assert!(parse(&["--demo-state=locked", "--dump-frame", "x.ppm"]).is_err());
+        assert!(parse(&["--demo_state", "locked"]).is_err());
+        assert!(parse(&["--dump-frame", "--demo"]).is_err());
+        assert!(parse(&["--demo-open", "nowhere"]).is_err());
+        assert!(parse(&["stray"]).is_err());
     }
 }

@@ -51,11 +51,14 @@ pub enum OpenAtStart {
 }
 
 impl OpenAtStart {
-    pub fn parse(s: &str) -> Self {
+    /// `None` for an id no pop-over answers to, so a mistyped screenshot flag fails loudly.
+    /// A phase that adds pop-overs adds their ids to the list checked here.
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "desk" => Self::Desk,
-            "ticket" => Self::Ticket,
-            other => Self::Popover(other.to_string()),
+            "desk" => Some(Self::Desk),
+            "ticket" => Some(Self::Ticket),
+            other if ACCOUNT_POPOVERS.contains(&other) => Some(Self::Popover(other.to_string())),
+            _ => None,
         }
     }
 }
