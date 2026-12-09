@@ -27,6 +27,9 @@ use std::time::Duration;
 use ui::cockpit::DeskTab;
 use ui::shell::{OpenAtStart, Shell};
 
+/// The smallest window Aurum allows (inner size, points).
+const MIN_WINDOW: [f32; 2] = [1100.0, 680.0];
+
 /// Command-line flags.
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -45,6 +48,9 @@ struct Args {
     /// `--demo-chart spacing=12,offset=-300,price=3760:3790,pointer=600:400`: a zoomed, panned
     /// or manual-price view and a pointer position, for screenshots.
     demo_chart: Option<DemoChart>,
+    /// `--demo-window 1100x680`: the window's inner size for a screenshot (at least the minimum,
+    /// 1100 x 680).
+    demo_window: Option<(f32, f32)>,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -83,6 +89,16 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 out.demo_chart = Some(DemoChart::parse(&v).map_err(|e| format!("--demo-chart {v}: {e}"))?);
                 out.demo = out.demo.or(Some(DemoState::Normal));
             }
+            "--demo-window" => {
+                let v = value(arg, &mut it)?;
+                let size = v.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)));
+                let (w, h) = size.ok_or_else(|| format!("--demo-window {v}: use WIDTHxHEIGHT"))?;
+                if w < MIN_WINDOW[0] || h < MIN_WINDOW[1] {
+                    return Err(format!("--demo-window {v}: the window is at least {}x{}", MIN_WINDOW[0], MIN_WINDOW[1]));
+                }
+                out.demo_window = Some((w, h));
+                out.demo = out.demo.or(Some(DemoState::Normal));
+            }
             // Stop on anything unknown: falling through would start the live engine.
             other => return Err(format!("unknown argument {other}")),
         }
@@ -111,6 +127,8 @@ struct DemoChart {
     release: Option<DemoRelease>,
     /// `expand=<row>` opens that desk row (0 is the first).
     expand: Option<usize>,
+    /// `news=off` turns the News toggle off.
+    news: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -176,6 +194,13 @@ impl DemoChart {
                     })
                 }
                 "expand" => out.expand = Some(v.parse().map_err(|_| format!("expand={v}: use a row number"))?),
+                "news" => {
+                    out.news = Some(match v {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(format!("news={v}: use on or off")),
+                    })
+                }
                 other => return Err(format!("unknown key {other}")),
             }
         }
@@ -314,6 +339,9 @@ fn main() -> eframe::Result<()> {
                 }
             }
         }
+        if let Some(on) = view.news {
+            shell.chart.overlays.show_news = on;
+        }
         shell.chart.span = view.span.map(|s| match s {
             DemoSpan::Today => ui::chart::ChartSpan::today(now, tz),
             DemoSpan::Week => ui::chart::ChartSpan::this_week(now, tz),
@@ -326,8 +354,8 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
         .with_icon(Arc::new(load_window_icon()))
-        .with_inner_size([1520.0, 920.0])
-        .with_min_inner_size([1100.0, 680.0]);
+        .with_inner_size(args.demo_window.map_or([1520.0, 920.0], |(w, h)| [w, h]))
+        .with_min_inner_size(MIN_WINDOW);
     if args.dump_frame.is_some() {
         // A screenshot run must not flash a window at whoever is using the PC: open it far
         // outside the desktop, out of the taskbar and without taking focus.
@@ -335,9 +363,12 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport,
-        // A saved window position would override the off-screen one; screenshot runs neither
-        // read nor write it.
+        // A saved window position and size would override the off-screen place and
+        // `--demo-window`; screenshot runs neither write them (`persist_window`) nor read them:
+        // eframe reads the saved window whatever `persist_window` says, so they keep their state
+        // in a file of their own, which never holds a window.
         persist_window: args.dump_frame.is_none(),
+        persistence_path: args.dump_frame.is_some().then(|| std::env::temp_dir().join("aurum-screenshot-state.ron")),
         ..Default::default()
     };
 
@@ -420,6 +451,7 @@ mod tests {
                 span: None,
                 release: None,
                 expand: None,
+                news: None,
             })
         );
         let a = parse(&["--demo-chart", "focus=closed,span=week"]).unwrap().demo_chart.unwrap();
@@ -430,5 +462,12 @@ mod tests {
         assert_eq!((a.release, a.expand), (Some(DemoRelease::Past), Some(1)));
         assert!(parse(&["--demo-chart", "release=soon"]).is_err());
         assert!(parse(&["--demo-chart", "expand=first"]).is_err());
+        assert_eq!(parse(&["--demo-chart", "news=off"]).unwrap().demo_chart.unwrap().news, Some(false));
+        assert!(parse(&["--demo-chart", "news=hidden"]).is_err());
+        // The window size: at least the minimum; it means demo too.
+        let a = parse(&["--demo-window", "1100x680"]).unwrap();
+        assert_eq!((a.demo_window, a.demo), (Some((1100.0, 680.0)), Some(DemoState::Normal)));
+        assert!(parse(&["--demo-window", "900x680"]).is_err());
+        assert!(parse(&["--demo-window", "wide"]).is_err());
     }
 }
