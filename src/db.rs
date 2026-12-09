@@ -44,6 +44,10 @@ pub struct Database {
     conn: Mutex<Connection>,
 }
 
+/// The `meta` key holding the symbol SQLite's candles belong to. Every candle bookkeeping key
+/// starts with `candles.`, so a symbol change can clear them with the candles.
+const CANDLE_SYMBOL_KEY: &str = "candles.symbol";
+
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -142,16 +146,18 @@ impl Database {
         self.seed_from(&src, chrono::Utc::now().timestamp())
     }
 
-    /// The seed itself, from the legacy database at `src`, if this one holds no candles yet:
-    /// every candle of the last `BACKFILL_DAYS` (the depth the candle backfill keeps, so the
-    /// bridge has little left to fetch), the whole calendar and the latest 300 headlines.
+    /// The seed itself, from the legacy database at `src`, if this one never held candles (none
+    /// saved and no candle symbol recorded: a symbol change also empties it, and the legacy
+    /// bars may be another symbol's): every candle of the last `BACKFILL_DAYS` (the depth the
+    /// candle backfill keeps, so the bridge has little left to fetch), the whole calendar and
+    /// the latest 300 headlines.
     fn seed_from(&self, src: &Path, now: i64) -> bool {
         let count: i64 = {
             let conn = self.conn.lock();
             conn.query_row("SELECT COUNT(*) FROM candles", [], |r| r.get(0))
                 .unwrap_or(0)
         };
-        if count > 0 {
+        if count > 0 || self.candle_symbol().is_some() {
             return false;
         }
         let Some(src_str) = src.to_str() else {
@@ -207,45 +213,46 @@ impl Database {
         );
     }
 
-    pub fn upsert_candles(&self, tf: &str, rows: &[Candle]) -> usize {
-        if rows.is_empty() {
-            return 0;
-        }
+    /// The symbol SQLite's candles belong to (`None` before the first `use_candle_symbol`).
+    pub fn candle_symbol(&self) -> Option<String> {
+        self.get_meta(CANDLE_SYMBOL_KEY)
+    }
+
+    /// Makes `symbol` the one SQLite's candles belong to; true if that emptied the store. A
+    /// database that never recorded a symbol keeps its candles (they were saved for the symbol
+    /// Aurum was configured with). A different symbol deletes every candle and every
+    /// `candles.*` meta key (backfill and gap bookkeeping), in one transaction.
+    pub fn use_candle_symbol(&self, symbol: &str) -> bool {
         let mut conn = self.conn.lock();
-        let Ok(tx) = conn.transaction() else {
-            return 0;
-        };
-        let mut count = 0;
-        {
-            let Ok(mut stmt) = tx.prepare(
-                "INSERT INTO candles(tf, time_utc, o, h, l, c, tick_volume, spread)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(tf, time_utc) DO UPDATE SET
-                   o=excluded.o, h=excluded.h, l=excluded.l, c=excluded.c,
-                   tick_volume=excluded.tick_volume, spread=excluded.spread",
-            ) else {
-                return 0;
-            };
-            for r in rows {
-                if stmt
-                    .execute(params![
-                        tf,
-                        r.time,
-                        r.open,
-                        r.high,
-                        r.low,
-                        r.close,
-                        r.tick_volume,
-                        r.spread
-                    ])
-                    .is_ok()
-                {
-                    count += 1;
-                }
-            }
+        let current = candle_symbol_in(&conn);
+        if current.as_deref() == Some(symbol) {
+            return false;
         }
-        let _ = tx.commit();
-        count
+        let Ok(tx) = conn.transaction() else { return false };
+        let clear = current.is_some();
+        if clear {
+            let _ = tx.execute("DELETE FROM candles", []);
+            let _ = tx.execute("DELETE FROM meta WHERE key LIKE 'candles.%'", []);
+        }
+        let _ = tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)", params![CANDLE_SYMBOL_KEY, symbol]);
+        tx.commit().is_ok() && clear
+    }
+
+    /// Saves (or updates) bars of `symbol`'s `tf`; returns how many. Refused, saving nothing,
+    /// when SQLite's candles belong to another symbol (or to none yet), so bars of two symbols
+    /// never mix, even when a symbol change races a fetch.
+    pub fn upsert_candles(&self, symbol: &str, tf: &str, rows: &[Candle]) -> Result<usize, String> {
+        let mut conn = self.conn.lock();
+        match candle_symbol_in(&conn) {
+            Some(current) if current == symbol => Ok(upsert_rows(&mut conn, tf, rows)),
+            current => Err(format!("bars of {symbol} refused: the candle store holds {}", current.as_deref().unwrap_or("no symbol"))),
+        }
+    }
+
+    /// Saves bars without the symbol check, as Aurum did before symbols were recorded.
+    #[cfg(test)]
+    fn upsert_candles_unchecked(&self, tf: &str, rows: &[Candle]) -> usize {
+        upsert_rows(&mut self.conn.lock(), tf, rows)
     }
 
     pub fn get_candles(
@@ -592,6 +599,43 @@ impl Database {
     }
 }
 
+/// The symbol recorded for the candles, read on a connection the caller has locked.
+fn candle_symbol_in(conn: &Connection) -> Option<String> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [CANDLE_SYMBOL_KEY], |r| r.get(0)).optional().ok().flatten()
+}
+
+/// Upserts `rows` of `tf` in one transaction; returns how many were written.
+fn upsert_rows(conn: &mut Connection, tf: &str, rows: &[Candle]) -> usize {
+    if rows.is_empty() {
+        return 0;
+    }
+    let Ok(tx) = conn.transaction() else {
+        return 0;
+    };
+    let mut count = 0;
+    {
+        let Ok(mut stmt) = tx.prepare(
+            "INSERT INTO candles(tf, time_utc, o, h, l, c, tick_volume, spread)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(tf, time_utc) DO UPDATE SET
+               o=excluded.o, h=excluded.h, l=excluded.l, c=excluded.c,
+               tick_volume=excluded.tick_volume, spread=excluded.spread",
+        ) else {
+            return 0;
+        };
+        for r in rows {
+            if stmt
+                .execute(params![tf, r.time, r.open, r.high, r.low, r.close, r.tick_volume, r.spread])
+                .is_ok()
+            {
+                count += 1;
+            }
+        }
+    }
+    let _ = tx.commit();
+    count
+}
+
 const DISCIPLINE_COLS: &str = "day_key, peak_pnl, locked, lock_reason, locked_at_utc, override_count, \
     cooldown_until_utc, cooldown_reason, last_seen_loss_utc, effective_rules_json, day_start_utc, day_end_utc";
 
@@ -630,18 +674,50 @@ mod tests {
         let path = dir.join("gold.db");
         {
             let legacy = Database::open(&path).unwrap();
+            legacy.use_candle_symbol("XAUUSD247");
             // 6,000 recent M1 bars (more than the old 5,000 cap) and 10 from three years ago.
             let recent: Vec<Candle> = (0..6000).map(|i| bar(NOW - i * 60)).collect();
             let old: Vec<Candle> = (0..10).map(|i| bar(NOW - 3 * 365 * 86_400 - i * 60)).collect();
-            legacy.upsert_candles("M1", &recent);
-            legacy.upsert_candles("M1", &old);
+            legacy.upsert_candles("XAUUSD247", "M1", &recent).unwrap();
+            legacy.upsert_candles("XAUUSD247", "M1", &old).unwrap();
         }
         let db = Database::open(Path::new(":memory:")).unwrap();
         assert!(db.seed_from(&path, NOW));
         let count: i64 = db.conn.lock().query_row("SELECT COUNT(*) FROM candles", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 6000);
         assert!(!db.seed_from(&path, NOW), "only into an empty database");
+        // Not into one a symbol change emptied: the legacy bars may be another symbol's.
+        let switched = Database::open(Path::new(":memory:")).unwrap();
+        switched.use_candle_symbol("XAUUSD");
+        assert!(!switched.seed_from(&path, NOW));
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn candles_belong_to_one_symbol_and_a_new_symbol_starts_empty() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        assert!(db.upsert_candles("XAUUSD247", "M1", &[bar(NOW)]).is_err(), "no symbol claimed yet");
+        // Candles saved before symbols were recorded belong to the configured symbol.
+        db.upsert_candles_unchecked("M1", &[bar(NOW)]);
+        assert!(!db.use_candle_symbol("XAUUSD247"));
+        assert_eq!(db.candle_symbol().as_deref(), Some("XAUUSD247"));
+        assert_eq!(db.last_candle_time("M1"), Some(NOW));
+        // Bars of another symbol are refused.
+        assert!(db.upsert_candles("XAUUSD", "M1", &[bar(NOW + 60)]).is_err());
+        assert_eq!(db.last_candle_time("M1"), Some(NOW));
+        assert_eq!(db.upsert_candles("XAUUSD247", "M1", &[bar(NOW + 60)]), Ok(1));
+        db.set_meta("candles.backfill_reached.M1", "123");
+        db.set_meta("mcp.heartbeat", "1");
+        // The same symbol again keeps everything.
+        assert!(!db.use_candle_symbol("XAUUSD247"));
+        assert_eq!(db.last_candle_time("M1"), Some(NOW + 60));
+        // A new symbol starts with no candles and no candle bookkeeping; other meta stays.
+        assert!(db.use_candle_symbol("XAUUSD"));
+        assert_eq!(db.candle_symbol().as_deref(), Some("XAUUSD"));
+        assert_eq!(db.first_candle_time("M1"), None);
+        assert_eq!(db.get_meta("candles.backfill_reached.M1"), None);
+        assert_eq!(db.get_meta("mcp.heartbeat").as_deref(), Some("1"));
+        assert!(db.upsert_candles("XAUUSD247", "M1", &[bar(NOW)]).is_err(), "the old symbol is refused now");
     }
 }

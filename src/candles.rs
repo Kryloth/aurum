@@ -230,7 +230,8 @@ impl CandleStore {
         self.series.insert(tf.to_string(), Series::new(bars, self.last_generation));
     }
 
-    /// Reloads every run from SQLite (after the symbol changed).
+    /// Reloads every run from SQLite (after `Database::use_candle_symbol` changed the symbol;
+    /// replies to requests made before are dropped).
     pub fn reload(&mut self, db: &Database) {
         let tfs: Vec<String> = self.series.keys().cloned().collect();
         for tf in tfs {
@@ -325,10 +326,10 @@ fn window_before(db: &Database, source: &dyn RatesSource, tf: &str, end: i64, fl
         return Window { start, rows, origin: Origin::Sqlite };
     }
     match source.rates_range(tf, start, end) {
-        Ok(rates) => {
-            db.upsert_candles(tf, &rates.rows);
-            Window { start, rows: read(), origin: Origin::Bridge }
-        }
+        Ok(rates) => match db.upsert_candles(&rates.symbol, tf, &rates.rows) {
+            Ok(_) => Window { start, rows: read(), origin: Origin::Bridge },
+            Err(e) => Window { start: rows.first().map_or(end + 1, |r| r.time), rows, origin: Origin::BridgeFailed(e) },
+        },
         Err(e) => Window { start: rows.first().map_or(end + 1, |r| r.time), rows, origin: Origin::BridgeFailed(e) },
     }
 }
@@ -439,11 +440,30 @@ pub fn catch_up(db: &Database, source: &dyn RatesSource, tf: &str, now: i64, pau
         if i > 0 {
             pause();
         }
-        let rows = source.rates_range(tf, start, end)?.rows;
-        db.upsert_candles(tf, &rows);
-        all.extend(rows);
+        let rates = source.rates_range(tf, start, end)?;
+        db.upsert_candles(&rates.symbol, tf, &rates.rows)?;
+        all.extend(rates.rows);
     }
     Ok(all)
+}
+
+/// One timeframe's live sync: `catch_up`, then its bars into `store`'s run, unless the run
+/// was replaced while the bridge answered (a symbol change: the bars may be the old symbol's),
+/// when they are left to SQLite alone. After a long absence (more than `INITIAL_BARS` new
+/// bars) the run restarts from the newest bars rather than hold everything since.
+pub fn sync(store: &Mutex<CandleStore>, db: &Database, source: &dyn RatesSource, tf: &str, now: i64, pause: &dyn Fn()) -> Result<(), String> {
+    let generation = store.lock().generation(tf);
+    let rows = catch_up(db, source, tf, now, pause)?;
+    let mut store = store.lock();
+    if store.generation(tf) != generation {
+        return Ok(());
+    }
+    if rows.len() > INITIAL_BARS {
+        store.replace(tf, db.get_candles(tf, None, None, INITIAL_BARS));
+    } else {
+        store.merge_newer(tf, &rows);
+    }
+    Ok(())
 }
 
 fn backfill_meta_key(tf: &str) -> String {
@@ -508,23 +528,37 @@ mod tests {
     }
 
     fn memory_db() -> Database {
-        Database::open(std::path::Path::new(":memory:")).unwrap()
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        db.use_candle_symbol(SYMBOL);
+        db
     }
 
     /// A broker whose `tf` history starts at `history_from` and runs every `step` up to `NOW`,
     /// except where it was `closed` (half-open spans without bars). Like the bridge, it refuses
     /// a window wider than 5,000 bars.
-    struct FakeBroker {
+    struct FakeBroker<'a> {
         history_from: i64,
         step: i64,
         fail: bool,
         closed: Vec<(i64, i64)>,
+        /// The symbol it says it served.
+        symbol: &'static str,
+        /// Runs inside every call, before the bars are returned.
+        during_call: Option<Box<dyn Fn() + 'a>>,
         calls: RefCell<Vec<(String, i64, i64)>>,
     }
 
-    impl FakeBroker {
+    impl FakeBroker<'_> {
         fn new(history_from: i64, step: i64) -> Self {
-            Self { history_from, step, fail: false, closed: Vec::new(), calls: RefCell::default() }
+            Self {
+                history_from,
+                step,
+                fail: false,
+                closed: Vec::new(),
+                symbol: SYMBOL,
+                during_call: None,
+                calls: RefCell::default(),
+            }
         }
 
         /// The most bars any one call spanned.
@@ -533,9 +567,12 @@ mod tests {
         }
     }
 
-    impl RatesSource for FakeBroker {
+    impl RatesSource for FakeBroker<'_> {
         fn rates_range(&self, tf: &str, from: i64, to: i64) -> Result<Rates, String> {
             self.calls.borrow_mut().push((tf.to_string(), from, to));
+            if let Some(f) = &self.during_call {
+                f();
+            }
             if self.fail {
                 return Err("bridge down".into());
             }
@@ -551,7 +588,7 @@ mod tests {
                 .filter(|t| !self.closed.iter().any(|(a, b)| (*a..*b).contains(t)))
                 .map(|t| bar(t, 3000.0 + (t % 97) as f64))
                 .collect();
-            Ok(Rates { symbol: SYMBOL.into(), rows })
+            Ok(Rates { symbol: self.symbol.into(), rows })
         }
     }
 
@@ -590,7 +627,7 @@ mod tests {
     #[test]
     fn a_reply_to_a_request_made_before_a_reload_is_dropped() {
         let db = memory_db();
-        db.upsert_candles("M1", &bars(NOW - 5000 * 60, 5000, 60));
+        db.upsert_candles(SYMBOL, "M1", &bars(NOW - 5000 * 60, 5000, 60)).unwrap();
         let store = Mutex::new(CandleStore::load(&db, &["M1"]));
         let generation = store.lock().generation("M1");
         let req = CandleRequest::Older { tf: "M1".into(), generation };
@@ -610,7 +647,7 @@ mod tests {
         let db = memory_db();
         // SQLite holds 5,500 bars; the store loads the newest 3,000.
         let start = NOW / 60 * 60 - 5499 * 60;
-        db.upsert_candles("M1", &bars(start, 5500, 60));
+        db.upsert_candles(SYMBOL, "M1", &bars(start, 5500, 60)).unwrap();
         let store = Mutex::new(CandleStore::load(&db, &["M1"]));
         let generation = store.lock().generation("M1");
         let broker = FakeBroker::new(0, 60);
@@ -632,7 +669,7 @@ mod tests {
     fn range_bookkeeping_tracks_what_is_covered_and_when_history_ends() {
         let db = memory_db();
         let start = NOW / 60 * 60 - 2999 * 60;
-        db.upsert_candles("M1", &bars(start, 3000, 60));
+        db.upsert_candles(SYMBOL, "M1", &bars(start, 3000, 60)).unwrap();
         let store = Mutex::new(CandleStore::load(&db, &["M1"]));
         let generation = store.lock().generation("M1");
         // The broker's history begins 1000 bars before what is loaded.
@@ -664,7 +701,7 @@ mod tests {
     fn a_bridge_error_keeps_what_sqlite_had_and_does_not_end_history() {
         let db = memory_db();
         let start = NOW / 60 * 60 - 3099 * 60;
-        db.upsert_candles("M1", &bars(start, 3100, 60));
+        db.upsert_candles(SYMBOL, "M1", &bars(start, 3100, 60)).unwrap();
         let store = Mutex::new(CandleStore::load(&db, &["M1"]));
         let generation = store.lock().generation("M1");
         let mut broker = FakeBroker::new(0, 60);
@@ -697,7 +734,7 @@ mod tests {
         let db = memory_db();
         let step = 60;
         let last = NOW / step * step - 15_000 * step; // ~10 days behind
-        db.upsert_candles("M1", &bars(last - 99 * step, 100, step));
+        db.upsert_candles(SYMBOL, "M1", &bars(last - 99 * step, 100, step)).unwrap();
         let broker = FakeBroker::new(0, step);
         let pauses = std::cell::Cell::new(0);
         let fetched = catch_up(&db, &broker, "M1", NOW, &|| pauses.set(pauses.get() + 1)).unwrap();
@@ -721,7 +758,7 @@ mod tests {
         // Full history: from the newest saved bar back to 730 days in 2,000-bar windows
         // (63,039,200 s = 8.76 windows of 7,200,000 s).
         let db = memory_db();
-        db.upsert_candles("H1", &bars(newest - 9 * step, 10, step));
+        db.upsert_candles(SYMBOL, "H1", &bars(newest - 9 * step, 10, step)).unwrap();
         let broker = FakeBroker::new(0, step);
         let pauses = std::cell::Cell::new(0);
         backfill(&db, &broker, "H1", NOW, &|| pauses.set(pauses.get() + 1)).unwrap();
@@ -740,7 +777,7 @@ mod tests {
         // A broker with only 100 days of history: one full window (83 days), one reaching its
         // start, one empty (83 days, more than a week): history ends, and later runs do not ask.
         let db = memory_db();
-        db.upsert_candles("H1", &bars(newest - 9 * step, 10, step));
+        db.upsert_candles(SYMBOL, "H1", &bars(newest - 9 * step, 10, step)).unwrap();
         let short = FakeBroker::new(NOW - 100 * 86_400, step);
         backfill(&db, &short, "H1", NOW, &|| {}).unwrap();
         assert_eq!(short.calls.borrow().len(), 3);
@@ -750,7 +787,7 @@ mod tests {
 
         // A bridge error stops without marking anything; the next start resumes.
         let db = memory_db();
-        db.upsert_candles("H1", &bars(newest - 9 * step, 10, step));
+        db.upsert_candles(SYMBOL, "H1", &bars(newest - 9 * step, 10, step)).unwrap();
         let mut down = FakeBroker::new(0, step);
         down.fail = true;
         assert!(backfill(&db, &down, "H1", NOW, &|| {}).is_err());
@@ -764,7 +801,7 @@ mod tests {
         let db = memory_db();
         let step = 60;
         let start = NOW / step * step - 2999 * step;
-        db.upsert_candles("M1", &bars(start, 3000, step));
+        db.upsert_candles(SYMBOL, "M1", &bars(start, 3000, step)).unwrap();
         let store = Mutex::new(CandleStore::load(&db, &["M1"]));
         let generation = store.lock().generation("M1");
         let broker = FakeBroker::new(0, step);
@@ -785,7 +822,7 @@ mod tests {
         let db = memory_db();
         let step = 60;
         let start = NOW / step * step - 2999 * step;
-        db.upsert_candles("M1", &bars(start, 3000, step));
+        db.upsert_candles(SYMBOL, "M1", &bars(start, 3000, step)).unwrap();
         let store = Mutex::new(CandleStore::load(&db, &["M1"]));
         let generation = store.lock().generation("M1");
         // The terminal has no bars for the six days before the loaded run, then history again.
@@ -803,7 +840,7 @@ mod tests {
         let step = 60;
         let newest = NOW / step * step;
         let db = memory_db();
-        db.upsert_candles("M1", &bars(newest - 9 * step, 10, step));
+        db.upsert_candles(SYMBOL, "M1", &bars(newest - 9 * step, 10, step)).unwrap();
         let mut broker = FakeBroker::new(0, step);
         broker.closed.push((newest - 9 * step - 6 * 86_400 - 23 * 3600, newest - 9 * step));
         let _ = backfill(&db, &broker, "M1", NOW, &|| {});
@@ -812,5 +849,44 @@ mod tests {
             "backfill stopped at the closure: {:?}",
             broker.calls.borrow().iter().take(3).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn bars_of_another_symbol_are_never_saved_or_shown() {
+        let step = 60;
+        let db = memory_db();
+        let newest = NOW / step * step - 10 * step;
+        db.upsert_candles(SYMBOL, "M1", &bars(newest - 2999 * step, 3000, step)).unwrap();
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        // The terminal serves another symbol than SQLite holds (it picked the broker's own name).
+        let mut other = FakeBroker::new(0, step);
+        other.symbol = "XAUUSD";
+        assert!(sync(&store, &db, &other, "M1", NOW, &|| {}).is_err());
+        let generation = store.lock().generation("M1");
+        assert!(serve(&store, &db, &other, &CandleRequest::Older { tf: "M1".into(), generation }, &|| {}));
+        assert_eq!(db.last_candle_time("M1"), Some(newest), "nothing of XAUUSD saved");
+        assert_eq!(db.first_candle_time("M1"), Some(newest - 2999 * step));
+        assert_eq!(store.lock().bars("M1").len(), 3000, "nothing of XAUUSD shown");
+        // The symbol changes: the chart starts empty and fills with the new symbol's bars.
+        assert!(db.use_candle_symbol("XAUUSD"));
+        store.lock().reload(&db);
+        assert!(store.lock().bars("M1").is_empty());
+        sync(&store, &db, &other, "M1", NOW, &|| {}).unwrap();
+        assert_eq!(store.lock().bars("M1").last().unwrap().time, NOW / step * step);
+    }
+
+    #[test]
+    fn a_sync_whose_run_was_replaced_meanwhile_drops_its_bars() {
+        let step = 60;
+        let db = memory_db();
+        let newest = NOW / step * step - 10 * step;
+        db.upsert_candles(SYMBOL, "M1", &bars(newest - 99 * step, 100, step)).unwrap();
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        let mut broker = FakeBroker::new(0, step);
+        // The run is replaced while the bridge answers (a reload, as a symbol change does).
+        broker.during_call = Some(Box::new(|| store.lock().replace("M1", bars(0, 3, step))));
+        sync(&store, &db, &broker, "M1", NOW, &|| {}).unwrap();
+        assert_eq!(times(&store.lock().bars("M1")), [0, 60, 120], "the fetched bars were dropped");
+        assert_eq!(db.last_candle_time("M1"), Some(NOW / step * step), "but saved");
     }
 }

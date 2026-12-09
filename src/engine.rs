@@ -2,7 +2,7 @@ use crate::analytics::{
     analyze_history, estimate_swing, upcoming_with_reactions, HistoryAnalytics, SwingEstimate,
     UpcomingItem,
 };
-use crate::candles::{backfill, catch_up, serve, CandleRequest, CandleStore, ChartCandles, CHUNK_PAUSE, INITIAL_BARS};
+use crate::candles::{backfill, serve, sync, CandleRequest, CandleStore, ChartCandles, CHUNK_PAUSE};
 use crate::config::{db_path, load_config, save_config, AppConfig};
 use crate::db::{Database, Headline};
 use crate::discipline::{
@@ -87,6 +87,7 @@ impl Engine {
         cfg.discipline = cfg.discipline.sanitized();
         let db = Arc::new(Database::open(&db_path()).expect("Failed to open SQLite DB"));
         let _ = db.seed_from_legacy_db_if_empty();
+        db.use_candle_symbol(&cfg.symbol);
         let now_utc = Utc::now().timestamp();
         let initial_guard = update_and_snapshot(
             &db,
@@ -399,7 +400,7 @@ impl Engine {
                     st.config.clone()
                 };
                 let _ = save_config(&new_cfg);
-                self.reload_candles();
+                self.switch_candle_symbol(&resolved);
                 let msg = install_mt5_services(&resolved);
                 self.state.write().service_status = msg;
                 self.set_notice(format!("Auto-detected broker Gold symbol: {resolved}"), false);
@@ -525,15 +526,7 @@ impl Engine {
         let now = Utc::now().timestamp();
         let mut synced = false;
         for &tf in TIMEFRAMES {
-            let Ok(rows) = catch_up(&self.db, self.bridge.as_ref(), tf, now, &history_pause) else { continue };
-            synced = true;
-            let mut store = self.candles.lock();
-            if rows.len() > INITIAL_BARS {
-                // A long absence: start again from the newest bars rather than hold them all.
-                store.replace(tf, self.db.get_candles(tf, None, None, INITIAL_BARS));
-            } else {
-                store.merge_newer(tf, &rows);
-            }
+            synced |= sync(&self.candles, &self.db, self.bridge.as_ref(), tf, now, &history_pause).is_ok();
         }
         self.publish_chart();
         synced
@@ -588,9 +581,15 @@ impl Engine {
         tx.send(req).map_err(|_| "the candle worker has stopped".to_string())
     }
 
-    /// After the symbol changed: reload every timeframe, dropping replies still in flight.
-    fn reload_candles(&self) {
-        self.candles.lock().reload(&self.db);
+    /// After the symbol changed: empty the candle store for `symbol` and reload every
+    /// timeframe (now empty; the next sync and the backfill fill them), dropping replies still
+    /// in flight. Under the store's lock, so no merge lands between the two steps.
+    fn switch_candle_symbol(&self, symbol: &str) {
+        {
+            let mut store = self.candles.lock();
+            self.db.use_candle_symbol(symbol);
+            store.reload(&self.db);
+        }
         self.publish_chart();
     }
 
@@ -693,7 +692,7 @@ impl Engine {
         self.rt.spawn_blocking(move || {
             me.tick_and_desk_step(true);
             if sym_changed {
-                me.reload_candles();
+                me.switch_candle_symbol(&new_cfg.symbol);
                 me.sync_candles_step();
             }
         });
