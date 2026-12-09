@@ -249,6 +249,31 @@ impl Database {
         }
     }
 
+    /// Sets a `candles.*` bookkeeping key, only while the candles still belong to `symbol` (a
+    /// run that started before a symbol change must not mark the new symbol's history).
+    pub fn set_candle_meta(&self, symbol: &str, key: &str, value: &str) -> Result<(), String> {
+        let conn = self.conn.lock();
+        if candle_symbol_in(&conn).as_deref() != Some(symbol) {
+            return Err(format!("{key} not set: the candle store no longer holds {symbol}"));
+        }
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    /// Every bar time of `tf` from `from` on, oldest first.
+    pub fn candle_times(&self, tf: &str, from: i64) -> Vec<i64> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare("SELECT time_utc FROM candles WHERE tf = ?1 AND time_utc >= ?2 ORDER BY time_utc") else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![tf, from], |r| r.get(0));
+        rows.map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
     /// Saves bars without the symbol check, as Aurum did before symbols were recorded.
     #[cfg(test)]
     fn upsert_candles_unchecked(&self, tf: &str, rows: &[Candle]) -> usize {

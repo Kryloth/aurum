@@ -250,6 +250,16 @@ impl CandleStore {
         }
     }
 
+    /// Merges bars a gap fill found into `tf`'s run where they fall inside it, unless the run
+    /// was replaced since `generation`.
+    pub fn merge_within(&mut self, tf: &str, generation: u64, rows: &[Candle]) {
+        let Some(s) = self.series.get_mut(tf).filter(|s| s.generation == generation) else { return };
+        let inside: Vec<Candle> = rows.iter().filter(|r| r.time >= s.covered_from).cloned().collect();
+        if !inside.is_empty() {
+            s.bars = Arc::new(merge(&s.bars, &inside));
+        }
+    }
+
     pub fn select(&mut self, tf: &str) {
         self.active = tf.to_string();
     }
@@ -311,27 +321,55 @@ struct Window {
 enum Origin {
     Sqlite,
     Bridge,
-    /// The bridge failed: only what SQLite had (`start` is its oldest bar).
+    /// The bridge failed: only what SQLite had that joins the bars above (`start` is the
+    /// oldest of them).
     BridgeFailed(String),
 }
 
-/// The window of at most `CHUNK_BARS` bars ending at `end` (inclusive), not below `floor`: from
-/// SQLite when SQLite reaches its start, else from the bridge (saved to SQLite).
-fn window_before(db: &Database, source: &dyn RatesSource, tf: &str, end: i64, floor: i64) -> Window {
+/// The window of at most `CHUNK_BARS` bars ending at `end` (inclusive), not below `floor`:
+/// from SQLite when SQLite holds it whole (its bars join the newest saved bar below the window
+/// and `upper`, the next bar above, with no hole a closure does not explain), else from the
+/// bridge (saved to SQLite). When the bridge fails, SQLite's bars that join `upper` without a
+/// hole.
+fn window_before(db: &Database, source: &dyn RatesSource, tf: &str, end: i64, upper: i64, floor: i64) -> Window {
     let step = tf_seconds(tf);
+    let weekends = trades_weekends(db);
     let start = (end - CHUNK_BARS * step + 1).max(floor);
     let read = || db.candles_before(tf, end + 1, Some(start), CHUNK_BARS as usize);
-    let rows = read();
-    if rows.first().is_some_and(|r| r.time - start < step) {
+    let mut rows = read();
+    // Where the window's bars must join from: the newest saved bar below it, or (when SQLite
+    // has nothing older) a bar exactly at its start.
+    let below = db.candles_before(tf, start, None, 1).first().map(|c| c.time);
+    let from = below.or(rows.first().map(|r| r.time).filter(|t| *t == start));
+    if from.is_some_and(|from| joins(from, &rows, upper, step, weekends)) {
         return Window { start, rows, origin: Origin::Sqlite };
     }
-    match source.rates_range(tf, start, end) {
-        Ok(rates) => match db.upsert_candles(&rates.symbol, tf, &rates.rows) {
-            Ok(_) => Window { start, rows: read(), origin: Origin::Bridge },
-            Err(e) => Window { start: rows.first().map_or(end + 1, |r| r.time), rows, origin: Origin::BridgeFailed(e) },
-        },
-        Err(e) => Window { start: rows.first().map_or(end + 1, |r| r.time), rows, origin: Origin::BridgeFailed(e) },
+    let fetched = source.rates_range(tf, start, end).and_then(|rates| db.upsert_candles(&rates.symbol, tf, &rates.rows));
+    match fetched {
+        Ok(_) => Window { start, rows: read(), origin: Origin::Bridge },
+        Err(e) => {
+            let mut next = upper;
+            let mut keep = rows.len();
+            while keep > 0 && closure_explains(rows[keep - 1].time, next, step, weekends) {
+                keep -= 1;
+                next = rows[keep].time;
+            }
+            Window { start: next, rows: rows.split_off(keep), origin: Origin::BridgeFailed(e) }
+        }
     }
+}
+
+/// Whether `rows` (oldest first) lead from the bar at `from` to the bar at `upper` with no
+/// hole a closure does not explain.
+fn joins(from: i64, rows: &[Candle], upper: i64, step: i64, weekends: bool) -> bool {
+    let mut prev = from;
+    for t in rows.iter().map(|r| r.time).chain([upper]) {
+        if !closure_explains(prev, t, step, weekends) {
+            return false;
+        }
+        prev = t;
+    }
+    true
 }
 
 /// Consecutive empty windows walking back. Closures (weekends, holidays, a hole in the
@@ -375,12 +413,14 @@ fn load_before(
     let mut empty = EmptyRun::default();
     let mut exhausted = false;
     let mut end = before - 1;
+    let mut upper = before;
     let mut after_bridge = false;
     while end >= lowest && count < max_bars && !exhausted {
         if after_bridge {
             pause();
         }
-        let w = window_before(db, source, tf, end, lowest);
+        let w = window_before(db, source, tf, end, upper, lowest);
+        upper = w.rows.first().map_or(upper, |r| r.time);
         covered_from = w.start;
         count += w.rows.len();
         let failed = matches!(w.origin, Origin::BridgeFailed(_));
@@ -466,6 +506,105 @@ pub fn sync(store: &Mutex<CandleStore>, db: &Database, source: &dyn RatesSource,
     Ok(())
 }
 
+/// Missing time any symbol's daily break explains (gold's is about an hour).
+const DAILY_BREAK_SECS: i64 = 90 * 60;
+const WEEK_SECS: i64 = 7 * 86_400;
+/// 1970-01-05 00:00 UTC, a Monday.
+const A_MONDAY: i64 = 4 * 86_400;
+/// The weekend closure starts by Friday 18:00 UTC (seconds after Monday 00:00) and is over by
+/// Monday 02:00 UTC, 56 hours later: wide enough for every broker's session times in both DST
+/// seasons.
+const WEEKEND_FROM: i64 = 4 * 86_400 + 18 * 3600;
+const WEEKEND_CLOSURE_SECS: i64 = 56 * 3600;
+/// `meta` key: "1" if the candle symbol trades at weekends, "0" if not (`learn_weekend_trading`).
+const WEEKEND_TRADING_KEY: &str = "candles.trades_weekends";
+
+/// Whether no bars between bar opens `prev` and `next` (bars of `step` seconds) is what a
+/// closure explains: the daily break, and for a symbol that does not trade at weekends, the
+/// weekend. Anything else (an absence of an older Aurum, a holiday, an outage) is a hole, and
+/// `fill_gaps` asks the bridge for it once.
+pub fn closure_explains(prev: i64, next: i64, step: i64, trades_weekends: bool) -> bool {
+    let (from, to) = (prev + step, next);
+    if to - from <= DAILY_BREAK_SECS {
+        return true;
+    }
+    if trades_weekends {
+        return false;
+    }
+    let weekend_start = from - (from - A_MONDAY - WEEKEND_FROM).rem_euclid(WEEK_SECS);
+    to <= weekend_start + WEEKEND_CLOSURE_SECS
+}
+
+/// Whether the candle symbol trades at weekends, as `learn_weekend_trading` found; true until
+/// it has (a weekend without bars then counts as a hole: asked for, never missed).
+fn trades_weekends(db: &Database) -> bool {
+    db.get_meta(WEEKEND_TRADING_KEY).as_deref() != Some("0")
+}
+
+/// Finds out once per symbol whether it trades at weekends (the default symbol, XAUUSD247, is
+/// a 24/7 CFD; most brokers' gold closes): any H1 bar on the last whole Saturday (UTC) before
+/// `now`. Kept in `candles.trades_weekends`, which a symbol change clears.
+pub fn learn_weekend_trading(db: &Database, source: &dyn RatesSource, now: i64) -> Result<bool, String> {
+    if let Some(known) = db.get_meta(WEEKEND_TRADING_KEY) {
+        return Ok(known == "1");
+    }
+    let symbol = db.candle_symbol().ok_or("no candle symbol")?;
+    let today = now.div_euclid(86_400);
+    let mut saturday = today - (today - 2).rem_euclid(7); // 1970-01-03 was a Saturday
+    if (saturday + 1) * 86_400 > now {
+        saturday -= 7;
+    }
+    let rates = source.rates_range("H1", saturday * 86_400, (saturday + 1) * 86_400 - 1)?;
+    if rates.symbol != symbol {
+        return Err(format!("weekend trading of {} is not {symbol}'s", rates.symbol));
+    }
+    let trades = !rates.rows.is_empty();
+    db.set_candle_meta(&symbol, WEEKEND_TRADING_KEY, if trades { "1" } else { "0" })?;
+    Ok(trades)
+}
+
+fn gaps_meta_key(tf: &str) -> String {
+    format!("candles.gaps_checked.{tf}")
+}
+
+/// Fills the holes in SQLite's `tf` that no closure explains (`closure_explains`) from the
+/// bridge, a chunk at a time with `pause` between bridge calls; bars that fall inside `store`'s
+/// loaded run join it (unless the run was replaced meanwhile). Each hole is asked for once:
+/// `candles.gaps_checked.<tf>` keeps how far the check got, so a hole the broker has no bars
+/// for either (a holiday, an outage) is not asked again, and a later run checks only newer
+/// bars. Returns the bars saved; an error stops it, to resume at the same hole later.
+pub fn fill_gaps(store: &Mutex<CandleStore>, db: &Database, source: &dyn RatesSource, tf: &str, pause: &dyn Fn()) -> Result<usize, String> {
+    let symbol = db.candle_symbol().ok_or("no candle symbol")?;
+    let step = tf_seconds(tf);
+    let weekends = trades_weekends(db);
+    let key = gaps_meta_key(tf);
+    let checked = db.get_meta(&key).and_then(|v| v.parse::<i64>().ok()).unwrap_or(i64::MIN);
+    let times = db.candle_times(tf, checked);
+    let mut saved = 0;
+    let mut after_bridge = false;
+    for pair in times.windows(2) {
+        let (prev, next) = (pair[0], pair[1]);
+        if closure_explains(prev, next, step, weekends) {
+            continue;
+        }
+        let generation = store.lock().generation(tf);
+        for (from, to) in chunks(prev + step, next - 1, step) {
+            if after_bridge {
+                pause();
+            }
+            after_bridge = true;
+            let rates = source.rates_range(tf, from, to)?;
+            saved += db.upsert_candles(&rates.symbol, tf, &rates.rows)?;
+            store.lock().merge_within(tf, generation, &rates.rows);
+        }
+        db.set_candle_meta(&symbol, &key, &next.to_string())?;
+    }
+    if let Some(last) = times.last() {
+        db.set_candle_meta(&symbol, &key, &last.to_string())?;
+    }
+    Ok(saved)
+}
+
 fn backfill_meta_key(tf: &str) -> String {
     format!("candles.backfill_reached.{tf}")
 }
@@ -476,6 +615,7 @@ fn backfill_meta_key(tf: &str) -> String {
 /// so a later run does not ask again. Returns the number of bars found; an error stops it, to
 /// resume on a later run.
 pub fn backfill(db: &Database, source: &dyn RatesSource, tf: &str, now: i64, pause: &dyn Fn()) -> Result<usize, String> {
+    let symbol = db.candle_symbol().ok_or("no candle symbol")?;
     let floor = now - BACKFILL_DAYS * 86_400;
     let key = backfill_meta_key(tf);
     let mut reached = db.get_meta(&key).and_then(|v| v.parse::<i64>().ok()).unwrap_or(i64::MAX);
@@ -490,7 +630,7 @@ pub fn backfill(db: &Database, source: &dyn RatesSource, tf: &str, now: i64, pau
         if after_bridge {
             pause();
         }
-        let w = window_before(db, source, tf, end, floor);
+        let w = window_before(db, source, tf, end, end + 1, floor);
         match w.origin {
             Origin::BridgeFailed(e) => return Err(e),
             Origin::Sqlite => after_bridge = false,
@@ -498,9 +638,9 @@ pub fn backfill(db: &Database, source: &dyn RatesSource, tf: &str, now: i64, pau
         }
         found += w.rows.len();
         reached = w.start;
-        db.set_meta(&key, &reached.to_string());
+        db.set_candle_meta(&symbol, &key, &reached.to_string())?;
         if empty.ends_history(w.start, end, &w.rows) {
-            db.set_meta(&key, &floor.to_string());
+            db.set_candle_meta(&symbol, &key, &floor.to_string())?;
             break;
         }
     }
@@ -888,5 +1028,164 @@ mod tests {
         sync(&store, &db, &broker, "M1", NOW, &|| {}).unwrap();
         assert_eq!(times(&store.lock().bars("M1")), [0, 60, 120], "the fetched bars were dropped");
         assert_eq!(db.last_candle_time("M1"), Some(NOW / step * step), "but saved");
+    }
+
+    /// 2026-12-04 00:00 UTC, a Friday (the last one before `NOW`).
+    const FRIDAY: i64 = 1_796_342_400;
+    const H: i64 = 3600;
+    const D: i64 = 86_400;
+
+    /// Closed from Friday 21:00 to Sunday 22:00 UTC, every week around `from..to`.
+    fn weekend_closures(from: i64, to: i64) -> Vec<(i64, i64)> {
+        let mut friday = FRIDAY - ((FRIDAY - from).div_euclid(7 * D) + 1) * 7 * D;
+        let mut out = Vec::new();
+        while friday < to {
+            out.push((friday + 21 * H, friday + 2 * D + 22 * H));
+            friday += 7 * D;
+        }
+        out
+    }
+
+    /// Every bar of `step` in `from..=to` outside `closed`.
+    fn open_bars(closed: &[(i64, i64)], from: i64, to: i64, step: i64) -> Vec<Candle> {
+        (0..)
+            .map(|i| from + i * step)
+            .take_while(|t| *t <= to)
+            .filter(|t| !closed.iter().any(|(a, b)| (*a..*b).contains(t)))
+            .map(|t| bar(t, 3000.0 + (t % 97) as f64))
+            .collect()
+    }
+
+    #[test]
+    fn a_closure_explains_the_daily_break_and_for_weekday_symbols_the_weekend() {
+        assert_eq!((FRIDAY / D + 4) % 7, 5, "FRIDAY is a Friday");
+        let m1 = 60;
+        // (previous bar, next bar) around a missing span `from..to`.
+        let around = |from: i64, to: i64, step: i64| (from - step, to);
+        let tuesday = FRIDAY - 3 * D;
+        for weekends in [true, false] {
+            // The daily break (an hour) is explained for every symbol; three hours are not.
+            let (p, n) = around(tuesday + 21 * H, tuesday + 22 * H, m1);
+            assert!(closure_explains(p, n, m1, weekends));
+            let (p, n) = around(tuesday + 9 * H, tuesday + 12 * H, m1);
+            assert!(!closure_explains(p, n, m1, weekends));
+        }
+        // The weekend, Friday 21:00 to Sunday 22:00 UTC.
+        let (p, n) = around(FRIDAY + 21 * H, FRIDAY + 2 * D + 22 * H, m1);
+        assert!(closure_explains(p, n, m1, false));
+        assert!(!closure_explains(p, n, m1, true), "a 24/7 symbol has weekend bars");
+        // A weekend running into a Monday holiday is a hole.
+        let (p, n) = around(FRIDAY + 21 * H, FRIDAY + 3 * D + 22 * H, m1);
+        assert!(!closure_explains(p, n, m1, false));
+        // Daily bars opening at UTC midnight (Friday, then Monday) and at the broker's midnight,
+        // 22:00 UTC (Thursday, then Sunday).
+        assert!(closure_explains(FRIDAY, FRIDAY + 3 * D, D, false));
+        assert!(closure_explains(FRIDAY - 2 * H, FRIDAY + 2 * D + 22 * H, D, false));
+        assert!(!closure_explains(FRIDAY, FRIDAY + 3 * D, D, true));
+        // A missing weekday bar is a hole.
+        assert!(!closure_explains(FRIDAY - 3 * D, FRIDAY - D, D, false));
+    }
+
+    #[test]
+    fn weekend_trading_is_learned_once_per_symbol() {
+        let db = memory_db();
+        let mut weekday = FakeBroker::new(0, H);
+        weekday.closed = weekend_closures(NOW - 30 * D, NOW);
+        assert_eq!(learn_weekend_trading(&db, &weekday, NOW), Ok(false));
+        // One call: the H1 bars of the last whole Saturday before now.
+        assert_eq!(weekday.calls.borrow().clone(), [("H1".to_string(), FRIDAY + D, FRIDAY + 2 * D - 1)]);
+        assert_eq!(learn_weekend_trading(&db, &FakeBroker::new(0, H), NOW), Ok(false), "remembered");
+        // A new symbol is asked again.
+        db.use_candle_symbol("XAUUSD");
+        let mut all_week = FakeBroker::new(0, H);
+        all_week.symbol = "XAUUSD";
+        assert_eq!(learn_weekend_trading(&db, &all_week, NOW), Ok(true));
+        // An answer about another symbol is not taken.
+        db.use_candle_symbol("GOLD");
+        assert!(learn_weekend_trading(&db, &all_week, NOW).is_err());
+        assert!(learn_weekend_trading(&db, &FakeBroker { fail: true, ..FakeBroker::new(0, H) }, NOW).is_err());
+    }
+
+    #[test]
+    fn holes_no_closure_explains_are_filled_once_from_the_bridge() {
+        let step = 60;
+        let db = memory_db();
+        db.set_meta("candles.trades_weekends", "0");
+        let from = FRIDAY - 14 * D;
+        let newest = NOW / step * step;
+        // The broker closes at weekends and was also closed for twelve hours on a Tuesday.
+        let holiday = (FRIDAY - 10 * D, FRIDAY - 10 * D + 12 * H);
+        let mut broker = FakeBroker::new(0, step);
+        broker.closed = weekend_closures(from, NOW);
+        broker.closed.push(holiday);
+        // What an older Aurum saved: the broker's bars, less two days it was not running and
+        // three hours yesterday.
+        let away = (FRIDAY - 3 * D, FRIDAY - D);
+        let yesterday = (NOW - D, NOW - D + 3 * H);
+        let mut saved_closed = broker.closed.clone();
+        saved_closed.extend([away, yesterday]);
+        db.upsert_candles(SYMBOL, "M1", &open_bars(&saved_closed, from, newest, step)).unwrap();
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        assert!(store.lock().bars("M1").first().unwrap().time < yesterday.0, "yesterday's hole is in the loaded run");
+        let pauses = std::cell::Cell::new(0);
+        let saved = fill_gaps(&store, &db, &broker, "M1", &|| pauses.set(pauses.get() + 1)).unwrap();
+        // The holiday (asked, nothing there), two days (2,880 bars: two chunks), three hours.
+        let calls = broker.calls.borrow().clone();
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert_eq!(pauses.get(), 3);
+        assert_eq!(calls[0], ("M1".to_string(), holiday.0, holiday.1 - 1));
+        assert_eq!(saved, 2880 + 180);
+        assert!(broker.widest_call() <= CHUNK_BARS);
+        let expected = open_bars(&broker.closed, from, newest, step);
+        let all = db.candles_before("M1", newest + 1, Some(from), 100_000);
+        assert_eq!(times(&all), times(&expected), "SQLite now holds every bar the broker has");
+        // The loaded run got yesterday's three hours too.
+        let run = store.lock().bars("M1");
+        assert!(run.windows(2).all(|w| closure_explains(w[0].time, w[1].time, step, false)));
+        // Nothing is asked twice, the holiday included.
+        fill_gaps(&store, &db, &broker, "M1", &|| {}).unwrap();
+        assert_eq!(broker.calls.borrow().len(), 4);
+    }
+
+    #[test]
+    fn a_24_7_symbol_gets_its_missing_weekends_filled() {
+        let step = 60;
+        let db = memory_db(); // weekend trading not learned yet: weekends are not explained
+        let broker = FakeBroker::new(0, step);
+        let weekend = (FRIDAY + 21 * H, FRIDAY + 2 * D + 22 * H);
+        let from = FRIDAY - 2 * D;
+        let newest = NOW / step * step;
+        db.upsert_candles(SYMBOL, "M1", &open_bars(&[weekend], from, newest, step)).unwrap();
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        fill_gaps(&store, &db, &broker, "M1", &|| {}).unwrap();
+        let all = db.candles_before("M1", newest + 1, Some(from), 100_000);
+        assert_eq!(all.len() as i64, (newest - from) / step + 1, "no bar missing");
+    }
+
+    #[test]
+    fn load_older_does_not_serve_sqlite_rows_with_a_hole() {
+        let db = memory_db();
+        db.set_meta("candles.trades_weekends", "1");
+        // SQLite holds 5,500 bars less a 200-bar hole in the window just below the loaded run.
+        let start = NOW / 60 * 60 - 5499 * 60;
+        let hole = (start + 1000 * 60, start + 1200 * 60);
+        db.upsert_candles(SYMBOL, "M1", &open_bars(&[hole], start, start + 5499 * 60, 60)).unwrap();
+        // With the bridge down, only what joins the run without a hole is shown.
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        let generation = store.lock().generation("M1");
+        let req = CandleRequest::Older { tf: "M1".into(), generation };
+        let down = FakeBroker { fail: true, ..FakeBroker::new(0, 60) };
+        assert!(serve(&store, &db, &down, &req, &|| {}));
+        assert_eq!(store.lock().bars("M1").first().unwrap().time, hole.1);
+        // With the bridge up, the window comes from the broker: no hole.
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        let generation = store.lock().generation("M1");
+        let req = CandleRequest::Older { tf: "M1".into(), generation };
+        let broker = FakeBroker::new(0, 60);
+        assert!(serve(&store, &db, &broker, &req, &|| {}));
+        assert_eq!(broker.calls.borrow().len(), 1);
+        let got = store.lock().bars("M1");
+        assert_eq!(got.len(), 5000);
+        assert!(got.windows(2).all(|w| w[1].time - w[0].time == 60), "contiguous");
     }
 }

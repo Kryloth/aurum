@@ -2,7 +2,9 @@ use crate::analytics::{
     analyze_history, estimate_swing, upcoming_with_reactions, HistoryAnalytics, SwingEstimate,
     UpcomingItem,
 };
-use crate::candles::{backfill, serve, sync, CandleRequest, CandleStore, ChartCandles, CHUNK_PAUSE};
+use crate::candles::{
+    backfill, fill_gaps, learn_weekend_trading, serve, sync, CandleRequest, CandleStore, ChartCandles, CHUNK_PAUSE,
+};
 use crate::config::{db_path, load_config, save_config, AppConfig};
 use crate::db::{Database, Headline};
 use crate::discipline::{
@@ -21,6 +23,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+/// How long the candle history upkeep waits after a failed run (MetaTrader 5 closed, say).
+const HISTORY_RETRY: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The rest between two history chunks of the bridge (`CHUNK_PAUSE`).
 fn history_pause() {
@@ -267,18 +272,31 @@ impl Engine {
             }
         });
 
-        // 4. Candle sync every 15 s (catch up to now); after the first pass that reaches the
-        //    bridge, one background backfill of about two years per timeframe.
+        // 4. Candle sync every 15 s (catch up to now). Once a pass reaches the bridge, the
+        //    history upkeep (`keep_history`: two years of backfill and the gap fill) runs in the
+        //    background until it completes for the current candle symbol; after a failure it
+        //    is tried again 5 minutes later, and after a symbol change at once.
         let me = self.clone();
         self.rt.spawn(async move {
-            let mut backfill_started = false;
+            let mut kept_for: Option<String> = None;
+            let mut next_try = std::time::Instant::now();
+            let mut upkeep: Option<tokio::task::JoinHandle<(Option<String>, bool)>> = None;
             loop {
                 let m = me.clone();
                 let synced = tokio::task::spawn_blocking(move || m.sync_candles_step()).await.unwrap_or(false);
-                if synced && !backfill_started {
-                    backfill_started = true;
+                if let Some(finished) = upkeep.take_if(|h| h.is_finished()) {
+                    if let Ok((symbol, done)) = finished.await {
+                        if done {
+                            kept_for = symbol;
+                        } else if me.db.candle_symbol() == symbol {
+                            next_try = std::time::Instant::now() + HISTORY_RETRY;
+                        }
+                    }
+                }
+                let symbol = me.db.candle_symbol();
+                if synced && upkeep.is_none() && kept_for != symbol && std::time::Instant::now() >= next_try {
                     let m = me.clone();
-                    tokio::task::spawn_blocking(move || m.backfill_candles());
+                    upkeep = Some(tokio::task::spawn_blocking(move || (symbol, m.keep_history())));
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(15)).await;
             }
@@ -532,13 +550,26 @@ impl Engine {
         synced
     }
 
-    /// Fills SQLite back to about two years per timeframe (daily first, so the long views fill
-    /// soonest), pausing between bridge calls so ticks keep flowing.
-    fn backfill_candles(&self) {
+    /// The candle history upkeep for the current symbol: learns whether it trades at weekends,
+    /// then per timeframe (daily first, so the long views fill soonest) backfills about two
+    /// years and fills the holes no closure explains, pausing between bridge calls so ticks and
+    /// orders keep the bridge. True when all of it completed; false at the first error (the
+    /// bookkeeping in `meta` lets the next run resume there).
+    fn keep_history(&self) -> bool {
         let now = Utc::now().timestamp();
-        for &tf in TIMEFRAMES.iter().rev() {
-            let _ = backfill(&self.db, self.bridge.as_ref(), tf, now, &history_pause);
+        let source = self.bridge.as_ref();
+        if learn_weekend_trading(&self.db, source, now).is_err() {
+            return false;
         }
+        for &tf in TIMEFRAMES.iter().rev() {
+            let done = backfill(&self.db, source, tf, now, &history_pause)
+                .and_then(|_| fill_gaps(&self.candles, &self.db, source, tf, &history_pause));
+            self.publish_chart();
+            if done.is_err() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Puts the store's view (active timeframe and M15) into the snapshot.
