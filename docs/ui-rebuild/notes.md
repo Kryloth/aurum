@@ -441,3 +441,90 @@ Minor findings left (from the Phase 2 review):
 - Sessions on 1D at the widest zoom: `bands` over 414 days took 13 ms in a debug build (called
   twice a frame); release not measured.
 - Screenshots: only through `tools/hidden-shot.ps1` (plan, Global constraints).
+
+## Phase 4
+
+### Where things live
+
+- `src/explain.rs` (port of the old `explain.py`): `describe(name, currency) -> Described
+  { plain_name, what_it_is, why_it_matters }`, `region`, `fmt_value(v, unit, multiplier)`
+  (units as Aurum stores them: `percent`, `currency`, `job`, ... lower case),
+  `result_vs_forecast(&CalendarEvent) -> Option<(label, sentence)>`, `result_text`,
+  `gold_move(v, "hour")`, `history_sentences(&EventStats)`, `short_name` (the chart's).
+  **Phase 7** uses `gold_move` (All news reaction line) and `history_sentences` (Coming up);
+  both carry `expect(dead_code)` until then: delete it when used.
+- `src/reactions.rs` (port of `compute_event_reactions`, `event_reaction_stats`, `_dist`):
+  `Reaction`, `Series`, `pick_series`, `react`, `surprises`, `compute` (whole series),
+  `refresh(db, now)` (the `event_reactions` table: only releases without a settled 4-hour
+  move are re-read, from a window of bars around each; surprises recomputed; only changed rows
+  written), `Dist`, `DistBlock`, `EventStats { samples, all, beat, missed, in_line }`,
+  `dist`, `event_stats`, `round_dp` (Python's `round`). Sums are numpy's pairwise sum
+  (`np_sum`), as pandas' mean and std.
+- Golden fixtures: `tests/fixtures/make_news_golden.py <backend dir> tests/fixtures` writes
+  `explain_golden.json` (the old `explain.py` run as is, numpy and its siblings stubbed) and
+  `reactions_golden.json` (numpy/pandas are not installed, so the analytics are transliterated
+  in the script; inputs are in the fixture). Tests parse them with serde_json's
+  `float_roundtrip` (a dev-dependency feature only).
+- `src/calendar.rs`: `NewsBook` (the chart's calendar window, A0.9): `window(first_bar, now)`,
+  `build`, `load(db, first_bar, now)`, `events`, `between(from, to)`, `get(value_id)`,
+  `stats(event_id)`, `typical_move_1h(event_id)`, `in_bar(bar, step)` (candle click),
+  `bundle(value_id)` (any other entry point: every medium/big release at that moment),
+  `upcoming(now)` (A0.11, for Phase 7's Coming up), `big_soon(now) -> BigSoon` (C2.25).
+  `NewsEvent { event, plain_name, what_it_is, why_it_matters, reaction }`, `ret_1h()`.
+- `LiveSnapshot.news: Arc<NewsBook>` (all five currencies, importance 1+; the chart, desk and
+  banner draw 2+). **`LiveSnapshot.upcoming` stays the Iron Guard's and radar's USD/big list;
+  do not feed the chart or tabs from it.** The engine rebuilds the book in loop 6 after each
+  calendar ingest and `reactions::refresh` (every 3 min), in `publish_chart` when older bars
+  reach past the window, and (off the UI thread) when a timeframe switch needs a wider window.
+- Chart: `overlays/news.rs` (columns of dots, names, stems, selected-release highlight and
+  `hour_move`, banner, `click`), `overlays/spike.rs` (`explain_move`, mark, pill).
+  `ChartState.releases: Vec<i64>` (the desk's selection; the first is highlighted, the view
+  zooms once per timeframe and release to 4 h before / 8 h after). `ChartAction::OpenReleases
+  (ids)`; the shell's `Shell::open_releases(ids)` sets the selection, resets the desk and
+  switches the dock. **Phase 7's Coming up, All news and daily summary call
+  `shell.open_releases(book.bundle(value_id))`**. `ChartFrame` gained `releases` and `click`.
+- `render_chart(.., now)` takes the frame's time; the shell passes the wall clock, tests a
+  fixed `NOW`. The bar countdown reads `f.now` too.
+- Clicks: `plot_click` in `chart/mod.rs` counts a press that began on the plot widget itself
+  (not on a grip or card registered over it) and was released within `DRAG_START_PX` (4 px).
+  `overlays::OverlayState.news: news::Hits` keeps last frame's banner, pill and dot rects;
+  priority banner > spike pill > dot > candle.
+- `src/ui/release_desk.rs`: `render(ui, book, selection, &mut DeskState, now, tz) ->
+  Option<DeskAction::Close>`, pure text in `row_lean`, `scenario_text`, `subtitle`,
+  `countdown`, `shared_move`, `footer_note`, `loaded` (tested). `Shell.desk: DeskState`
+  (`expanded`, `tables`). `chart::news_dot_color(importance)`.
+- Demo: `demo::calendar_events` (a table of releases at quarter hours, past ones repeated
+  daily so each has a record; `RELEASES`), `news_book` (reactions measured by the real
+  `reactions::compute` on the demo bars), `upcoming` derived from the book. The newest M1 bar
+  is a $3.40 spike and ADP sits at the last quarter hour (spike note); CPI, Core CPI and retail
+  sales are due at the next quarter hour (banner, always within 15 minutes).
+- Screenshots: `--demo-chart release=past|next` (opens the newest big release whose hour is
+  over, or the next big one, with its bundle) and `expand=<row>`. Used: `--tf 15m`, `--tf 1m`,
+  `--tf 1h`, `--tf 15m --demo-chart release=past`, `--tf 15m --demo-chart
+  release=past,expand=0`.
+
+### Label board
+
+- Dots reserve their rings (furniture, after the "Now" chip and the readout card); the banner
+  is placed next (top rows under the HUD, else along the plot's bottom over the volume); then,
+  in the labels pass, order tags, the spike pill, news names (nearest ahead first, then the
+  most recent behind; centred over the top dot, to either side, or a floor higher), the
+  one-hour arrow's label, then the Phase 3 labels. A name with no free place is left out (the
+  selected column's name is often crowded out by the "Now" chip on 15m).
+
+### Deviations and things to know
+
+- The calendar window is rebuilt every 3 minutes (loop 6's cadence) rather than every 5.
+- The window's earliest bar is the active timeframe's; the demo book covers every timeframe.
+- Event reactions in a window of bars per release (not the whole M1 history as the old code
+  loaded): the same values (tested against the golden table), far less memory. Releases whose
+  window has no 4-hour close (a hole) are re-read each pass; old reactions are kept across a
+  symbol change.
+- Column mapping: a release maps to the bar containing it, or the next bar after a gap (old:
+  `floor(t / step) * step` then the next bar), so broker-aligned H4/D1 bars work.
+- The release desk loads from the snapshot, so "Loading..." / "Checking history..." states do
+  not occur; unknown ids show "These releases could not be loaded."
+- The future subtitle shows the weekday ("Wed, Dec 09, 14:30"), as the parity list says (the
+  old `fmtTime` had none).
+- `upcoming(now)` exists for Phase 7 with `expect(dead_code)`.
+- The banner's countdown and the desk's subtitle use the wall clock each frame (20 Hz repaint).
