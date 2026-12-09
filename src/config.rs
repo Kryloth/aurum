@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -114,7 +114,7 @@ impl DisciplineConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub symbol: String,
@@ -152,19 +152,278 @@ pub fn db_path() -> PathBuf {
 }
 
 pub fn load_config() -> AppConfig {
-    let path = config_path();
-    match fs::read_to_string(&path) {
+    load_config_at(&config_path())
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    save_config_at(&config_path(), cfg)
+}
+
+pub fn load_ui_state() -> UiState {
+    load_ui_state_at(&config_path())
+}
+
+pub fn save_ui_state(state: &UiState) -> Result<(), String> {
+    save_ui_state_at(&config_path(), state)
+}
+
+// ---------------------------------------------------------------------------------------------
+// config.json holds two independent parts: the AppConfig fields at the top level (saved only
+// through Engine::save_new_config and the symbol auto-detect, i.e. the guard's path) and the
+// `ui_state` section (saved by the UI on change). Each writer replaces only its own part, under
+// one lock, so neither can overwrite the other with stale values.
+// ---------------------------------------------------------------------------------------------
+
+const UI_STATE_KEY: &str = "ui_state";
+static CONFIG_FILE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// UI layout and view choices, remembered between runs. Never touches guard rules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiState {
+    pub timeframe: String,
+    pub overlays: ChartOverlays,
+    /// Right-panel tab id: trade | history | guard | market | news | settings.
+    pub tab: String,
+    pub dock_height: f32,
+    pub panel_width: f32,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            timeframe: "M1".into(),
+            overlays: ChartOverlays::default(),
+            tab: "trade".into(),
+            dock_height: 260.0,
+            panel_width: 380.0,
+        }
+    }
+}
+
+/// Chart overlay toggles (persisted in `ui_state`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartOverlays {
+    pub show_ema: bool,
+    pub show_m15_ema: bool,
+    pub show_vwap: bool,
+    pub show_levels: bool,
+    pub show_sessions: bool,
+    pub show_news: bool,
+}
+
+impl Default for ChartOverlays {
+    fn default() -> Self {
+        Self {
+            show_ema: true,
+            show_m15_ema: true,
+            show_vwap: true,
+            show_levels: true,
+            show_sessions: true,
+            show_news: true,
+        }
+    }
+}
+
+fn read_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| format!("{} is not valid JSON: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Writes through a temporary file and a rename, so a crash mid-write cannot leave a
+/// half-written config (which would load as defaults and reset the guard rules).
+fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+fn load_config_at(path: &Path) -> AppConfig {
+    match fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
         Err(_) => {
             let cfg = AppConfig::default();
-            let _ = save_config(&cfg);
+            let _ = save_config_at(path, &cfg);
             cfg
         }
     }
 }
 
-pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
-    let path = config_path();
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+fn save_config_at(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+    let _lock = CONFIG_FILE_LOCK.lock();
+    let ui_state = read_json(path)
+        .ok()
+        .flatten()
+        .and_then(|v| v.get(UI_STATE_KEY).cloned());
+    let mut value = serde_json::to_value(cfg).map_err(|e| e.to_string())?;
+    if let (Some(ui), Some(obj)) = (ui_state, value.as_object_mut()) {
+        obj.insert(UI_STATE_KEY.into(), ui);
+    }
+    write_json_atomic(path, &value)
+}
+
+fn load_ui_state_at(path: &Path) -> UiState {
+    read_json(path)
+        .ok()
+        .flatten()
+        .and_then(|v| v.get(UI_STATE_KEY).cloned())
+        .and_then(|ui| serde_json::from_value(ui).ok())
+        .unwrap_or_default()
+}
+
+/// Replaces only the `ui_state` section. Refuses to touch a file that is not valid JSON, since
+/// rewriting it would drop the guard rules in it.
+fn save_ui_state_at(path: &Path, state: &UiState) -> Result<(), String> {
+    let _lock = CONFIG_FILE_LOCK.lock();
+    let mut value = read_json(path)?.unwrap_or_else(|| serde_json::json!({}));
+    let obj = value
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    obj.insert(UI_STATE_KEY.into(), serde_json::to_value(state).map_err(|e| e.to_string())?);
+    write_json_atomic(path, &value)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The settings draft shared by the Guard and Settings tabs (fixes aurum-before B11.2).
+// ---------------------------------------------------------------------------------------------
+
+/// An editable copy of the live config. `sync` runs every frame: a field the user has not
+/// touched follows the live config (auto-detected symbol, another save), a field the user has
+/// edited keeps the edit. After a save, call `saved` so the draft's base is the saved config.
+#[derive(Debug, Clone)]
+pub struct ConfigDraft {
+    base: AppConfig,
+    pub edit: AppConfig,
+}
+
+impl ConfigDraft {
+    pub fn new(live: &AppConfig) -> Self {
+        Self { base: live.clone(), edit: live.clone() }
+    }
+
+    pub fn sync(&mut self, live: &AppConfig) {
+        if *live == self.base {
+            return;
+        }
+        let rebased = rebase(
+            &to_value(&self.base),
+            &to_value(&self.edit),
+            &to_value(live),
+        );
+        self.edit = serde_json::from_value(rebased).unwrap_or_else(|_| live.clone());
+        self.base = live.clone();
+    }
+
+    /// The draft was just saved: the next live config is the saved one, so nothing is "edited".
+    pub fn saved(&mut self) {
+        self.base = self.edit.clone();
+    }
+
+    pub fn is_edited(&self) -> bool {
+        self.edit != self.base
+    }
+}
+
+fn to_value(cfg: &AppConfig) -> serde_json::Value {
+    serde_json::to_value(cfg).unwrap_or(serde_json::Value::Null)
+}
+
+/// Three-way merge per leaf: where `edit` equals `base` take `live`, else keep `edit`.
+fn rebase(base: &serde_json::Value, edit: &serde_json::Value, live: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match (base, edit, live) {
+        (Value::Object(b), Value::Object(e), Value::Object(l)) => Value::Object(
+            l.iter()
+                .map(|(k, lv)| {
+                    let merged = match (b.get(k), e.get(k)) {
+                        (Some(bv), Some(ev)) => rebase(bv, ev, lv),
+                        _ => lv.clone(),
+                    };
+                    (k.clone(), merged)
+                })
+                .collect(),
+        ),
+        _ if edit == base => live.clone(),
+        _ => edit.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_config(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aurum-config-test-{}-{name}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("config.json");
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn ui_state_and_guard_config_never_overwrite_each_other() {
+        let path = temp_config("sections");
+        let mut cfg = AppConfig::default();
+        cfg.discipline.daily_loss_limit = 55.0;
+        save_config_at(&path, &cfg).unwrap();
+
+        let ui = UiState { timeframe: "H1".into(), tab: "news".into(), dock_height: 300.0, ..UiState::default() };
+        save_ui_state_at(&path, &ui).unwrap();
+        assert_eq!(load_config_at(&path), cfg, "a UI-state save keeps the guard rules");
+        assert_eq!(load_ui_state_at(&path), ui);
+
+        cfg.symbol = "XAUUSD".into();
+        save_config_at(&path, &cfg).unwrap();
+        assert_eq!(load_ui_state_at(&path), ui, "a config save keeps the UI state");
+        assert_eq!(load_config_at(&path), cfg);
+    }
+
+    #[test]
+    fn ui_state_save_refuses_a_corrupt_file() {
+        let path = temp_config("corrupt");
+        fs::write(&path, "{ not json").unwrap();
+        assert!(save_ui_state_at(&path, &UiState::default()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+        assert_eq!(load_ui_state_at(&path), UiState::default());
+    }
+
+    #[test]
+    fn draft_follows_live_changes_but_keeps_the_users_edits() {
+        let live = AppConfig::default();
+        let mut draft = ConfigDraft::new(&live);
+        draft.edit.discipline.daily_loss_limit = 80.0; // edited by the user, not saved
+
+        // The engine auto-detects another broker symbol.
+        let mut live2 = live.clone();
+        live2.symbol = "XAUUSD.r".into();
+        draft.sync(&live2);
+        assert_eq!(draft.edit.symbol, "XAUUSD.r", "untouched field follows the live config");
+        assert_eq!(draft.edit.discipline.daily_loss_limit, 80.0, "the edit is kept");
+
+        // A field both sides changed keeps the user's value.
+        draft.edit.timezone_offset_mins = 0;
+        let mut live3 = live2.clone();
+        live3.timezone_offset_mins = 60;
+        draft.sync(&live3);
+        assert_eq!(draft.edit.timezone_offset_mins, 0);
+    }
+
+    #[test]
+    fn draft_takes_the_sanitized_config_after_a_save() {
+        let live = AppConfig::default();
+        let mut draft = ConfigDraft::new(&live);
+        draft.edit.discipline.max_total_lots = -1.0; // sanitize turns this back into 0.20
+        draft.saved();
+        let saved_live = AppConfig { discipline: draft.edit.discipline.sanitized(), ..draft.edit.clone() };
+        draft.sync(&saved_live);
+        assert_eq!(draft.edit, saved_live);
+        assert!(!draft.is_edited());
+    }
 }

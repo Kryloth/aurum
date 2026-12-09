@@ -1,32 +1,10 @@
+use crate::config::ChartOverlays;
 use crate::db::Candle;
 use crate::engine::LiveSnapshot;
 use crate::indicators::ema_series;
 use crate::ui::theme;
 use chrono::{Datelike, FixedOffset, TimeZone, Timelike, Utc};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
-
-#[derive(Debug, Clone)]
-pub struct ChartOverlays {
-    pub show_ema: bool,
-    pub show_m15_ema: bool,
-    pub show_vwap: bool,
-    pub show_levels: bool,
-    pub show_sessions: bool,
-    pub show_news: bool,
-}
-
-impl Default for ChartOverlays {
-    fn default() -> Self {
-        Self {
-            show_ema: true,
-            show_m15_ema: true,
-            show_vwap: true,
-            show_levels: true,
-            show_sessions: true,
-            show_news: true,
-        }
-    }
-}
 
 pub struct ChartState {
     pub tf: String,
