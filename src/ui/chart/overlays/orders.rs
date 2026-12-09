@@ -1,7 +1,10 @@
 //! Order lines on the chart (C2.20-C2.23, design "Order lines", "Order preview", "Draggable
 //! stop and target lines"): what `order_lines` lists, painted with a tag at the plot's right
 //! edge and the price on the axis; the selected order's zone and arrow; a closed trade's zone
-//! and arrow; and the grips. A position's target or stop tag drags its line: the tag shows the
+//! and arrow; and the grips. The right-edge tags (and the "Buy (ask)" label) form one column
+//! stacked by `labels::stack`, so none covers another; a draggable line whose price is off the
+//! plot keeps its tag, pinned to the edge, so it can be grabbed and a drag past the edge goes
+//! on. A position's target or stop tag drags its line: the tag shows the
 //! new price and its "if hit" amount, release asks to move it (`ChartAction::SetPositionSltp`),
 //! Esc cancels, and a drop the broker would refuse snaps back with a notice. The armed
 //! ticket's preview lines drag the same way and change the ticket's amounts instead.
@@ -12,11 +15,13 @@ use super::order_lines::{self, is_buy, level_price, move_profit, order_lines, Bo
 use super::{ChartAction, ChartFocus, Drag, OverlayState, DRAG_START_PX};
 use crate::mt5::AccountTrade;
 use crate::order_math::{check_stop_distance, snap_to_tick, Level};
-use crate::ui::chart::frame::{self, ChartFrame};
+use crate::ui::chart::frame::{ChartFrame, TAG_H};
+use crate::ui::chart::labels::{stack, AxisTag, Slot, WEIGHT_HELD, WEIGHT_TAG};
 use crate::ui::theme;
 use egui::{Align2, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 
-const TAG_H: f32 = 18.0;
+/// The label over the ask line.
+const ASK_LABEL: &str = "Buy (ask)";
 /// Room for the grip's three bars at the left of a draggable tag.
 const GRIP_W: f32 = 14.0;
 
@@ -55,32 +60,46 @@ fn visible(f: &ChartFrame, price: f64) -> bool {
     price >= f.price.lo && price <= f.price.hi
 }
 
-/// The line's tag: its label, right-aligned at the plot's right edge, centred on the line.
-fn tag_rect(f: &ChartFrame, line: &OrderLine) -> Rect {
+/// The width of a line's tag: its label, and the grip when it has one.
+fn tag_width(f: &ChartFrame, line: &OrderLine) -> f32 {
     let w = f.painter.layout_no_wrap(line.label.clone(), theme::font_numbers(theme::FONT_SMALL), line.color).size().x;
-    let w = w + 10.0 + if line.grip.is_some() { GRIP_W } else { 0.0 };
-    Rect::from_min_size(Pos2::new(f.plot.right() - 6.0 - w, f.y(line.price) - TAG_H * 0.5), Vec2::new(w, TAG_H))
+    w + 10.0 + if line.grip.is_some() { GRIP_W } else { 0.0 }
 }
 
-/// The visible lines with their tags in the plot and on the axis. Tags near each other are
-/// pushed apart downwards, so none hides another (both columns separately).
-fn placed(f: &ChartFrame, book: &Book, state: &OverlayState) -> Vec<(OrderLine, Rect, Rect)> {
-    let mut out: Vec<(OrderLine, Rect, Rect)> = lines(f, book, state)
-        .into_iter()
-        .filter(|l| visible(f, l.price))
-        .map(|l| {
-            let (tag, axis) = (tag_rect(f, &l), frame::tag_rect(f.price_axis, f.y(l.price), TAG_H));
-            (l, tag, axis)
+/// The right-edge column this frame.
+struct Column {
+    /// Each line with a tag, and the tag's rect.
+    tags: Vec<(OrderLine, Rect)>,
+    /// The "Buy (ask)" label's rect, while the ask is on the plot.
+    ask: Option<Rect>,
+}
+
+/// Every line on the plot, plus every draggable line off it (its tag pinned to the nearer
+/// edge), and the ask label, stacked at the plot's right edge. The line being dragged holds
+/// its place under the pointer; the others make room.
+fn column(f: &ChartFrame, book: &Book, state: &OverlayState) -> Column {
+    let held = state.dragged().map(|(g, _)| g.clone());
+    let lines: Vec<OrderLine> = lines(f, book, state).into_iter().filter(|l| visible(f, l.price)).collect();
+    let ask = f.snap.tick.as_ref().map(|t| t.ask).filter(|a| visible(f, *a));
+    let ask_w = f.painter.layout_no_wrap(ASK_LABEL.into(), theme::font(theme::FONT_SMALL), theme::UP).size().x + 4.0;
+    let edge = |price: f64| f.y(price).clamp(f.plot.top() + TAG_H * 0.5, f.plot.bottom() - TAG_H * 0.5);
+    let mut slots: Vec<Slot> = lines
+        .iter()
+        .map(|l| Slot {
+            top: edge(l.price) - TAG_H * 0.5,
+            h: TAG_H,
+            weight: if l.grip.is_some() && l.grip == held { WEIGHT_HELD } else { WEIGHT_TAG },
         })
         .collect();
-    out.sort_by(|a, b| a.1.center().y.total_cmp(&b.1.center().y));
-    let (mut tag_floor, mut axis_floor) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for (_, tag, axis) in &mut out {
-        *tag = tag.translate(Vec2::new(0.0, (tag_floor + 1.0 - tag.top()).max(0.0)));
-        *axis = axis.translate(Vec2::new(0.0, (axis_floor + 1.0 - axis.top()).max(0.0)));
-        (tag_floor, axis_floor) = (tag.bottom(), axis.bottom());
+    if let Some(a) = ask {
+        // Just above the ask line.
+        slots.push(Slot { top: f.y(a) - 2.0 - TAG_H, h: TAG_H, weight: WEIGHT_TAG });
     }
-    out
+    let tops = stack(&slots, f.plot.top(), f.plot.bottom(), 1.0);
+    let at = |w: f32, top: f32| Rect::from_min_size(Pos2::new(f.plot.right() - 6.0 - w, top), Vec2::new(w, TAG_H));
+    let ask = ask.map(|_| at(ask_w, tops[lines.len()]));
+    let tags = lines.into_iter().zip(tops).map(|(l, top)| (at(tag_width(f, &l), top), l)).map(|(r, l)| (l, r)).collect();
+    Column { tags, ask }
 }
 
 /// Centre x of the bar holding `t`.
@@ -140,13 +159,20 @@ pub fn paint_zone(f: &ChartFrame) {
     f.painter.rect_filled(rect, 0.0, theme::TARGET.gamma_multiply(0.16));
 }
 
-/// The arrow from the order's open to its target (or the live price), with its amount.
+/// The arrow from the order's open to its target (or the live price).
 fn paint_zone_arrow(f: &ChartFrame, book: &Book) {
     let Some(z) = zone(f, book) else { return };
     let (a, b) = (Pos2::new(z.tail.0, f.y(z.tail.1)), Pos2::new(z.head.0, f.y(z.head.1)));
     let side = if z.buy { theme::UP } else { theme::DOWN };
     let (fill, border) = if z.to_target { (theme::TARGET.gamma_multiply(0.45), theme::TARGET) } else { (side.gamma_multiply(0.45), side) };
     draw::fat_arrow(&f.painter, a, b, fill, border);
+}
+
+/// The labels pass: the zone arrow's amount beside its middle (or the nearest free place).
+pub fn paint_zone_label(f: &ChartFrame) {
+    let trades = trades(f);
+    let Some(z) = zone(f, &book(f, &trades)) else { return };
+    let (a, b) = (Pos2::new(z.tail.0, f.y(z.tail.1)), Pos2::new(z.head.0, f.y(z.head.1)));
     let d = (b - a).normalized();
     let mut n = Vec2::new(-d.y, d.x) * 16.0;
     if n.y > 0.0 {
@@ -158,22 +184,40 @@ fn paint_zone_arrow(f: &ChartFrame, book: &Book) {
         (false, _) => theme::WARNING,
     };
     if (b - a).length() >= 4.0 {
-        draw::label(&f.painter, a + (b - a) * 0.5 + n, Align2::CENTER_CENTER, &theme::fmt_signed_money(z.amount), color);
+        let text = theme::fmt_signed_money(z.amount);
+        let size = draw::label_size(&f.painter, &text);
+        let candidates = [1.0, 2.0, -1.0, -2.0].map(|k| Align2::CENTER_CENTER.anchor_size(a + (b - a) * 0.5 + n * k, size));
+        if let Some(rect) = f.labels.place(candidates) {
+            draw::label(&f.painter, rect.min, Align2::LEFT_TOP, &text, color);
+        }
     }
 }
 
-/// Over the candles: the zone arrow, then every line with its tag and axis price.
+/// The lines pass: the zone arrow, then every line on the plot.
 pub fn paint_lines(f: &ChartFrame, state: &OverlayState) {
     let trades = trades(f);
     let book = book(f, &trades);
     paint_zone_arrow(f, &book);
-    let held = state.dragged().map(|(g, _)| g.clone());
-    let placed = placed(f, &book, state);
-    for (line, _, _) in &placed {
+    for line in lines(f, &book, state).iter().filter(|l| visible(f, l.price)) {
         draw::hline(f, f.y(line.price), line.style, line.width, line.color);
     }
-    for (line, tag, axis) in placed {
-        let active = line.grip.is_some() && (line.grip == held || f.hover.is_some_and(|h| tag.contains(h)));
+}
+
+/// The labels pass: the right-edge column (tags reserved on the board) and each line's price on
+/// the axis.
+pub fn paint_tags(f: &ChartFrame, state: &OverlayState) {
+    let trades = trades(f);
+    let book = book(f, &trades);
+    let held = state.dragged().map(|(g, _)| g.clone());
+    let col = column(f, &book, state);
+    if let Some(rect) = col.ask {
+        f.labels.reserve(rect);
+        f.painter.text(rect.right_center(), Align2::RIGHT_CENTER, ASK_LABEL, theme::font(theme::FONT_SMALL), theme::UP);
+    }
+    for (line, tag) in col.tags {
+        f.labels.reserve(tag);
+        let is_held = line.grip.is_some() && line.grip == held;
+        let active = line.grip.is_some() && (is_held || f.hover.is_some_and(|h| tag.contains(h)));
         let bg = if active { theme::BG_RAISED } else { theme::BG_BASE.gamma_multiply(0.9) };
         f.painter.rect(tag, CornerRadius::same(3), bg, Stroke::new(1.0_f32, line.color.gamma_multiply(0.7)), egui::StrokeKind::Inside);
         let mut text_x = tag.left() + 5.0;
@@ -186,8 +230,8 @@ pub fn paint_lines(f: &ChartFrame, state: &OverlayState) {
             text_x += GRIP_W;
         }
         f.painter.text(Pos2::new(text_x, tag.center().y), Align2::LEFT_CENTER, &line.label, theme::font_numbers(theme::FONT_SMALL), line.color);
-        f.axis_painter.rect_filled(axis, CornerRadius::same(3), line.color);
-        f.axis_painter.text(axis.center(), Align2::CENTER_CENTER, theme::fmt_level(line.price), theme::font_numbers(theme::FONT_SMALL), theme::TEXT_ON_ACCENT);
+        let weight = if is_held { WEIGHT_HELD } else { WEIGHT_TAG };
+        f.labels.axis_tag(AxisTag { weight, ..AxisTag::new(f.y(line.price), theme::fmt_level(line.price), line.color, theme::TEXT_ON_ACCENT) });
     }
 }
 
@@ -247,7 +291,7 @@ pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> 
     let mut still_held = false;
     let mut action = None;
     state.grips.clear();
-    for (line, rect, _) in placed(f, &book, state) {
+    for (line, rect) in column(f, &book, state).tags {
         let Some(grip) = line.grip.clone() else { continue };
         state.grips.push((grip.clone(), rect));
         let resp = ui.interact(rect, ui.id().with(("order_grip", &grip)), Sense::drag());
@@ -294,6 +338,8 @@ pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> 
         }
     }
     // The line went away mid-drag (closed, or the ticket disarmed), or a cancelled drag ended.
+    // (A line dragged off the plot is still in the column, pinned to the edge, so it is not
+    // lost here.)
     if !still_held && action.is_none() && ui.input(|i| !i.pointer.any_down()) {
         state.drag = None;
     }

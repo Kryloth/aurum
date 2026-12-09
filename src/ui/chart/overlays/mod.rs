@@ -110,16 +110,26 @@ pub fn paint_under(f: &ChartFrame) {
     orders::paint_zone(f);
 }
 
-/// Over the candles, under the price tags, crosshair and HUD: series, levels, order lines,
-/// captions and cards.
+/// Over the candles and the crosshair lines, under the HUD. Three steps, so that no line runs
+/// through a label and no label covers another (`chart::labels`): every line first; then the
+/// furniture (the "Now" chip, the readout card), which reserves its place; then the labels,
+/// most important first, each taking a free place or left out. Price-axis tags are handed to
+/// the board, which the chart stacks and paints last.
 pub fn paint_over(f: &ChartFrame, state: &OverlayState) {
     series::paint(f);
-    levels::paint(f);
+    levels::paint_lines(f);
     day::paint_fit(f);
     orders::paint_lines(f, state);
-    sessions::paint_captions(f);
     news::paint(f);
+
+    sessions::paint_now_chip(f);
     day::paint_readout(f);
+
+    orders::paint_tags(f, state);
+    sessions::paint_captions(f);
+    levels::paint_labels(f);
+    day::paint_fit_labels(f);
+    orders::paint_zone_label(f);
 }
 
 /// Pointer input for overlays, called after the chart registered its own responses, so a rect

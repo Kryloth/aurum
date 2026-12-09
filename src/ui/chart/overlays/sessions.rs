@@ -89,8 +89,10 @@ fn stripes(f: &ChartFrame, rect: Rect, cities: &[City]) {
     }
 }
 
-/// Over the candles: one caption row per pair of cities, each session a ruled line with its
-/// name and a tick at each end, and the "Now" chip under the HUD.
+/// The labels pass: one caption row per pair of cities, each session a ruled line with its name
+/// and a tick at each end. A name goes in the middle of its session, or the first free place
+/// along it, or is left out; the rule breaks around the name and anything already placed in
+/// the row (order tags, the card), so it never runs through a label.
 pub fn paint_captions(f: &ChartFrame) {
     if !shown(f) {
         return;
@@ -98,29 +100,45 @@ pub fn paint_captions(f: &ChartFrame) {
     let font = theme::font_semibold(theme::FONT_SMALL);
     for band in visible_bands(f) {
         let Some((x0, x1, l, r)) = x_span(f, band.start, band.end) else { continue };
-        if r - l < 4.0 {
+        let galley = f.painter.layout_no_wrap(band.city.name().to_string(), font.clone(), color(band.city));
+        // A session too narrow at this zoom to carry its name (4h, 1D) gets no caption: a row of
+        // bare ticks says nothing the bands do not. Judged on the whole session, so one cut by
+        // the plot's edge keeps its rule.
+        if r - l < 4.0 || x1 - x0 < galley.size().x + 24.0 {
             continue;
         }
         let c = color(band.city);
         let line = Stroke::new(1.0_f32, c.gamma_multiply(0.75));
         let y = (f.plot.top() + CAPTION_TOP + band.city.row() as f32 * CAPTION_ROW).round() + 0.5;
-        let galley = f.painter.layout_no_wrap(band.city.name().to_string(), font.clone(), c);
-        let tw = galley.size().x;
-        let mid = (l + r) * 0.5;
-        if r - l > tw + 24.0 {
-            f.painter.hline(l..=mid - tw * 0.5 - 6.0, y, line);
-            f.painter.hline(mid + tw * 0.5 + 6.0..=r, y, line);
-            f.painter.galley(Pos2::new(mid - tw * 0.5, y - galley.size().y * 0.5), galley, c);
+        // The name with 6 px of air either side, where the rule stops.
+        let size = galley.size() + Vec2::new(12.0, 0.0);
+        let top = y - size.y * 0.5;
+        let mid = Rect::from_min_size(Pos2::new((l + r - size.x) * 0.5, top), size);
+        let name = if r - l > size.x + 12.0 {
+            f.labels.place([mid]).or_else(|| f.labels.place_along(size, top, l + 6.0, r - 6.0))
         } else {
-            f.painter.hline(l..=r, y, line);
+            None
+        };
+        if let Some(rect) = name {
+            f.painter.galley(rect.min + Vec2::new(6.0, 0.0), galley, c);
+        }
+        let spans = f.labels.free_spans(y, l, r);
+        for (a, b) in &spans {
+            f.painter.hline(*a..=*b, y, line);
         }
         for (x, edge) in [(x0, l), (x1, r)] {
-            if x == edge {
+            if x == edge && spans.iter().any(|(a, b)| *a <= x && x <= *b) {
                 f.painter.vline(x.round() + 0.5, y - 4.0..=y + 4.0, line);
             }
         }
     }
-    now_chip(f, f.now);
+}
+
+/// Furniture, before any label: the "Now" chip under the HUD (its place is reserved).
+pub fn paint_now_chip(f: &ChartFrame) {
+    if shown(f) {
+        now_chip(f, f.now);
+    }
 }
 
 /// "Now London + New York · London closes 00:00 · Sydney opens 04:00", with a dot for each
@@ -133,6 +151,7 @@ fn now_chip(f: &ChartFrame, now: i64) {
     let dots_w = open.len() as f32 * 10.0;
     let size = Vec2::new(galley.size().x + dots_w + 2.0 * theme::SPACE_S, 22.0);
     let rect = Rect::from_min_size(Pos2::new(f.plot.left() + theme::SPACE_S, f.plot.top() + NOW_CHIP_TOP), size);
+    f.labels.reserve(rect);
     f.painter.rect(rect, CornerRadius::same(4), theme::BG_BASE.gamma_multiply(0.85), Stroke::new(1.0_f32, theme::BORDER), egui::StrokeKind::Inside);
     let mut x = rect.left() + theme::SPACE_S;
     for city in open {

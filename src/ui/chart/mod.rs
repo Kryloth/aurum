@@ -12,6 +12,7 @@
 //! double-click on the plot goes to the latest bar.
 
 pub mod frame;
+pub mod labels;
 pub mod overlays;
 pub mod scale;
 pub mod ticks;
@@ -26,7 +27,8 @@ use crate::engine::LiveSnapshot;
 use crate::indicators::ema_series;
 use crate::ui::theme;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
-use frame::{tag_rect, BarView, ChartFrame, TAG_H};
+use frame::{BarView, ChartFrame, TAG_H};
+use labels::{AxisTag, Labels, WEIGHT_POINTER, WEIGHT_PRICE};
 use scale::{future_slots, PriceMap, PriceScale, TimeScale};
 
 /// Price labels and grid lines at least this far apart.
@@ -324,17 +326,26 @@ pub fn render_chart(
         ema50: &ema50,
         painter: painter.with_clip_rect(plot),
         axis_painter: painter.with_clip_rect(price_axis),
+        labels: Labels::default(),
     };
 
     let action = overlays::interact(ui, &f, &mut chart.overlay_state);
     let time_ticks = grid(&f, first_slot, last_slot);
     overlays::paint_under(&f);
     volume_and_candles(&f);
+    // Lines that cross the plot go under every tag and label.
+    price_lines(&f);
+    crosshair_lines(&f);
+    let hud_cells = hud_cells(&f, crosshair_bar(&f).unwrap_or(n - 1));
+    f.labels.reserve(hud_rect(&f, &hud_cells));
     overlays::paint_over(&f, &chart.overlay_state);
-    axis_labels(&f, &painter, &time_ticks);
     price_tags(&f);
-    let hud_bar = crosshair(&f, &painter);
-    hud(&f, hud_bar.unwrap_or(n - 1));
+    crosshair_tags(&f, &painter);
+    // Every price tag, stacked as one column, over the grid's labels.
+    let tags = f.labels.resolve_axis(f.price_axis);
+    axis_labels(&f, &painter, &time_ticks, &tags);
+    labels::paint_axis(&f.axis_painter, &tags);
+    paint_hud(&f, &hud_cells);
     auto_button(&painter, corner, chart.price.is_auto(), corner_resp.hovered());
     corner_resp.on_hover_text("Fit the price scale to the candles (A). Drag the price axis to set it yourself.");
 
@@ -450,13 +461,18 @@ fn volume_and_candles(f: &ChartFrame) {
     }
 }
 
-/// Price labels on the right axis and time labels under the plot.
-fn axis_labels(f: &ChartFrame, painter: &egui::Painter, time_ticks: &[(isize, String)]) {
+/// Price labels on the right axis (a label under a price tag is left out) and time labels
+/// under the plot.
+fn axis_labels(f: &ChartFrame, painter: &egui::Painter, time_ticks: &[(isize, String)], tags: &[(AxisTag, Rect)]) {
     let font = theme::font_numbers(theme::FONT_SMALL);
     for p in ticks::price_ticks(f.price.lo, f.price.hi, f.plot.height(), PRICE_LABEL_MIN_PX) {
         let y = f.y(p);
         // A label the plot edge would cut in half is left out.
         if y < f.plot.top() + 8.0 || y > f.plot.bottom() - 8.0 {
+            continue;
+        }
+        let under = Rect::from_x_y_ranges(f.price_axis.x_range(), y - 7.0..=y + 7.0);
+        if tags.iter().any(|(_, r)| r.intersects(under)) {
             continue;
         }
         f.axis_painter.text(Pos2::new(f.price_axis.left() + 8.0, y), Align2::LEFT_CENTER, theme::fmt_price(p), font.clone(), theme::TEXT_MUTED);
@@ -478,56 +494,49 @@ fn dashed_hline(f: &ChartFrame, y: f32, dash: f32, gap: f32, color: Color32) {
     }
 }
 
-/// The ask (Buy) line and tag, then the bid line and the last-price tag with the countdown to
-/// the bar's close (C2.6, design "Last price tag").
-fn price_tags(f: &ChartFrame) {
+/// The ask (Buy) dotted line and the bid dashed line (C2.6); their tags come later.
+fn price_lines(f: &ChartFrame) {
     let Some(last) = f.bars.last() else { return };
-    let bid = f.snap.tick.as_ref().map_or(last.close, |t| t.bid);
-    let y_bid = f.y(bid);
-    let font = theme::font_numbers(theme::FONT_SMALL);
-    // The last-price tag: the price, and under it the time left in the bar.
-    let countdown = ticks::bar_countdown(last.time, f.bar_secs, chrono::Utc::now().timestamp());
-    let bid_h = if countdown.is_some() { TAG_H * 2.0 - 2.0 } else { TAG_H };
-    let bid_rect = tag_rect(f.price_axis, y_bid - TAG_H * 0.5 + bid_h * 0.5, bid_h);
-
     if let Some(t) = &f.snap.tick {
         let y_ask = f.y(t.ask);
         if f.plot.y_range().contains(y_ask) {
             dashed_hline(f, y_ask, 2.0, 3.0, theme::UP);
-            f.painter.text(
-                Pos2::new(f.plot.right() - 6.0, y_ask - 2.0),
-                Align2::RIGHT_BOTTOM,
-                "Buy (ask)",
-                theme::font(theme::FONT_SMALL),
-                theme::UP,
-            );
         }
-        // Keep the ask tag clear of the last-price tag: it sits just above it when they meet.
-        let mut ask_rect = tag_rect(f.price_axis, y_ask, TAG_H);
-        if ask_rect.intersects(bid_rect) {
-            ask_rect = ask_rect.translate(Vec2::new(0.0, bid_rect.top() - 1.0 - ask_rect.bottom()));
-        }
-        f.axis_painter.rect_filled(ask_rect, CornerRadius::same(3), theme::UP);
-        f.axis_painter.text(ask_rect.center(), Align2::CENTER_CENTER, theme::fmt_price(t.ask), font.clone(), theme::TEXT_ON_ACCENT);
     }
-
+    let y_bid = f.y(f.snap.tick.as_ref().map_or(last.close, |t| t.bid));
     if f.plot.y_range().contains(y_bid) {
         dashed_hline(f, y_bid, 3.0, 3.0, theme::GOLD);
     }
-    f.axis_painter.rect_filled(bid_rect, CornerRadius::same(3), theme::GOLD);
-    let line1 = Pos2::new(bid_rect.center().x, bid_rect.top() + TAG_H * 0.5);
-    f.axis_painter.text(line1, Align2::CENTER_CENTER, theme::fmt_price(bid), font.clone(), theme::TEXT_ON_ACCENT);
-    if let Some(c) = countdown {
-        let line2 = Pos2::new(bid_rect.center().x, bid_rect.top() + TAG_H * 1.5 - 2.0);
-        f.axis_painter.text(line2, Align2::CENTER_CENTER, c, font, theme::TEXT_ON_ACCENT);
-    }
 }
 
-/// The crosshair (snapped to the bar under the pointer) with its price and time tags; returns
-/// the bar under it, if it is a loaded bar.
-fn crosshair(f: &ChartFrame, painter: &egui::Painter) -> Option<usize> {
-    let p = f.hover?;
-    let slot = f.index_at(p.x).round() as isize;
+/// The ask tag and the last-price tag with the countdown to the bar's close under the price
+/// (design "Last price tag"), into the axis column; the last price barely moves for others.
+fn price_tags(f: &ChartFrame) {
+    let Some(last) = f.bars.last() else { return };
+    let bid = f.snap.tick.as_ref().map_or(last.close, |t| t.bid);
+    if let Some(t) = &f.snap.tick {
+        f.labels.axis_tag(AxisTag { weight: WEIGHT_PRICE / 2.0, ..AxisTag::new(f.y(t.ask), theme::fmt_price(t.ask), theme::UP, theme::TEXT_ON_ACCENT) });
+    }
+    let countdown = ticks::bar_countdown(last.time, f.bar_secs, chrono::Utc::now().timestamp());
+    f.labels.axis_tag(AxisTag {
+        second: countdown,
+        weight: WEIGHT_PRICE,
+        ..AxisTag::new(f.y(bid), theme::fmt_price(bid), theme::GOLD, theme::TEXT_ON_ACCENT)
+    });
+}
+
+/// The crosshair's slot under the pointer, and the loaded bar there (if it is one).
+fn crosshair_slot(f: &ChartFrame) -> Option<isize> {
+    f.hover.map(|p| f.index_at(p.x).round() as isize)
+}
+
+fn crosshair_bar(f: &ChartFrame) -> Option<usize> {
+    crosshair_slot(f).filter(|s| *s >= 0 && (*s as usize) < f.bars.len()).map(|s| s as usize)
+}
+
+/// The crosshair's lines (snapped to the bar under the pointer), under every tag and label.
+fn crosshair_lines(f: &ChartFrame) {
+    let (Some(p), Some(slot)) = (f.hover, crosshair_slot(f)) else { return };
     let x = f.x(slot as f32).round() + 0.5;
     let color = theme::TEXT_MUTED.gamma_multiply(0.7);
     let mut y = f.plot.top();
@@ -536,7 +545,13 @@ fn crosshair(f: &ChartFrame, painter: &egui::Painter) -> Option<usize> {
         y += 8.0;
     }
     dashed_hline(f, p.y, 4.0, 4.0, color);
-    f.axis_tag(p.y, &theme::fmt_price(f.price_at(p.y)), theme::BG_RAISED, theme::TEXT);
+}
+
+/// The crosshair's price tag (into the axis column, held at the pointer) and its time tag.
+fn crosshair_tags(f: &ChartFrame, painter: &egui::Painter) {
+    let (Some(p), Some(slot)) = (f.hover, crosshair_slot(f)) else { return };
+    f.labels.axis_tag(AxisTag { weight: WEIGHT_POINTER, ..AxisTag::new(p.y, theme::fmt_price(f.price_at(p.y)), theme::BG_RAISED, theme::TEXT) });
+    let x = f.x(slot as f32).round() + 0.5;
     let text = ticks::crosshair_label(f.time_of_index(slot), f.tz_offset_secs, f.bar_secs);
     let font = theme::font_numbers(theme::FONT_SMALL);
     let w = painter.layout_no_wrap(text.clone(), font.clone(), theme::TEXT).size().x + 16.0;
@@ -545,13 +560,15 @@ fn crosshair(f: &ChartFrame, painter: &egui::Painter) -> Option<usize> {
     let time_painter = painter.with_clip_rect(f.time_axis);
     time_painter.rect_filled(tag, CornerRadius::same(3), theme::BG_RAISED);
     time_painter.text(tag.center(), Align2::CENTER_CENTER, text, font, theme::TEXT);
-    (slot >= 0 && (slot as usize) < f.bars.len()).then_some(slot as usize)
 }
+
+/// One HUD cell: label, value, colour, and the widest value it may hold (its fixed width).
+type HudCell = (&'static str, String, Color32, &'static str);
 
 /// The top-left readout for bar `i`: symbol and timeframe, O H L C, change and %, volume, and
 /// the EMA values when they are shown. Every value sits in a fixed-width cell, so nothing
-/// shifts as the pointer moves.
-fn hud(f: &ChartFrame, i: usize) {
+/// shifts as the pointer moves (and the HUD's place can be reserved before it is painted).
+fn hud_cells(f: &ChartFrame, i: usize) -> Vec<HudCell> {
     let b = f.bars.get(i);
     let prev_close = if i > 0 { f.bars.get(i - 1).close } else { b.open };
     let change = b.close - prev_close;
@@ -565,7 +582,7 @@ fn hud(f: &ChartFrame, i: usize) {
         theme::TEXT_SECONDARY
     };
     const PRICE: &str = "99,999.99";
-    let mut cells: Vec<(&str, String, Color32, &str)> = vec![
+    let mut cells: Vec<HudCell> = vec![
         ("O", theme::fmt_price(b.open), dir, PRICE),
         ("H", theme::fmt_price(b.high), dir, PRICE),
         ("L", theme::fmt_price(b.low), dir, PRICE),
@@ -577,30 +594,45 @@ fn hud(f: &ChartFrame, i: usize) {
         cells.push(("EMA 20", theme::fmt_price(f.ema20[i]), theme::EMA20, PRICE));
         cells.push(("EMA 50", theme::fmt_price(f.ema50[i]), theme::EMA50, PRICE));
     }
-    let painter = &f.painter;
-    let numbers = theme::font_numbers(theme::FONT_SMALL);
-    let label_font = theme::font(theme::FONT_SMALL);
-    let width = |text: &str, font: &egui::FontId| painter.layout_no_wrap(text.to_string(), font.clone(), theme::TEXT).size().x;
-    let title = format!("{} · {}", f.snap.config.symbol, tf_label(f.tf));
-    let title_font = theme::font_semibold(theme::FONT_SMALL);
-    let mut total = width(&title, &title_font) + theme::SPACE_M;
-    for (label, _, _, template) in &cells {
-        let label_w = if label.is_empty() { 0.0 } else { width(label, &label_font) + theme::SPACE_XS };
-        total += label_w + width(template, &numbers) + theme::SPACE_M;
+    cells
+}
+
+fn hud_title(f: &ChartFrame) -> String {
+    format!("{} · {}", f.snap.config.symbol, tf_label(f.tf))
+}
+
+fn text_width(f: &ChartFrame, text: &str, font: &egui::FontId) -> f32 {
+    f.painter.layout_no_wrap(text.to_string(), font.clone(), theme::TEXT).size().x
+}
+
+/// Where the HUD sits.
+fn hud_rect(f: &ChartFrame, cells: &[HudCell]) -> Rect {
+    let (numbers, label_font, title_font) = (theme::font_numbers(theme::FONT_SMALL), theme::font(theme::FONT_SMALL), theme::font_semibold(theme::FONT_SMALL));
+    let mut total = text_width(f, &hud_title(f), &title_font) + theme::SPACE_M;
+    for (label, _, _, template) in cells {
+        let label_w = if label.is_empty() { 0.0 } else { text_width(f, label, &label_font) + theme::SPACE_XS };
+        total += label_w + text_width(f, template, &numbers) + theme::SPACE_M;
     }
-    let bg = Rect::from_min_size(f.plot.min + Vec2::new(theme::SPACE_S, theme::SPACE_S), Vec2::new(total + theme::SPACE_S, 22.0));
+    Rect::from_min_size(f.plot.min + Vec2::new(theme::SPACE_S, theme::SPACE_S), Vec2::new(total + theme::SPACE_S, 22.0))
+}
+
+fn paint_hud(f: &ChartFrame, cells: &[HudCell]) {
+    let painter = &f.painter;
+    let (numbers, label_font, title_font) = (theme::font_numbers(theme::FONT_SMALL), theme::font(theme::FONT_SMALL), theme::font_semibold(theme::FONT_SMALL));
+    let bg = hud_rect(f, cells);
     painter.rect_filled(bg, CornerRadius::same(4), theme::BG_BASE.gamma_multiply(0.85));
     let y = bg.center().y;
     let mut x = bg.left() + theme::SPACE_S;
+    let title = hud_title(f);
     painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, &title, title_font.clone(), theme::TEXT);
-    x += width(&title, &title_font) + theme::SPACE_M;
+    x += text_width(f, &title, &title_font) + theme::SPACE_M;
     for (label, value, color, template) in cells {
         if !label.is_empty() {
-            painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, label, label_font.clone(), theme::TEXT_MUTED);
-            x += width(label, &label_font) + theme::SPACE_XS;
+            painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, *label, label_font.clone(), theme::TEXT_MUTED);
+            x += text_width(f, label, &label_font) + theme::SPACE_XS;
         }
-        painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, value, numbers.clone(), color);
-        x += width(template, &numbers) + theme::SPACE_M;
+        painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, value, numbers.clone(), *color);
+        x += text_width(f, template, &numbers) + theme::SPACE_M;
     }
 }
 

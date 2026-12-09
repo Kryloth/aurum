@@ -25,6 +25,11 @@ pub fn hline(f: &ChartFrame, y: f32, style: Style, width: f32, color: Color32) {
     }
 }
 
+/// The size of `label`'s backing for `text`.
+pub fn label_size(painter: &Painter, text: &str) -> Vec2 {
+    painter.layout_no_wrap(text.to_string(), theme::font_numbers(theme::FONT_SMALL), theme::TEXT).size() + Vec2::new(8.0, 2.0)
+}
+
 /// Text on a rounded dark backing, anchored at `pos` by `align`; returns the backing's rect.
 pub fn label(painter: &Painter, pos: Pos2, align: Align2, text: &str, color: Color32) -> Rect {
     let galley = painter.layout_no_wrap(text.to_string(), theme::font_numbers(theme::FONT_SMALL), color);

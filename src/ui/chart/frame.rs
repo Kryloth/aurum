@@ -6,8 +6,10 @@
 //!   UTC time (inside a bar, in a gap, or in the future slots), `time_of_index(i)`, and
 //!   `y(price)` / `price_at(y)`.
 //! - Data: `bars` (loaded bars plus the live forming bar), `snap`, `overlays`, the EMA series.
-//! - Painters: `painter` clipped to the plot, `axis_painter` clipped to the price axis, and
-//!   `axis_tag` for a price tag on the axis.
+//! - Painters: `painter` clipped to the plot, `axis_painter` clipped to the price axis.
+//! - Labels: `labels`, the frame's board (`chart::labels`). An in-plot label takes a free place
+//!   from it (`place`, `place_along`) instead of painting where it likes; `axis_tag` adds a
+//!   price tag to the axis column, which the chart stacks and paints at the end.
 //! - Pointer: `hover` is the pointer over the plot. An overlay that takes input registers its
 //!   own `ui.interact(..)` rect after the chart registered its own (that is, from the overlay
 //!   pass in `render_chart`); egui gives the later widget the pointer, so the chart does not
@@ -17,10 +19,10 @@ use crate::candles::LiveBar;
 use crate::config::ChartOverlays;
 use crate::db::Candle;
 use crate::engine::LiveSnapshot;
+use crate::ui::chart::labels::{AxisTag, Labels};
 use crate::ui::chart::overlays::{ChartFocus, ChartSpan, OrderPreview};
 use crate::ui::chart::scale::{PriceMap, TimeScale};
-use crate::ui::theme;
-use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Vec2};
+use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
 /// The loaded bars with the live forming bar applied, without copying them.
 pub struct BarView<'a> {
@@ -132,6 +134,8 @@ pub struct ChartFrame<'a> {
     pub painter: Painter,
     /// Clipped to the price axis.
     pub axis_painter: Painter,
+    /// Where this frame's labels and tags go, so none covers another.
+    pub labels: Labels,
 }
 
 impl ChartFrame<'_> {
@@ -179,13 +183,10 @@ impl ChartFrame<'_> {
         self.x(self.bars.position_of_time(t, self.bar_secs))
     }
 
-    /// A price tag on the axis at `y` (clamped inside the axis), like the last-price tag.
-    /// Returns the tag's rect so callers can stack tags.
-    pub fn axis_tag(&self, y: f32, text: &str, bg: Color32, fg: Color32) -> Rect {
-        let rect = tag_rect(self.price_axis, y, TAG_H);
-        self.axis_painter.rect_filled(rect, CornerRadius::same(3), bg);
-        self.axis_painter.text(rect.center(), Align2::CENTER_CENTER, text, theme::font_numbers(theme::FONT_SMALL), fg);
-        rect
+    /// A price tag on the axis for the price at `y`. It joins the axis column, which keeps
+    /// every tag clear of the others and is painted over the grid's price labels.
+    pub fn axis_tag(&self, y: f32, text: &str, bg: Color32, fg: Color32) {
+        self.labels.axis_tag(AxisTag::new(y, text.to_string(), bg, fg));
     }
 }
 
@@ -254,6 +255,7 @@ mod tests {
             ema50: &[],
             painter: painter.clone(),
             axis_painter: painter,
+            labels: Labels::default(),
         };
         // Bar 0 is centred at 965: its period spans 960..970.
         assert_eq!(f.x(0.0), 965.0);

@@ -106,7 +106,31 @@ pub fn paint_shade(f: &ChartFrame) {
     f.painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, f.plot.y_range()), 0.0, tint.gamma_multiply(0.13));
 }
 
-/// Over the candles: the edges, the channel, the waves, the AVG arrow and their labels.
+/// Where the fit is drawn: the AVG line from `a` to `b` and the wave legs with their moves.
+struct Geometry {
+    fit: DayFit,
+    a: Pos2,
+    b: Pos2,
+    legs: Vec<(Pos2, Pos2, f64)>,
+}
+
+fn geometry(f: &ChartFrame, s: &Shaded) -> Option<Geometry> {
+    let fit = s.fit.clone()?;
+    let at = |t: i64, p: f64| Pos2::new(bar_x(f, t), f.y(p));
+    let (a, b) = (at(fit.t0, fit.p0), at(fit.t1, fit.p1));
+    if (b - a).length() < 8.0 {
+        return None;
+    }
+    let legs = fit
+        .waves
+        .iter()
+        .map(|w| (at(w.t0, w.p0), at(w.t1, w.p1), w.change()))
+        .filter(|(p, q, _)| (*q - *p).length() >= 10.0)
+        .collect();
+    Some(Geometry { fit, a, b, legs })
+}
+
+/// The lines pass: the span's edges, the channel, the waves and the AVG arrow.
 pub fn paint_fit(f: &ChartFrame) {
     let Some(s) = shaded(f) else { return };
     let edge = Stroke::new(1.0_f32, if s.up { theme::UP } else { theme::DOWN }.gamma_multiply(0.9));
@@ -116,46 +140,42 @@ pub fn paint_fit(f: &ChartFrame) {
             f.painter.vline(x.round() + 0.5, f.plot.y_range(), edge);
         }
     }
-    let Some(fit) = s.fit else { return };
+    let Some(g) = geometry(f, &s) else { return };
+    let fit = &g.fit;
     let at = |t: i64, p: f64| Pos2::new(bar_x(f, t), f.y(p));
-    let (a, b) = (at(fit.t0, fit.p0), at(fit.t1, fit.p1));
-    if (b - a).length() < 8.0 {
-        return;
-    }
     let channel = Stroke::new(1.25_f32, theme::GOLD.gamma_multiply(0.8));
     for off in [fit.upper, fit.lower] {
         f.painter.line_segment([at(fit.t0, fit.p0 + off), at(fit.t1, fit.p1 + off)], channel);
     }
-    let legs: Vec<(Pos2, Pos2, f64)> = fit
-        .waves
-        .iter()
-        .map(|w| (at(w.t0, w.p0), at(w.t1, w.p1), w.change()))
-        .filter(|(p, q, _)| (*q - *p).length() >= 10.0)
-        .collect();
-    for (p, q, change) in &legs {
+    for (p, q, change) in &g.legs {
         let c = if *change >= 0.0 { theme::UP } else { theme::DOWN };
         draw::fat_arrow(&f.painter, *p, *q, c.gamma_multiply(0.62), theme::mix(c, theme::TEXT, 0.35));
     }
-    draw::thin_arrow(&f.painter, a, b, 1.5, theme::GOLD);
+    draw::thin_arrow(&f.painter, g.a, g.b, 1.5, theme::GOLD);
+}
 
-    // Labels, biggest first; one that would overlap a placed label is left out.
-    let mut taken: Vec<Rect> = Vec::new();
-    let mut place = |pos: Pos2, align: Align2, text: &str, color: Color32| {
-        let galley = f.painter.layout_no_wrap(text.to_string(), theme::font_numbers(theme::FONT_SMALL), color);
+/// The labels pass: Start, Now (or End), AVG and each wave's move, biggest first. Each takes
+/// its place, or the nearest free one above or below it, or is left out.
+pub fn paint_fit_labels(f: &ChartFrame) {
+    let Some(s) = shaded(f) else { return };
+    let Some(g) = geometry(f, &s) else { return };
+    let place = |pos: Pos2, align: Align2, text: &str, color: Color32| {
+        let rect = align.anchor_size(pos, draw::label_size(&f.painter, text));
         // Kept whole inside the plot.
-        let rect = align.anchor_size(pos, galley.size() + Vec2::new(8.0, 2.0));
         let inner = f.plot.shrink(4.0);
-        let shift = Vec2::new(
-            (inner.left() - rect.left()).max(0.0) + (inner.right() - rect.right()).min(0.0),
-            (inner.top() - rect.top()).max(0.0) + (inner.bottom() - rect.bottom()).min(0.0),
-        );
-        let rect = rect.translate(shift);
-        if taken.iter().any(|r| r.intersects(rect)) {
-            return;
+        let inside = |r: Rect| {
+            r.translate(Vec2::new(
+                (inner.left() - r.left()).max(0.0) + (inner.right() - r.right()).min(0.0),
+                (inner.top() - r.top()).max(0.0) + (inner.bottom() - r.bottom()).min(0.0),
+            ))
+        };
+        let step = rect.height() + 2.0;
+        let candidates = [0.0, -1.0, 1.0, -2.0, 2.0].map(|k| inside(rect.translate(Vec2::new(0.0, k * step))));
+        if let Some(rect) = f.labels.place(candidates) {
+            draw::label(&f.painter, rect.min, Align2::LEFT_TOP, text, color);
         }
-        taken.push(rect);
-        draw::label(&f.painter, rect.min, Align2::LEFT_TOP, text, color);
     };
+    let (a, b, fit) = (g.a, g.b, &g.fit);
     // Perpendicular to the AVG line, on its upper side.
     let dir = (b - a).normalized();
     let mut normal = Vec2::new(-dir.y, dir.x);
@@ -168,7 +188,7 @@ pub fn paint_fit(f: &ChartFrame) {
     let end_word = if s.span.live { "Now" } else { "End" };
     place(b + dir * 16.0 + normal * 14.0, Align2::LEFT_CENTER, &format!("{end_word} {}", theme::fmt_money(fit.end_price)), end_c);
     place(a + (b - a) * 0.5 + normal * 14.0, Align2::CENTER_CENTER, "AVG", theme::GOLD);
-    let mut by_size = legs.clone();
+    let mut by_size = g.legs.clone();
     by_size.sort_by(|x, y| y.2.abs().total_cmp(&x.2.abs()));
     for (p, q, change) in by_size {
         let d = (q - p).normalized();
@@ -194,7 +214,7 @@ struct CardLayout {
 }
 
 fn card_layout(f: &ChartFrame, loaded: bool) -> CardLayout {
-    let h = if loaded { CARD_PAD * 2.0 + 22.0 + 28.0 + ROW_H * 4.0 + 22.0 } else { CARD_PAD * 2.0 + 22.0 + ROW_H };
+    let h = if loaded { CARD_PAD * 2.0 + 22.0 + 28.0 + ROW_H * 5.0 + 22.0 } else { CARD_PAD * 2.0 + 22.0 + ROW_H };
     let rect = Rect::from_min_size(f.plot.left_top() + Vec2::new(theme::SPACE_S, BELOW_CAPTIONS), Vec2::new(CARD_W, h));
     let close = Rect::from_min_size(Pos2::new(rect.right() - CARD_PAD - 20.0, rect.top() + CARD_PAD), Vec2::splat(20.0));
     let rows_top = rect.top() + CARD_PAD + 22.0 + 28.0;
@@ -202,10 +222,12 @@ fn card_layout(f: &ChartFrame, loaded: bool) -> CardLayout {
     CardLayout { rect, close, avg_row }
 }
 
-/// The readout card at the top left, under the session captions.
+/// Furniture, before any label: the readout card at the top left, under the session captions
+/// (its place is reserved).
 pub fn paint_readout(f: &ChartFrame) {
     let Some(s) = shaded(f) else { return };
     let l = card_layout(f, s.fit.is_some());
+    f.labels.reserve(l.rect);
     let p = &f.painter;
     p.rect(l.rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD.gamma_multiply(0.96), Stroke::new(1.0_f32, theme::BORDER), egui::StrokeKind::Inside);
     let left = l.rect.left() + CARD_PAD;
@@ -237,22 +259,23 @@ pub fn paint_readout(f: &ChartFrame) {
     );
     y += 28.0;
     let avg_name = format!("Avg {} candle move", tf_label(f.tf));
+    // The candle count has a row of its own, so a 4- or 5-digit count never crowds the footer.
     let rows = [
         ("Start price", theme::fmt_money(fit.start_price)),
         (if s.span.live { "Price now" } else { "End price" }, theme::fmt_money(fit.end_price)),
         (avg_name.as_str(), theme::fmt_money(fit.avg_range)),
         ("High to low", theme::fmt_money(fit.high - fit.low)),
+        ("Candles", theme::fmt_count(fit.candles as i64)),
     ];
     for (name, value) in rows {
         p.text(Pos2::new(left, y + ROW_H * 0.5), Align2::LEFT_CENTER, name, theme::font(theme::FONT_BODY), theme::TEXT_SECONDARY);
         p.text(Pos2::new(right, y + ROW_H * 0.5), Align2::RIGHT_CENTER, value, theme::font_numbers(theme::FONT_BODY), theme::TEXT);
         y += ROW_H;
     }
-    let candles = if fit.candles == 1 { "1 candle".to_string() } else { format!("{} candles", theme::fmt_count(fit.candles as i64)) };
     p.text(
         Pos2::new(left, y + 11.0),
         Align2::LEFT_CENTER,
-        format!("High {} · low {} · {candles}", theme::fmt_money(fit.high), theme::fmt_money(fit.low)),
+        format!("High {} · low {}", theme::fmt_money(fit.high), theme::fmt_money(fit.low)),
         theme::font(theme::FONT_SMALL),
         theme::TEXT_MUTED,
     );
