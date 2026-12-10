@@ -197,7 +197,9 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
     let tint = if state.side_buy { theme::UP } else { theme::DOWN };
     ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, tint.gamma_multiply(0.45)), StrokeKind::Inside);
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(theme::CARD_PADDING as f32)));
-    body.set_clip_rect(rect);
+    // Narrowed, never widened: inside a scrolled tab the ticket must not draw or take clicks
+    // outside the tab's own clip.
+    body.shrink_clip_rect(rect);
     let go = ticket_body(&mut body, engine, snap, state);
 
     let guard_open = snap.guard.as_ref().is_none_or(|g| g.can_trade);
@@ -217,7 +219,6 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
     let value_per_lot = spec.map(|s| s.value_per_lot);
     let tick = spec.map_or(0.01, |s| s.tick_size);
     let cap = snap.guard.as_ref().map_or(snap.config.discipline.max_order_lots, |g| g.effective_rules.max_order_lots).get();
-    let max = spec.map_or(f64::INFINITY, |s| s.volume_max);
     let quote = snap.tick.as_ref().map(|t| (Price::new(t.bid), Price::new(t.ask)));
     let guard_open = snap.guard.as_ref().is_none_or(|g| g.can_trade);
     let mut go_rect = egui::Rect::NOTHING;
@@ -298,7 +299,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
 
         // Lots the broker and the guard would take: inside the broker's minimum and maximum and
         // today's per-order cap (D3.2); anything else gives no plan, so nothing to send.
-        let lots = state.order_lots(step).filter(|l| l.get() >= min - 1e-9 && l.get() <= max.min(cap) + 1e-9);
+        let lots = state.sendable_lots(snap);
         let target = state.amount(Level::Target);
         let stop = state.amount(Level::Stop);
         let plan = match (lots, quote, value_per_lot) {
@@ -336,8 +337,8 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
                 let count = state.count;
                 // One order again after each send (D3.3).
                 (state.count, state.count_any) = (1, false);
-                let now = chrono::Utc::now().timestamp();
-                state.sent_at = Some(now);
+                // Milliseconds, so a second send in the same second shows its own result.
+                state.sent_at = Some(chrono::Utc::now().timestamp_millis());
                 // A refusal before sending (the guard, demo mode) comes back here; a send's fills
                 // or error come back as the engine's `last_order`.
                 state.send_error = engine.place_orders(side, l, target, stop, count).err();
@@ -348,7 +349,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
 
     // The note line, two lines at most: the last send's result, else a hint.
     let sent = state.sent_at;
-    let result = snap.last_order.as_ref().filter(|o| sent.is_some_and(|t| o.at_utc >= t)).map(result_note);
+    let result = snap.last_order.as_ref().filter(|o| sent.is_some_and(|t| o.at_ms >= t)).map(result_note);
     let (text, color) = match (result, &state.send_error) {
         (Some((text, error)), _) => (text, if error { theme::DOWN } else { theme::TEXT_SECONDARY }),
         (None, Some(e)) if sent.is_some() => (e.clone(), theme::DOWN),
@@ -356,8 +357,9 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
     };
     let (note, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NOTE_H), Sense::hover());
     let mut note_ui = ui.new_child(egui::UiBuilder::new().max_rect(note));
-    note_ui.set_clip_rect(note.intersect(ui.clip_rect()));
-    note_ui.label(RichText::new(text).size(theme::FONT_SMALL).color(color));
+    note_ui.shrink_clip_rect(note);
+    // Two lines show; the whole text (a long bridge error ends with what to do) is on hover.
+    note_ui.label(RichText::new(&text).size(theme::FONT_SMALL).color(color)).on_hover_text(&text);
     go_rect
 }
 
@@ -535,7 +537,7 @@ mod tests {
     }
 
     fn outcome(fills: Vec<crate::engine::Fill>, error: Option<&str>, want: usize) -> OrderOutcome {
-        OrderOutcome { fills, error: error.map(str::to_string), want, use_profit: true, use_loss: true, at_utc: 0 }
+        OrderOutcome { fills, error: error.map(str::to_string), want, use_profit: true, use_loss: true, at_ms: 0 }
     }
 
     #[test]
@@ -569,6 +571,20 @@ mod tests {
             assert_eq!(state.sent_at.is_some(), armed, "armed = {armed}");
             assert_eq!(state.send_error.is_some(), armed);
         }
+    }
+
+    #[test]
+    fn go_sends_nothing_while_the_guard_is_locked() {
+        use crate::demo::{self, DemoState};
+        use crate::ui::test_support::Harness;
+        let now = chrono::Utc::now().timestamp();
+        let engine = Engine::demo(demo::snapshot(DemoState::Locked, now), demo::candle_store(now));
+        let snap = engine.state.read().clone();
+        assert!(!snap.guard.as_ref().unwrap().can_trade);
+        let mut state = CockpitState { ticket_armed: true, ..CockpitState::default() };
+        let mut h = Harness::new(Vec2::new(420.0, 700.0));
+        h.click_after(|ui| render(ui, &engine, &snap, &mut state).go.center());
+        assert_eq!(state.sent_at, None, "the overlay and the disabled button keep the click from Go");
     }
 
     #[test]

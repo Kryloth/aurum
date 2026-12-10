@@ -69,7 +69,8 @@ pub struct OrderOutcome {
     pub want: usize,
     pub use_profit: bool,
     pub use_loss: bool,
-    pub at_utc: i64,
+    /// When it came back, in milliseconds.
+    pub at_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -901,7 +902,7 @@ impl Engine {
                 eff_max_batch.get(),
             );
             let (use_profit, use_loss) = (profit.is_some(), loss.is_some());
-            let outcome = |fills: Vec<Fill>, error: Option<String>| OrderOutcome { fills, error, want: count, use_profit, use_loss, at_utc: Utc::now().timestamp() };
+            let outcome = |fills: Vec<Fill>, error: Option<String>| OrderOutcome { fills, error, want: count, use_profit, use_loss, at_ms: Utc::now().timestamp_millis() };
             {
                 let mut st = me.state.write();
                 st.busy_trade = false;

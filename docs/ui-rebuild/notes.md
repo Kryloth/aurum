@@ -677,3 +677,25 @@ Plan: `phase-5-plan.md`. Built by Eurielle part by part, a fresh review after ea
   today too. The live app (`gold-mcp`, a817b51) still has the old sum until this branch is merged.
 - Non-USD account figures ("2,542.10 EUR") are wider than a 76 px account cell and will clip.
 - The Open cell names its count in the label ("Open 3") so the floating total fits under it.
+
+## Phase 6
+
+Plan: `phase-6-plan.md`. Built by Eurielle part by part, a fresh review after each.
+
+### Where things live
+
+- `src/ui/ticket.rs`: the order ticket. Pure parts: `ticket_plan` (entry at the ask for a buy,
+  the bid for a sell; each band's level from `order_math::level_for_amount`, its amount from the
+  snapped level; spread cost and value per $1 for every order together), `go_label`,
+  `note_hint`, `band_text`, `result_note` (the old ticket's D3.9 texts), `can_send`. The card has
+  a fixed height (`TICKET_H`) and a fixed two-line note room; its clip is narrowed, never
+  widened, so it cannot draw or take clicks outside a scrolled tab.
+- `CockpitState`: `sendable_lots(snap)` (snapped, inside the broker's minimum and maximum and
+  today's per-order cap; the chart preview uses it too), `band_on`, `set_band` (turning the stop
+  on starts it at the profit amount), `amount`, `set_amount_value` (a step turns its band on),
+  `count_any`, `sent_at` (ms), `send_error`.
+- Engine: `LiveSnapshot.last_order: Option<OrderOutcome>` (`fills: Vec<Fill>`, `error`, `want`,
+  the bands asked for, `at_ms`), written when a send comes back, kept until the next send. This
+  is recorded inside `place_orders`; the call to the bridge is unchanged (a deliberate addition).
+- `widgets::StepUnit::Count` and `StepRule::count()` (1-20) for "Any".
+- `--demo-open ticket-many`: the ticket armed with Any and 7 orders, for screenshots.

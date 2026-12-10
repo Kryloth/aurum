@@ -287,8 +287,7 @@ impl Shell {
     /// when the ticket would refuse them), so the preview's levels are the order's real ones.
     fn order_preview(&self, snap: &LiveSnapshot) -> Option<OrderPreview> {
         let c = &self.cockpit;
-        let step = snap.desk.as_ref().and_then(|d| d.spec.as_ref()).map_or(0.01, |s| s.volume_step);
-        let lots = c.order_lots(step)?;
+        let lots = c.sendable_lots(snap)?;
         c.ticket_armed.then(|| OrderPreview {
             buy: c.side_buy,
             lots,

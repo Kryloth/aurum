@@ -70,7 +70,7 @@ pub struct CockpitState {
     pub count: usize,
     /// "Any": the order count comes from its own stepper (1-20, D3.3).
     pub count_any: bool,
-    /// When Go last sent, so the note line shows that send's result.
+    /// When Go last sent (milliseconds), so the note line shows that send's result.
     pub sent_at: Option<i64>,
     /// Why the last send was refused before it left (the guard, demo mode).
     pub send_error: Option<String>,
@@ -178,6 +178,16 @@ impl CockpitState {
             .then(|| (((raw / volume_step) + 0.5).floor() * volume_step * 1e8).round() / 1e8)
             .filter(|v| *v > 0.0)
             .map(Lots::new)
+    }
+
+    /// The lots the ticket would send: snapped to the broker's step, and inside the broker's
+    /// minimum and maximum and today's per-order cap (D3.2); `None` otherwise. The chart's preview
+    /// uses the same figure.
+    pub fn sendable_lots(&self, snap: &LiveSnapshot) -> Option<Lots> {
+        let spec = snap.desk.as_ref().and_then(|d| d.spec.as_ref());
+        let (step, min, max) = spec.map_or((0.01, 0.01, f64::INFINITY), |s| (s.volume_step, s.volume_min, s.volume_max));
+        let cap = snap.guard.as_ref().map_or(snap.config.discipline.max_order_lots, |g| g.effective_rules.max_order_lots).get();
+        self.order_lots(step).filter(|l| l.get() >= min - 1e-9 && l.get() <= max.min(cap) + 1e-9)
     }
 
     /// Brings the shared settings draft in line with the live config (call every frame).
