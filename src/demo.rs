@@ -649,7 +649,7 @@ mod tests {
         let engine = engine(DemoState::Normal, NOW);
         let refused = Err(crate::engine::DEMO_REFUSAL.to_string());
         assert_eq!(engine.place_orders("buy".into(), Lots::new(0.05), Some(Dollars::new(5.0)), Some(Dollars::new(35.0)), 1), refused);
-        assert_eq!(engine.close_tickets(vec![51_000_100]), refused);
+        assert_eq!(engine.close_tickets(vec![51_000_100], crate::engine::CloseJob::All), refused);
         assert_eq!(engine.move_to_breakeven(51_000_100, Price::new(3768.2), "buy".into()), refused);
         assert_eq!(engine.set_positions_sltp(vec![51_000_100], Some(Price::new(3760.0)), None), refused);
         assert_eq!(engine.lock_for_today(None), refused);

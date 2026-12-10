@@ -4,14 +4,14 @@
 use crate::config::ConfigDraft;
 use crate::discipline::GuardStateKind;
 use crate::engine::{Engine, LiveSnapshot};
-use crate::model::{AccountTrade, Dollars, Lots, Price};
+use crate::model::{Dollars, Lots};
 use crate::sound::{self, SoundKind};
-use crate::order_math::{amount_at, Level};
+use crate::order_math::Level;
 use crate::ui::chart::ChartFocus;
 use crate::ui::theme;
 use crate::ui::widgets::{self, card_frame, tinted_frame};
 use chrono::{FixedOffset, TimeZone, Utc};
-use egui::{Align2, Color32, Id, Pos2, RichText, Stroke, Vec2};
+use egui::{Align2, Color32, Pos2, RichText, Stroke, Vec2};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -82,6 +82,8 @@ pub struct CockpitState {
     /// The one settings draft the Guard and Settings tabs share (re-synced every frame).
     pub draft: Option<ConfigDraft>,
     pub confirm_done_day: Option<Instant>,
+    /// The close request sent last and when (ms): its button shows that it is running.
+    pub closing: Option<(crate::engine::CloseJob, i64)>,
 }
 
 impl Default for CockpitState {
@@ -104,6 +106,7 @@ impl Default for CockpitState {
             override_err: None,
             draft: None,
             confirm_done_day: None,
+            closing: None,
         }
     }
 }
@@ -208,22 +211,6 @@ fn drag_typed<'a, T: Copy>(value: &'a mut T, get: fn(T) -> f64, make: fn(f64) ->
     })
 }
 
-fn live_pos_profit(p: &AccountTrade, snap: &LiveSnapshot) -> f64 {
-    let Some(ref tick) = snap.tick else {
-        return p.profit.unwrap_or(0.0);
-    };
-    let Some(ref desk) = snap.desk else {
-        return p.profit.unwrap_or(0.0);
-    };
-    if p.symbol != desk.symbol {
-        return p.profit.unwrap_or(0.0);
-    }
-    let per = desk.spec.as_ref().map(|s| s.value_per_lot).unwrap_or(100.0);
-    let sell = p.side.starts_with("sell");
-    let px = Price::new(if sell { tick.ask } else { tick.bid });
-    amount_at(!sell, p.volume, p.price, px, per).round_cents().get()
-}
-
 /// The body of the right panel's active tab. The shell draws the tab bar and scrolls this
 /// inside a fixed slot.
 /// `focus` is the chart's selection: History rows set it (C2.23).
@@ -240,227 +227,6 @@ pub fn render_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, 
 
 fn render_trade_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) {
     crate::ui::trade::render(ui, engine, snap, state, chrono::Utc::now().timestamp());
-}
-
-/// The Orders dock's body: open positions with closing and stop controls (as they were in the
-/// Trade tab; Phase 6 rebuilds the rows).
-/// The Orders dock's body. A click on a row selects that order on the chart (C2.21), again
-/// clears it.
-pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState, focus: &mut Option<ChartFocus>) {
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let positions = snap
-            .desk
-            .as_ref()
-            .map(|d| d.positions.clone())
-            .unwrap_or_default();
-        let floating: f64 = positions.iter().map(|p| live_pos_profit(p, snap) + p.swap).sum();
-        let equity = snap
-            .desk
-            .as_ref()
-            .and_then(|d| d.account.as_ref())
-            .map(|a| a.equity)
-            .unwrap_or(0.0);
-
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("OPEN POSITIONS ({})", positions.len()))
-                    .strong()
-                    .size(theme::FONT_SMALL)
-                    .color(theme::TEXT),
-            );
-            if !positions.is_empty() {
-                let fcol = if floating >= 0.0 { theme::UP } else { theme::DOWN };
-                let pct = if equity > 0.0 {
-                    format!(" ({:+.1}%)", floating / equity * 100.0)
-                } else {
-                    String::new()
-                };
-                ui.label(
-                    RichText::new(format!("{}{pct}", theme::fmt_signed_money(floating)))
-                        .monospace()
-                        .strong()
-                        .size(theme::FONT_SMALL)
-                        .color(fcol),
-                );
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let lbl = if state.close_unlocked { "CLOSE LIVE" } else { "LOCKED" };
-                let b = egui::Button::new(
-                    RichText::new(lbl)
-                        .size(theme::FONT_SMALL)
-                        .strong()
-                        .color(if state.close_unlocked { Color32::WHITE } else { theme::TEXT_MUTED }),
-                )
-                .fill(if state.close_unlocked { theme::DOWN } else { theme::BG_RAISED });
-                if ui.add(b).clicked() {
-                    state.close_unlocked = !state.close_unlocked;
-                }
-            });
-        });
-
-        // Batch Close Buttons (400ms anti-double-click confirm!)
-        if !positions.is_empty() {
-            ui.add_space(4.0);
-            let losers: Vec<i64> = positions
-                .iter()
-                .filter(|p| live_pos_profit(p, snap) + p.swap < 0.0)
-                .map(|p| p.ticket)
-                .collect();
-            let winners: Vec<i64> = positions
-                .iter()
-                .filter(|p| live_pos_profit(p, snap) + p.swap > 0.0)
-                .map(|p| p.ticket)
-                .collect();
-            let all_tkts: Vec<i64> = positions.iter().map(|p| p.ticket).collect();
-
-            let can_close = state.close_unlocked && !snap.busy_trade;
-            ui.horizontal(|ui| {
-                let (n_losers, n_winners, n_all) = (losers.len(), winners.len(), all_tkts.len());
-                if widgets::two_step_button(ui, Id::new("batch_losers"), can_close && n_losers > 0, |armed| {
-                    egui::Button::new(if armed { "Confirm?".to_string() } else { format!("Close losers ({n_losers})") })
-                }) {
-                    let _ = engine.close_tickets(losers);
-                }
-                if widgets::two_step_button(ui, Id::new("batch_winners"), can_close && n_winners > 0, |armed| {
-                    egui::Button::new(if armed { "Confirm?".to_string() } else { format!("Close winners ({n_winners})") })
-                }) {
-                    let _ = engine.close_tickets(winners);
-                }
-                if widgets::two_step_button(ui, Id::new("batch_all"), can_close, |armed| {
-                    let label = if armed { "Confirm ALL?".to_string() } else { format!("Close all ({n_all})") };
-                    egui::Button::new(RichText::new(label).color(theme::DOWN)).fill(theme::DOWN_BG)
-                }) {
-                    let _ = engine.close_tickets(all_tkts);
-                }
-            });
-        }
-
-        ui.add_space(6.0);
-        if positions.is_empty() {
-            ui.label(RichText::new("No open positions.").color(theme::TEXT_MUTED).size(theme::FONT_SMALL));
-        } else {
-            let now = Utc::now().timestamp();
-            let warn_s = snap.config.discipline.scalp_time_warn_secs;
-            let default_sl = snap.config.discipline.default_emergency_sl;
-            let per_lot = snap
-                .desk
-                .as_ref()
-                .and_then(|d| d.spec.as_ref())
-                .map(|s| s.value_per_lot)
-                .unwrap_or(100.0);
-
-            for p in &positions {
-                let sell = p.side.starts_with("sell");
-                let pl = live_pos_profit(p, snap) + p.swap;
-                let held = (now - p.time_utc).max(0);
-                let overheld = warn_s > 0 && held >= warn_s && pl < 0.0;
-                let selected = *focus == Some(ChartFocus::Order(p.ticket));
-                let border = if selected {
-                    theme::GOLD
-                } else if overheld {
-                    theme::DOWN
-                } else if sell {
-                    theme::DOWN.gamma_multiply(0.4)
-                } else {
-                    theme::UP.gamma_multiply(0.4)
-                };
-
-                let row = ui.scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| tinted_frame(theme::BG_BASE, border).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        widgets::pill(
-                            ui,
-                            if sell { "SELL" } else { "BUY" },
-                            if sell { theme::DOWN } else { theme::UP },
-                            if sell { theme::DOWN_BG } else { theme::UP_BG },
-                        );
-                        ui.label(RichText::new(format!("{:.2}L", p.volume)).monospace().strong());
-                        let held_col = if overheld {
-                            theme::DOWN
-                        } else if held >= 120 {
-                            theme::WARNING
-                        } else {
-                            theme::TEXT_MUTED
-                        };
-                        let held_lbl = if overheld {
-                            format!("{} OVERHELD!", theme::fmt_duration(held))
-                        } else {
-                            theme::fmt_duration(held)
-                        };
-                        ui.label(RichText::new(held_lbl).monospace().size(theme::FONT_SMALL).color(held_col));
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let pl_col = if pl >= 0.0 { theme::UP } else { theme::DOWN };
-                            ui.label(
-                                RichText::new(theme::fmt_signed_money(pl))
-                                    .monospace()
-                                    .strong()
-                                    .size(theme::FONT_BODY)
-                                    .color(pl_col),
-                            );
-                        });
-                    });
-
-                    ui.horizontal(|ui| {
-                        let tp_t = if p.tp > Price::ZERO { format!("{:.2}", p.tp) } else { "None".into() };
-                        let sl_t = if p.sl > Price::ZERO { format!("{:.2}", p.sl) } else { "NO SL".into() };
-                        ui.label(
-                            RichText::new(format!(
-                                "In {:.2} → TP {} · SL {}",
-                                p.price, tp_t, sl_t
-                            ))
-                            .monospace()
-                            .size(theme::FONT_SMALL)
-                            .color(if p.sl <= Price::ZERO { theme::WARNING } else { theme::TEXT_MUTED }),
-                        );
-                    });
-
-                    ui.horizontal(|ui| {
-                        // 1-click Move SL to Breakeven (when profitable!)
-                        if pl > 1.5
-                            && ui
-                                .small_button("Move SL→BE")
-                                .on_hover_text("Lock stop-loss just past your entry price")
-                                .clicked()
-                        {
-                            let _ = engine.move_to_breakeven(p.ticket, p.price, p.side.clone());
-                        }
-                        // 1-click Emergency SL if naked
-                        if p.sl <= Price::ZERO
-                            && ui
-                                .small_button(format!("+SL -${default_sl:.0}"))
-                                .on_hover_text("Attach emergency stop-loss right now")
-                                .clicked()
-                        {
-                            // Kept as it was (no behaviour change in this refactor): this turns
-                            // dollars into a price by hand, rounded to 3 dp, instead of through
-                            // order_math::level_for_amount (tick-snapped). Phase 6 rebuilds it.
-                            let dist = default_sl.get() / (p.volume.get() * per_lot).max(1.0);
-                            let entry = p.price.get();
-                            let sl_px = if sell { entry + dist } else { entry - dist };
-                            let sl_px = Price::new((sl_px * 1000.0).round() / 1000.0);
-                            let _ = engine.set_positions_sltp(vec![p.ticket], Some(sl_px), None);
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let can_close = state.close_unlocked && !snap.busy_trade;
-                            if widgets::two_step_button(ui, Id::new(("close", p.ticket)), can_close, |armed| {
-                                let label = if armed { "Confirm?" } else { "Close" };
-                                egui::Button::new(RichText::new(label).color(theme::DOWN))
-                            }) {
-                                let _ = engine.close_tickets(vec![p.ticket]);
-                            }
-                        });
-                    });
-                }));
-                if row.response.on_hover_text("Show this order on the chart").clicked() {
-                    ChartFocus::toggle(focus, ChartFocus::Order(p.ticket));
-                }
-                ui.add_space(4.0);
-            }
-        }
-    });
 }
 
 fn render_guard_tab(

@@ -283,7 +283,6 @@ pub fn fmt_duration(secs: i64) -> String {
 
 /// Splits `total` into whole `big` units and the remainder rounded to `small` units, carrying a
 /// remainder that rounds up to a whole `big` unit (1h 59m 40s is `2h`, never `1h 60m`).
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 fn split_rounded(total: i64, big: i64, small: i64) -> (i64, i64) {
     let mut whole = total / big;
     let mut rest = ((total % big) as f64 / small as f64).round() as i64;
@@ -318,7 +317,6 @@ pub fn fmt_duration_short(secs: i64) -> String {
 }
 
 /// Age, as the old app's order rows: `5m ago`, `1h 20m ago`, `2d ago` (at least `1m ago`).
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn fmt_age(elapsed_secs: i64) -> String {
     let s = elapsed_secs.max(0);
     if s < 3600 {

@@ -2,6 +2,7 @@ pub mod account;
 pub mod chart;
 pub mod cockpit;
 pub mod fonts;
+pub mod orders;
 pub mod release_desk;
 pub mod shell;
 pub mod theme;

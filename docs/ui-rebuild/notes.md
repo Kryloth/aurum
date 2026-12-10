@@ -722,3 +722,30 @@ Plan: `phase-6-plan.md`. Built by Eurielle part by part, a fresh review after ea
   label "Per $1 move down" and a long stops value are close to the edge at the narrowest panel);
   a float residue in net lots could pair "Flat" with the label "Per $1 move down"; a position
   with a stop but no risk figure from the bridge drops out of "All stops hit".
+- `src/ui/orders.rs`: the Orders dock (Part C) as two slots, `orders.head` (fixed) and
+  `orders.list` (rows of one fixed height, positions then `desk.orders`, scrolling inside).
+  Pure parts: `Book` (the desk as the dock reads it: live P/L per row as the chart shows it, the
+  live equity, `bulk()`), `count_text`, `of_equity`, `Bulk::label` / `tooltip` (the old texts),
+  `row_figures` (D3.17-D3.20), `stop_to_entry` and `plus_sl` (each says why it does not apply),
+  `side_title`, `kind_text`, `source_title`.
+- Engine: `close_tickets(tickets, CloseJob)`; `CloseJob` (Losers, Winners, All, One) only shapes
+  the notice, through the pure `close_notice` (the old app's words, D3.13 and D3.21). The bridge
+  call is unchanged (a deliberate addition, like `last_order`).
+- `widgets::two_step_button` now draws in a given rect, returns the response with the
+  confirmation, and forgets an armed click while it is disabled.
+- `--demo-open closing-live`: the dock with closing unlocked, opened 560 px tall to show every
+  demo row.
+
+### Part C things to know
+
+- Results are the engine's notice (the toast over the chart, design "Toasts"), not a line in
+  the dock as in the old app.
+- A partial close's warning is added to a bulk close's notice too (the old app showed it only
+  for a single row's close).
+- Stop to entry is disabled when the stop already sits at or past the entry: pressing it there
+  would loosen a stop that locks in profit (the old Aurum button allowed it).
+- +SL is disabled, with the reason, when the broker would refuse that stop now (wrong side or
+  too close), for another symbol's position, and before the symbol spec arrives. Its level is
+  `order_math::level_for_amount`, on the broker's tick (it was a hand formula, rounded to 3 dp).
+- Stop to entry and +SL are not behind the closing lock (they only add protection), as before.
+- The dock tab's count stays the open positions ("Orders 3"); waiting orders show in the header.

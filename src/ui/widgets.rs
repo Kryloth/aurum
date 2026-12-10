@@ -466,19 +466,25 @@ pub fn two_step_is_armed(armed_at: Option<f64>, now: f64) -> bool {
     armed_at.is_some_and(|at| now - at <= CONFIRM_WINDOW_S)
 }
 
-/// A button that needs two clicks: the first arms it (the caller shows its confirm label when
-/// `button` is called with `true`), the second within 3 s (and not within 400 ms) confirms.
-/// Returns true on the confirming click.
-pub fn two_step_button<'a>(ui: &mut Ui, id: Id, enabled: bool, button: impl FnOnce(bool) -> egui::Button<'a>) -> bool {
+/// A button that needs two clicks, drawn in `rect`: the first arms it (the caller shows its
+/// confirm label when `button` is called with `true`), the second within 3 s (and not within
+/// 400 ms) confirms. A disabled button forgets an armed click. Returns the button's response and
+/// whether this click confirmed.
+pub fn two_step_button<'a>(ui: &mut Ui, rect: Rect, id: Id, enabled: bool, button: impl FnOnce(bool) -> egui::Button<'a>) -> (Response, bool) {
     let now = ui.input(|i| i.time);
-    let armed_at = ui.data(|d| d.get_temp::<Option<f64>>(id).flatten());
+    let mut armed_at = ui.data(|d| d.get_temp::<Option<f64>>(id).flatten());
+    if !enabled && armed_at.is_some() {
+        armed_at = None;
+        ui.data_mut(|d| d.insert_temp::<Option<f64>>(id, None));
+    }
     let armed = two_step_is_armed(armed_at, now);
-    if !ui.add_enabled(enabled, button(armed)).clicked() {
-        return false;
+    let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| ui.add_enabled(enabled, button(armed).min_size(rect.size()))).inner;
+    if !resp.clicked() {
+        return (resp, false);
     }
     let (next, confirmed) = two_step_click(armed_at, now);
     ui.data_mut(|d| d.insert_temp(id, next));
-    confirmed
+    (resp, confirmed)
 }
 
 // =============================================================================================

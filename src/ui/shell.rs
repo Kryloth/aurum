@@ -51,6 +51,8 @@ pub enum OpenAtStart {
     Ticket,
     /// The order ticket, armed, with "Any" and 7 orders (a screenshot of a batch).
     TicketMany,
+    /// The Orders dock with closing unlocked, opened tall enough to show every demo row.
+    ClosingLive,
     /// A pop-over by id (`balance`, `equity`, `margin`, `today`, `open`, `ema`, `spread`,
     /// `pressure`, `traders`, `mcp`, `more`).
     Popover(String),
@@ -64,6 +66,7 @@ impl OpenAtStart {
             "desk" => Some(Self::Desk),
             "ticket" => Some(Self::Ticket),
             "ticket-many" => Some(Self::TicketMany),
+            "closing-live" => Some(Self::ClosingLive),
             other if ACCOUNT_POPOVERS.contains(&other) || chart::CHART_POPOVERS.contains(&other) || topbar::TOP_POPOVERS.contains(&other) => {
                 Some(Self::Popover(other.to_string()))
             }
@@ -96,6 +99,7 @@ impl Shell {
             Some(OpenAtStart::Desk) => dock_tab = DockTab::ReleaseDesk,
             Some(OpenAtStart::Ticket) => cockpit.ticket_armed = true,
             Some(OpenAtStart::TicketMany) => (cockpit.ticket_armed, cockpit.count_any, cockpit.count) = (true, true, 7),
+            Some(OpenAtStart::ClosingLive) => cockpit.close_unlocked = true,
             _ => {}
         }
         Shell {
@@ -104,7 +108,7 @@ impl Shell {
             dock_tab,
             desk: DeskState::default(),
             panel_width: ui_state.panel_width.clamp(theme::PANEL_MIN_W, theme::PANEL_MAX_W),
-            dock_height: ui_state.dock_height.max(theme::DOCK_MIN_H),
+            dock_height: if open_at_start == Some(OpenAtStart::ClosingLive) { 560.0 } else { ui_state.dock_height.max(theme::DOCK_MIN_H) },
             open_at_start,
             saver: UiStateSaver::new(ui_state),
         }
@@ -315,8 +319,10 @@ impl Shell {
         let margin = Frame::new().inner_margin(Margin::same(theme::SPACE_S as i8));
         slot(ui, "dock.body", Vec2::new(w, body_h), |ui| match self.dock_tab {
             DockTab::Orders => {
-                egui::ScrollArea::vertical().id_salt(("dock_body", true)).auto_shrink([false, false]).show(ui, |ui| {
-                    margin.show(ui, |ui| cockpit::render_orders(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus));
+                // The header stays put; the rows scroll inside their own slot.
+                margin.show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    crate::ui::orders::render(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus, chrono::Utc::now().timestamp());
                 });
             }
             // The desk scrolls its own rows under its header.
@@ -555,7 +561,11 @@ mod tests {
                     DeskTab::Trade => &["trade.radar", "trade.status", "trade.ticket", "trade.tiles", "trade.today"],
                     _ => &[],
                 };
-                for &name in expected_slots.iter().chain(tab_slots) {
+                let dock_slots: &[&str] = match dock_tab {
+                    DockTab::Orders => &["orders.head", "orders.list"],
+                    DockTab::ReleaseDesk => &[],
+                };
+                for &name in expected_slots.iter().chain(tab_slots).chain(dock_slots) {
                     assert!(names.contains(&name), "{tab:?}: slot {name} missing; have {names:?}");
                 }
                 for state in [DemoState::Normal, DemoState::Cooldown, DemoState::Locked] {

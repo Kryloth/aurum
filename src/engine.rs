@@ -944,7 +944,10 @@ impl Engine {
         Ok(())
     }
 
-    pub fn close_tickets(self: &Arc<Self>, tickets: Vec<i64>) -> Result<(), String> {
+    /// Closes these positions and cancels these pending orders in the background (one job at a
+    /// time; a request while one runs is dropped), and reports the result as a notice worded for
+    /// `job`.
+    pub fn close_tickets(self: &Arc<Self>, tickets: Vec<i64>, job: CloseJob) -> Result<(), String> {
         self.ensure_live()?;
         if tickets.is_empty() {
             return Ok(());
@@ -960,21 +963,8 @@ impl Engine {
             me.state.write().busy_trade = false;
             match res {
                 Ok(done) => {
-                    if let Some(err) = done.error {
-                        me.set_notice(
-                            format!("Closed {} of {} — {}", done.closed.len(), n_want, err),
-                            true,
-                        );
-                    } else {
-                        me.set_notice(
-                            format!(
-                                "Closed {} {}.",
-                                done.closed.len(),
-                                if done.closed.len() == 1 { "order" } else { "orders" }
-                            ),
-                            false,
-                        );
-                    }
+                    let (text, failed) = close_notice(&job, n_want, &done);
+                    me.set_notice(text, failed);
                     me.tick_and_desk_step(true);
                     me.refresh_history_sync();
                 }
@@ -1115,9 +1105,95 @@ fn sltp_notice(sl: Option<f64>, tp: Option<f64>, results: &[(i64, Result<(), Str
     }
 }
 
+/// What a close request was for: it shapes the notice that reports it (D3.13, D3.21). The
+/// call to the bridge is the same for all of them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CloseJob {
+    /// The losing positions.
+    Losers,
+    /// The winning positions.
+    Winners,
+    /// Every position and pending order.
+    All,
+    /// One row: `title` is its side and lots as the row shows them ("Sell 0.01",
+    /// "Buy Limit 0.10"); `pending` when it is a waiting order (cancelled, not closed).
+    One { ticket: i64, title: String, pending: bool },
+}
+
+/// The notice for a close request of `wanted` tickets, as the old app worded it: "Closed 3
+/// losing positions." / "Closed 2 of 5 winning positions. {error}" / "Closed all 4." / "Closed 3
+/// of 4. {error}" / "Closed Sell 0.01 at 4,123.456." / "Cancelled Buy Limit 0.10.". A partial
+/// close's warning from the bridge is added and makes it an error notice.
+pub fn close_notice(job: &CloseJob, wanted: usize, done: &crate::mt5::CloseTradesResult) -> (String, bool) {
+    let closed = done.closed.len();
+    let warnings: Vec<&str> = done.closed.iter().filter_map(|c| c.warning.as_deref()).collect();
+    let error = done.error.as_deref();
+    let positions = |n: usize| if n == 1 { "position" } else { "positions" };
+    let text = match job {
+        CloseJob::One { title, pending, .. } => match (done.closed.first(), error) {
+            (Some(c), _) if *pending || c.kind == "order" => format!("Cancelled {title}."),
+            (Some(c), _) => format!("Closed {title} at {}.", crate::ui::theme::fmt_level(c.price)),
+            (None, Some(e)) => e.to_string(),
+            (None, None) => "That order is already closed.".to_string(),
+        },
+        CloseJob::Losers | CloseJob::Winners => {
+            let word = if *job == CloseJob::Losers { "losing" } else { "winning" };
+            match error {
+                Some(e) => format!("Closed {closed} of {wanted} {word} {}. {e}", positions(wanted)),
+                None => format!("Closed {closed} {word} {}.", positions(closed)),
+            }
+        }
+        CloseJob::All => match error {
+            Some(e) => format!("Closed {closed} of {wanted}. {e}"),
+            None => format!("Closed all {closed}."),
+        },
+    };
+    let failed = error.is_some() || !warnings.is_empty();
+    let text = std::iter::once(text.as_str()).chain(warnings).collect::<Vec<_>>().join(" ");
+    (text, failed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::sltp_notice;
+    use super::{close_notice, CloseJob};
+    use crate::mt5::{CloseTradesResult, ClosedOrderResult};
+
+    fn done(n: usize, error: Option<&str>, warning: Option<&str>) -> CloseTradesResult {
+        let one = |i: usize| ClosedOrderResult {
+            ticket: i as i64,
+            kind: "position".into(),
+            price: 4123.456,
+            volume: 0.01,
+            partial: warning.is_some(),
+            warning: if i == 0 { warning.map(str::to_string) } else { None },
+        };
+        CloseTradesResult { closed: (0..n).map(one).collect(), error: error.map(str::to_string) }
+    }
+
+    #[test]
+    fn close_notices_use_the_old_apps_words() {
+        let n = |job: &CloseJob, wanted, d: &CloseTradesResult| close_notice(job, wanted, d);
+        assert_eq!(n(&CloseJob::Losers, 3, &done(3, None, None)), ("Closed 3 losing positions.".into(), false));
+        assert_eq!(n(&CloseJob::Winners, 1, &done(1, None, None)), ("Closed 1 winning position.".into(), false));
+        assert_eq!(
+            n(&CloseJob::Winners, 5, &done(2, Some("Algo Trading is off."), None)),
+            ("Closed 2 of 5 winning positions. Algo Trading is off.".into(), true)
+        );
+        assert_eq!(n(&CloseJob::All, 4, &done(4, None, None)), ("Closed all 4.".into(), false));
+        assert_eq!(n(&CloseJob::All, 4, &done(3, Some("Requote."), None)), ("Closed 3 of 4. Requote.".into(), true));
+        let one = CloseJob::One { ticket: 0, title: "Sell 0.01".into(), pending: false };
+        assert_eq!(n(&one, 1, &done(1, None, None)), ("Closed Sell 0.01 at 4,123.456.".into(), false));
+        let order = CloseJob::One { ticket: 0, title: "Buy Limit 0.10".into(), pending: true };
+        assert_eq!(n(&order, 1, &done(1, None, None)), ("Cancelled Buy Limit 0.10.".into(), false));
+        assert_eq!(n(&one, 1, &done(0, Some("That order is already closed."), None)), ("That order is already closed.".into(), true));
+        // A partial close is said, and it is an error notice.
+        let partial = "Position #0 only partially closed (0.01 of 0.02 lots). Check MT5.";
+        assert_eq!(
+            n(&one, 1, &done(1, None, Some(partial))),
+            (format!("Closed Sell 0.01 at 4,123.456. {partial}"), true)
+        );
+    }
 
     #[test]
     fn a_timeframe_switch_keeps_the_releases_the_book_holds() {
