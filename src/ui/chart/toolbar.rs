@@ -93,37 +93,44 @@ fn short_tf(tf: &str) -> bool {
     tf == "M1" || tf == "M5"
 }
 
-/// The toolbar (40 px).
+/// The toolbar (40 px). "Go to latest" is pinned at the right; the rest scrolls sideways when the
+/// window is too narrow for it, so no control is ever cut off.
 pub fn render_toolbar(ui: &mut egui::Ui, chart: &mut ChartState, snap: &LiveSnapshot) {
-    ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
-        ui.label(RichText::new("Each candle =").color(theme::TEXT_MUTED))
-            .on_hover_text("How much time each candle on the chart covers");
-        for ((tf, label), words) in TIMEFRAME_LABELS.into_iter().zip(TIMEFRAME_WORDS) {
-            let selected = chart.tf == tf;
-            let text = RichText::new(label).color(if selected { theme::TEXT_ON_ACCENT } else { theme::TEXT_SECONDARY });
-            let btn = egui::Button::new(text).fill(if selected { theme::GOLD } else { theme::BG_RAISED });
-            if ui.add(btn).on_hover_text(words).clicked() {
-                chart.tf = tf.to_string();
-            }
-        }
-        ui.add_space(theme::SPACE_M);
-        ema_button(ui, chart, snap);
-        let o = &mut chart.overlays;
-        toggle_chip(ui, "VWAP", &mut o.show_vwap, theme::VWAP);
-        toggle_chip(ui, "Levels", &mut o.show_levels, theme::UP);
-        toggle_chip(ui, "Sessions", &mut o.show_sessions, theme::GOLD);
-        toggle_chip(ui, "News", &mut o.show_news, theme::NEWS_BIG);
-        ui.add_space(theme::SPACE_M);
-        toggle_chip(ui, "Legend", &mut o.show_legend, theme::TEXT_SECONDARY);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let latest = ui.button("Go to latest").on_hover_text("Back to the newest candles (double-click the chart)");
-            widgets::SlotRegistry::record(ui.ctx(), "chart.toolbar.latest", latest.rect);
-            if latest.clicked() {
-                chart.go_to_latest();
-            }
+    const LATEST_W: f32 = 96.0;
+    let rect = ui.max_rect();
+    let latest_rect = Rect::from_center_size(Pos2::new(rect.right() - LATEST_W / 2.0, rect.center().y), Vec2::new(LATEST_W, theme::CONTROL_H));
+    let rest = Rect::from_min_max(rect.min, Pos2::new(latest_rect.left() - theme::SPACE_S, rect.bottom()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
+        egui::ScrollArea::horizontal().id_salt("chart_toolbar").auto_shrink([false, false]).show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+                ui.label(RichText::new("Each candle =").color(theme::TEXT_MUTED))
+                    .on_hover_text("How much time each candle on the chart covers");
+                for ((tf, label), words) in TIMEFRAME_LABELS.into_iter().zip(TIMEFRAME_WORDS) {
+                    let selected = chart.tf == tf;
+                    let text = RichText::new(label).color(if selected { theme::TEXT_ON_ACCENT } else { theme::TEXT_SECONDARY });
+                    let btn = egui::Button::new(text).fill(if selected { theme::GOLD } else { theme::BG_RAISED });
+                    if ui.add(btn).on_hover_text(words).clicked() {
+                        chart.tf = tf.to_string();
+                    }
+                }
+                ui.add_space(theme::SPACE_M);
+                ema_button(ui, chart, snap);
+                let o = &mut chart.overlays;
+                toggle_chip(ui, "VWAP", &mut o.show_vwap, theme::VWAP);
+                toggle_chip(ui, "Levels", &mut o.show_levels, theme::UP);
+                toggle_chip(ui, "Sessions", &mut o.show_sessions, theme::GOLD);
+                toggle_chip(ui, "News", &mut o.show_news, theme::NEWS_BIG);
+                ui.add_space(theme::SPACE_M);
+                toggle_chip(ui, "Legend", &mut o.show_legend, theme::TEXT_SECONDARY);
+            });
         });
     });
+    let latest = ui.put(latest_rect, egui::Button::new("Go to latest")).on_hover_text("Back to the newest candles (double-click the chart)");
+    widgets::SlotRegistry::record(ui.ctx(), "chart.toolbar.latest", latest.rect);
+    if latest.clicked() {
+        chart.go_to_latest();
+    }
 }
 
 /// "EMA" with the live 15m trend pill; opens the EMA menu.
@@ -320,6 +327,27 @@ pub fn render_legend(ui: &mut egui::Ui, chart: &ChartState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At the narrowest chart (a 1,100 px window with the panel at its widest, 480 px), "Go to
+    /// latest" is whole inside the toolbar, and the controls before it never run under it.
+    #[test]
+    fn go_to_latest_is_reachable_at_the_narrowest_chart() {
+        use crate::demo::{self, DemoState};
+        use crate::ui::test_support::Harness;
+        let snap = demo::snapshot(DemoState::Normal, 1_796_817_600);
+        let mut chart = ChartState::default();
+        let w = 1100.0 - crate::ui::theme::PANEL_MAX_W;
+        // The harness frame has 8 px margins: this gives the toolbar its real 40 px height.
+        let mut h = Harness::new(Vec2::new(w + 16.0, 56.0));
+        let mut toolbar = Rect::NOTHING;
+        h.frame(|ui| {
+            widgets::SlotRegistry::begin_frame(ui.ctx());
+            toolbar = ui.max_rect();
+            render_toolbar(ui, &mut chart, &snap);
+        });
+        let latest = widgets::SlotRegistry::current(&h.ctx).get("chart.toolbar.latest").expect("the button is drawn");
+        assert!(toolbar.contains_rect(latest), "Go to latest {latest:?} is cut by the toolbar {toolbar:?}");
+    }
 
     #[test]
     fn trend_is_flat_within_a_cent_and_follows_ema20_otherwise() {

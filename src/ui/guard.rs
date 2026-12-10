@@ -3,7 +3,7 @@
 //! ceiling and loss-limit bars, "Walk away clean" (lock today, Done for today), and the rules
 //! for the next day. The rules, the lock, the override and Done for today behave as before.
 
-use crate::config::ConfigDraft;
+use crate::config::{ConfigDraft, DisciplineConfig};
 use crate::discipline::{GuardSnapshot, GuardStateKind};
 use crate::engine::{Engine, LiveSnapshot};
 use crate::model::{Dollars, Lots};
@@ -21,13 +21,6 @@ pub const CURVE_H: f32 = 350.0;
 pub const ACTIONS_H: f32 = 124.0;
 /// Fourteen rule rows, three switches and the save button at the narrowest panel.
 pub const RULES_H: f32 = 610.0;
-/// The new rule that waits for the next day like the other limits (it is in
-/// `DisciplineConfig::daily_limits_differ`).
-pub const NEXT_DAY_NEW_RULES: [&str; 1] = ["Block around big US news (min)"];
-/// The two new settings that apply as soon as they are saved (the engine reads them from the
-/// live config, not from today's frozen rules).
-pub const IMMEDIATE_RULES: [&str; 2] = ["Emergency stop, +SL ($)", "Spread warning above ($)"];
-
 /// "Done for today" ignores a second click this soon (an accidental double-click), and forgets
 /// the first after 4 s (as before).
 const DONE_DOUBLE_CLICK_GUARD_MS: u128 = 400;
@@ -198,74 +191,60 @@ fn drag_typed<'a, T: Copy>(value: &'a mut T, get: fn(T) -> f64, make: fn(f64) ->
     })
 }
 
+/// One rule on the card: its label, whether it waits for the next trading day (one of the
+/// frozen daily limits) or applies as soon as it is saved, its control, and (for the test) a
+/// change to its field.
+pub struct Rule {
+    pub label: &'static str,
+    pub next_day: bool,
+    draw: fn(&mut egui::Ui, &mut DisciplineConfig),
+    #[cfg_attr(not(test), expect(dead_code, reason = "the timing test changes each rule with it"))]
+    bump: fn(&mut DisciplineConfig),
+}
+
+/// Every rule, in the card's order. `next_day` must match the engine's frozen limits
+/// (`DisciplineConfig::daily_limits_differ`); a test checks each one.
+pub const RULES: [Rule; 17] = [
+    Rule { label: "Daily profit target ($)", next_day: true, draw: |ui, d| { ui.add(drag_typed(&mut d.daily_profit_target, Dollars::get, Dollars::new).speed(5.0).range(1.0..=50000.0)); }, bump: |d| d.daily_profit_target = Dollars::new(d.daily_profit_target.get() + 1.0) },
+    Rule { label: "Hard daily ceiling ($)", next_day: true, draw: |ui, d| { ui.add(drag_typed(&mut d.daily_profit_ceiling, Dollars::get, Dollars::new).speed(10.0).range(1.0..=50000.0)); }, bump: |d| d.daily_profit_ceiling = Dollars::new(d.daily_profit_ceiling.get() + 1.0) },
+    Rule { label: "Peak lock arms at (+$)", next_day: true, draw: |ui, d| { ui.add(drag_typed(&mut d.peak_lock_arm_at, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0)); }, bump: |d| d.peak_lock_arm_at = Dollars::new(d.peak_lock_arm_at.get() + 1.0) },
+    Rule { label: "Peak give-back lock ($)", next_day: true, draw: |ui, d| { ui.add(drag_typed(&mut d.peak_giveback_limit, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0)); }, bump: |d| d.peak_giveback_limit = Dollars::new(d.peak_giveback_limit.get() + 1.0) },
+    Rule { label: "Daily loss limit ($)", next_day: true, draw: |ui, d| { ui.add(drag_typed(&mut d.daily_loss_limit, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0)); }, bump: |d| d.daily_loss_limit = Dollars::new(d.daily_loss_limit.get() + 1.0) },
+    Rule { label: "Post-loss cooldown (sec)", next_day: true, draw: |ui, d| { ui.add(egui::DragValue::new(&mut d.loss_cooldown_secs).speed(30).range(0..=7200)); }, bump: |d| d.loss_cooldown_secs += 1 },
+    Rule { label: "Max open positions", next_day: true, draw: |ui, d| { ui.add(egui::DragValue::new(&mut d.max_open_positions).range(1..=20)); }, bump: |d| d.max_open_positions += 1 },
+    Rule { label: "Max total lots", next_day: true, draw: |ui, d| { ui.add(drag_typed(&mut d.max_total_lots, Lots::get, Lots::new).speed(0.01).range(0.01..=10.0)); }, bump: |d| d.max_total_lots = Lots::new(d.max_total_lots.get() + 0.01) },
+    Rule { label: "Max lots per order", next_day: true, draw: |ui, d| { ui.add(drag_typed(&mut d.max_order_lots, Lots::get, Lots::new).speed(0.05).range(0.01..=10.0)); }, bump: |d| d.max_order_lots = Lots::new(d.max_order_lots.get() + 0.01) },
+    Rule { label: "Max lots per batch", next_day: true, draw: |ui, d| { ui.add(drag_typed(&mut d.max_batch_lots, Lots::get, Lots::new).speed(0.1).range(0.01..=25.0)); }, bump: |d| d.max_batch_lots = Lots::new(d.max_batch_lots.get() + 0.01) },
+    // The news block: one of the three that had no UI; the guard's own range, so drawing it
+    // never clamps a stored value.
+    Rule { label: "Block around big US news (min)", next_day: true, draw: |ui, d| { ui.add(egui::DragValue::new(&mut d.news_block_mins).speed(1).range(0..=i64::MAX)).on_hover_text("No new orders from this many minutes before a big US release until up to 5 minutes after it. 0 warns only."); }, bump: |d| d.news_block_mins += 1 },
+    Rule { label: "Require an emergency stop on every order", next_day: true, draw: |ui, d| { ui.checkbox(&mut d.require_stop_loss, ""); }, bump: |d| d.require_stop_loss = !d.require_stop_loss },
+    Rule { label: "Allow the deliberate override phrase", next_day: true, draw: |ui, d| { ui.checkbox(&mut d.allow_override, ""); }, bump: |d| d.allow_override = !d.allow_override },
+    // These apply as soon as they are saved: the engine reads them from the live config.
+    Rule { label: "Scalp overhold alert (sec)", next_day: false, draw: |ui, d| { ui.add(egui::DragValue::new(&mut d.scalp_time_warn_secs).speed(15).range(0..=3600)); }, bump: |d| d.scalp_time_warn_secs += 1 },
+    Rule { label: "Warn on entries against the 15m trend", next_day: false, draw: |ui, d| { ui.checkbox(&mut d.warn_counter_trend, ""); }, bump: |d| d.warn_counter_trend = !d.warn_counter_trend },
+    Rule { label: "Emergency stop, +SL ($)", next_day: false, draw: |ui, d| { ui.add(drag_typed(&mut d.default_emergency_sl, Dollars::get, Dollars::new).speed(1.0).range(f64::MIN_POSITIVE..=f64::MAX)).on_hover_text("The stop +SL sets on a position without one, in dollars from its entry."); }, bump: |d| d.default_emergency_sl = Dollars::new(d.default_emergency_sl.get() + 1.0) },
+    Rule { label: "Spread warning above ($)", next_day: false, draw: |ui, d| { ui.add(egui::DragValue::new(&mut d.max_spread_warn).speed(0.01).range(f64::MIN_POSITIVE..=f64::MAX).fixed_decimals(2)).on_hover_text("The setup radar warns when the spread is wider than this."); }, bump: |d| d.max_spread_warn += 0.01 },
+];
+
 fn rules_card(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> f32 {
     let shared = state.draft.get_or_insert_with(|| ConfigDraft::new(&snap.config));
     let mut saved = false;
     let over = fixed_card(ui, |ui| {
         let d = &mut shared.edit.discipline;
-        ui.label(RichText::new("Iron Guard rules (changes apply the next day)").font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
-        egui::Grid::new("guard_rules").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
-                ui.label(RichText::new(label).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
-                add(ui);
-                ui.end_row();
-            };
-            row(ui, "Daily profit target ($)", &mut |ui| {
-                ui.add(drag_typed(&mut d.daily_profit_target, Dollars::get, Dollars::new).speed(5.0).range(1.0..=50000.0));
+        ui.label(RichText::new("Iron Guard rules").font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
+        // Two groups, each under the words that say when it applies (the engine's own split).
+        for (next_day, heading, color) in [(true, "From the next trading day:", theme::TEXT_MUTED), (false, "As soon as you save:", theme::WARNING)] {
+            ui.label(RichText::new(heading).size(theme::FONT_SMALL).color(color));
+            egui::Grid::new(("guard_rules", next_day)).num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+                for rule in RULES.iter().filter(|r| r.next_day == next_day) {
+                    ui.label(RichText::new(rule.label).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
+                    (rule.draw)(ui, d);
+                    ui.end_row();
+                }
             });
-            row(ui, "Hard daily ceiling ($)", &mut |ui| {
-                ui.add(drag_typed(&mut d.daily_profit_ceiling, Dollars::get, Dollars::new).speed(10.0).range(1.0..=50000.0));
-            });
-            row(ui, "Peak lock arms at (+$)", &mut |ui| {
-                ui.add(drag_typed(&mut d.peak_lock_arm_at, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0));
-            });
-            row(ui, "Peak give-back lock ($)", &mut |ui| {
-                ui.add(drag_typed(&mut d.peak_giveback_limit, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0));
-            });
-            row(ui, "Daily loss limit ($)", &mut |ui| {
-                ui.add(drag_typed(&mut d.daily_loss_limit, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0));
-            });
-            row(ui, "Post-loss cooldown (sec)", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut d.loss_cooldown_secs).speed(30).range(0..=7200));
-            });
-            row(ui, "Max open positions", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut d.max_open_positions).range(1..=20));
-            });
-            row(ui, "Max total lots", &mut |ui| {
-                ui.add(drag_typed(&mut d.max_total_lots, Lots::get, Lots::new).speed(0.01).range(0.01..=10.0));
-            });
-            row(ui, "Max lots per order", &mut |ui| {
-                ui.add(drag_typed(&mut d.max_order_lots, Lots::get, Lots::new).speed(0.05).range(0.01..=10.0));
-            });
-            row(ui, "Max lots per batch", &mut |ui| {
-                ui.add(drag_typed(&mut d.max_batch_lots, Lots::get, Lots::new).speed(0.1).range(0.01..=25.0));
-            });
-            row(ui, "Scalp overhold alert (sec)", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut d.scalp_time_warn_secs).speed(15).range(0..=3600));
-            });
-            // One of the three that had no UI (design "Right panel tabs", Guard). Its range is the
-            // guard's own (`sanitized`), so drawing it never clamps a stored value.
-            row(ui, NEXT_DAY_NEW_RULES[0], &mut |ui| {
-                ui.add(egui::DragValue::new(&mut d.news_block_mins).speed(1).range(0..=i64::MAX))
-                    .on_hover_text("No new orders from this many minutes before a big US release until up to 5 minutes after it. 0 warns only.");
-            });
-        });
-        // The other two apply as soon as they are saved: say so where they are set.
-        ui.label(RichText::new("These two apply as soon as you save:").size(theme::FONT_SMALL).color(theme::WARNING));
-        egui::Grid::new("guard_rules_now").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            ui.label(RichText::new(IMMEDIATE_RULES[0]).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
-            ui.add(drag_typed(&mut d.default_emergency_sl, Dollars::get, Dollars::new).speed(1.0).range(f64::MIN_POSITIVE..=f64::MAX))
-                .on_hover_text("The stop +SL sets on a position without one, in dollars from its entry.");
-            ui.end_row();
-            ui.label(RichText::new(IMMEDIATE_RULES[1]).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
-            ui.add(egui::DragValue::new(&mut d.max_spread_warn).speed(0.01).range(f64::MIN_POSITIVE..=f64::MAX).fixed_decimals(2))
-                .on_hover_text("The setup radar warns when the spread is wider than this.");
-            ui.end_row();
-        });
-        ui.checkbox(&mut d.require_stop_loss, RichText::new("Require an emergency stop on every order").size(theme::FONT_SMALL));
-        ui.checkbox(&mut d.warn_counter_trend, RichText::new("Warn on entries against the 15m trend").size(theme::FONT_SMALL));
-        ui.checkbox(&mut d.allow_override, RichText::new("Allow the deliberate override phrase (next day)").size(theme::FONT_SMALL));
-        let save = ui.button("Save rules").on_hover_text("The limits apply from the next trading day; the emergency stop and the spread warning at once.");
+        }
+        let save = ui.button("Save rules").on_hover_text("The limits apply from the next trading day; the rules under \"As soon as you save\" at once.");
         if save.clicked() {
             saved = engine.save_new_config(shared.edit.clone()).is_ok();
         }
@@ -279,7 +258,6 @@ fn rules_card(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::DisciplineConfig;
     use crate::demo::{self, DemoState};
     use crate::ui::test_support::Harness;
 
@@ -299,19 +277,19 @@ mod tests {
         assert_eq!((bad.default_emergency_sl, bad.news_block_mins, bad.max_spread_warn), (Dollars::new(35.0), 0, 0.45));
     }
 
-    /// The card says when each new rule applies, and the engine agrees: a change to the news
-    /// block waits for the next day (it is one of the frozen limits); a change to the emergency
-    /// stop or the spread warning does not.
+    /// Every rule sits under the words that say when it applies, as the engine does it: changing
+    /// a next-day rule alone marks the day's limits as pending, changing an at-once rule does not.
     #[test]
-    fn the_card_says_when_each_new_rule_applies() {
+    fn every_rule_is_grouped_by_when_the_engine_applies_it() {
         let base = DisciplineConfig::default();
-        let stop = DisciplineConfig { default_emergency_sl: Dollars::new(20.0), ..base.clone() };
-        let spread = DisciplineConfig { max_spread_warn: 0.9, ..base.clone() };
-        let news = DisciplineConfig { news_block_mins: 15, ..base.clone() };
-        assert!(!base.daily_limits_differ(&stop) && !base.daily_limits_differ(&spread), "these apply at once");
-        assert!(base.daily_limits_differ(&news), "the news block waits for the next day");
-        assert_eq!(IMMEDIATE_RULES, ["Emergency stop, +SL ($)", "Spread warning above ($)"]);
-        assert!(NEXT_DAY_NEW_RULES.contains(&"Block around big US news (min)"));
+        for rule in &RULES {
+            let mut changed = base.clone();
+            (rule.bump)(&mut changed);
+            assert_ne!(changed, base, "{}: the test's change must change something", rule.label);
+            assert_eq!(base.daily_limits_differ(&changed), rule.next_day, "{} is shown under the wrong heading", rule.label);
+        }
+        let now: Vec<&str> = RULES.iter().filter(|r| !r.next_day).map(|r| r.label).collect();
+        assert_eq!(now, ["Scalp overhold alert (sec)", "Warn on entries against the 15m trend", "Emergency stop, +SL ($)", "Spread warning above ($)"]);
     }
 
     /// Drawing the card never rewrites a stored value the guard accepts, however large.

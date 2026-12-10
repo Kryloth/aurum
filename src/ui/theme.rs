@@ -309,6 +309,10 @@ pub fn fmt_duration_short(secs: i64) -> String {
         (86_400, 3600, "d", "h")
     };
     let (whole, rest) = split_rounded(s, big, small);
+    // Hours that round up to 24 are a day.
+    if big_unit == "h" && whole == 24 {
+        return "1d".into();
+    }
     if rest == 0 {
         format!("{whole}{big_unit}")
     } else {
@@ -325,7 +329,8 @@ pub fn fmt_age(elapsed_secs: i64) -> String {
     }
     if s < 86_400 {
         let (h, m) = split_rounded(s, 3600, 60);
-        return format!("{h}h {m}m ago");
+        // Hours that round up to 24 are a day.
+        return if h == 24 { "1d ago".into() } else { format!("{h}h {m}m ago") };
     }
     format!("{}d ago", s / 86_400)
 }
@@ -377,6 +382,9 @@ mod tests {
         assert_eq!(fmt_age(5 * 60), "5m ago");
         assert_eq!(fmt_age(3600 + 20 * 60), "1h 20m ago");
         assert_eq!(fmt_age(2 * 86_400 + 500), "2d ago");
+        // 23 h 59 m 30 s rounds up to a whole day, and says so.
+        assert_eq!(fmt_age(86_370), "1d ago");
+        assert_eq!(fmt_duration_short(86_370), "1d");
     }
 
     #[test]

@@ -897,3 +897,43 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
 - Left from the Part E review (minor): the round-trip test does not go through the card's rows;
   the lock and the services button now show the demo's refusal as a notice; "Peak +$42" is
   clipped at the top of the curve (as before).
+
+## Final review and fix pass
+
+Final review of a817b51..c521fe3 (one fresh reviewer, the whole branch): the gate passed; one
+standing-rule finding is for Mulla to decide (below).
+
+Fixed in the fix pass:
+- The chart's order overlays priced lines from a guessed 100 per lot and a 0.01 tick when the
+  symbol's details were missing; now no priced overlay is drawn until they arrive (`priced`,
+  tested), as the ticket and the dock already did.
+- The Guard rules card is built from one table, `RULES`, each rule under "From the next
+  trading day:" or "As soon as you save:"; a test changes each field alone and checks the
+  engine agrees (`daily_limits_differ`). The scalp overhold alert and the counter-trend warning
+  join the emergency stop and the spread warning under "As soon as you save".
+- "Go to latest" is pinned at the toolbar's right and the rest scrolls sideways on a narrow
+  window, so no control is cut off at 1,100 px (tested at the narrowest chart).
+- A saved timeframe the chart does not know opens on 1m instead of an empty chart (tested).
+- Ages and short durations that round up to 24 hours read "1d ago" / "1d" (tested).
+- The config file is flushed to disk (`sync_all`) before it replaces the old one (no test: a
+  power cut cannot be simulated here).
+- A test-only unreachable match arm is gone; the build is warning-free.
+
+For Mulla to decide:
+- `assets/mt5_bridge.py` `cmd_modify_sltp` treats MT5's 10025 "No changes" as success (since
+  the Phase 3 fix pass): moving a stop onto where it already is reads "Moved SL on #..." instead
+  of an error. Nothing is resent. The plan's rule says the bridge's order commands do not
+  change, so it stays only with Mulla's yes; otherwise it goes back to a817b51's behaviour.
+
+Left for Mulla (minor, from the final review and earlier "final pass" notes):
+- History's "Today" groups whole positions by close day; the account strip and the guard sum
+  today's deals from the guard's day start, so a position partly closed before midnight shows
+  two different "today" figures.
+- Changing the symbol deletes every candle and the legacy seed never runs again, so M1 history
+  older than MT5 still serves is gone for good.
+- The demo's Today P/L (+$42.10) and its History "Today" (+$15.44) disagree.
+- Older Guard rows still clamp a stored value outside their ranges when drawn (as before).
+- `publish_chart` can briefly overwrite freshly loaded older bars; edge time labels are cut in
+  half; the legend drops items that do not fit at 1,520 px on 1m/5m; an auto-detected symbol
+  change deletes candles inside the desk loop; the spike note can name a release not yet out
+  at the exact candle close; shrinking the window overwrites the saved dock height.

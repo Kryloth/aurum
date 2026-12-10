@@ -13,7 +13,7 @@
 use super::draw;
 use super::order_lines::{self, is_buy, level_price, move_profit, order_lines, Book, Focused, Grip, OrderLine};
 use super::{ChartAction, ChartFocus, Drag, OverlayState, DRAG_START_PX};
-use crate::model::{AccountTrade, Price};
+use crate::model::{AccountTrade, Price, SymbolSpec};
 use crate::order_math::{check_stop_distance, snap_to_tick, Level};
 use crate::ui::chart::frame::{ChartFrame, TAG_H};
 use crate::ui::chart::labels::{stack, AxisTag, Slot, WEIGHT_HELD, WEIGHT_TAG};
@@ -31,14 +31,15 @@ fn trades(f: &ChartFrame) -> Vec<AccountTrade> {
     desk.positions.iter().chain(&desk.orders).filter(|t| t.symbol == desk.symbol).cloned().collect()
 }
 
-fn book<'a>(f: &ChartFrame, trades: &'a [AccountTrade]) -> Book<'a> {
-    let spec = f.snap.desk.as_ref().and_then(|d| d.spec.as_ref());
-    Book {
-        trades,
-        value_per_lot: spec.map_or(100.0, |s| s.value_per_lot),
-        tick_size: spec.map_or(0.01, |s| s.tick_size),
-        quote: f.snap.tick.as_ref().map(|t| (Price::new(t.bid), Price::new(t.ask))),
-    }
+/// The book the overlays price with: the broker's value per lot and tick size, or none before
+/// the symbol's details arrive (no figure is drawn from a guess).
+fn priced<'a>(spec: Option<&SymbolSpec>, trades: &'a [AccountTrade], quote: Option<(Price, Price)>) -> Option<Book<'a>> {
+    let spec = spec?;
+    Some(Book { trades, value_per_lot: spec.value_per_lot, tick_size: spec.tick_size, quote })
+}
+
+fn book<'a>(f: &ChartFrame, trades: &'a [AccountTrade]) -> Option<Book<'a>> {
+    priced(f.snap.desk.as_ref().and_then(|d| d.spec.as_ref()), trades, f.snap.tick.as_ref().map(|t| (Price::new(t.bid), Price::new(t.ask))))
 }
 
 fn focused<'a>(f: &'a ChartFrame, trades: &'a [AccountTrade]) -> Focused<'a> {
@@ -148,7 +149,8 @@ fn zone(f: &ChartFrame, book: &Book) -> Option<Zone> {
 /// Behind the candles: the band between entry and target (or open and close).
 pub fn paint_zone(f: &ChartFrame) {
     let trades = trades(f);
-    let Some(z) = zone(f, &book(f, &trades)).filter(|z| z.to_target) else { return };
+    let Some(book) = book(f, &trades) else { return };
+    let Some(z) = zone(f, &book).filter(|z| z.to_target) else { return };
     let left = z.tail.0.max(f.plot.left());
     let right = if z.open_ended { f.plot.right() } else { z.head.0.max(left + 1.0).min(f.plot.right()) };
     if right <= left {
@@ -171,7 +173,8 @@ fn paint_zone_arrow(f: &ChartFrame, book: &Book) {
 /// The labels pass: the zone arrow's amount beside its middle (or the nearest free place).
 pub fn paint_zone_label(f: &ChartFrame) {
     let trades = trades(f);
-    let Some(z) = zone(f, &book(f, &trades)) else { return };
+    let Some(book) = book(f, &trades) else { return };
+    let Some(z) = zone(f, &book) else { return };
     let (a, b) = (Pos2::new(z.tail.0, f.y(z.tail.1)), Pos2::new(z.head.0, f.y(z.head.1)));
     let d = (b - a).normalized();
     let mut n = Vec2::new(-d.y, d.x) * 16.0;
@@ -196,7 +199,7 @@ pub fn paint_zone_label(f: &ChartFrame) {
 /// The lines pass: the zone arrow, then every line on the plot.
 pub fn paint_lines(f: &ChartFrame, state: &OverlayState) {
     let trades = trades(f);
-    let book = book(f, &trades);
+    let Some(book) = book(f, &trades) else { return };
     paint_zone_arrow(f, &book);
     for line in lines(f, &book, state).iter().filter(|l| visible(f, l.price.get())) {
         draw::hline(f, f.y(line.price.get()), line.style, line.width, line.color);
@@ -207,7 +210,7 @@ pub fn paint_lines(f: &ChartFrame, state: &OverlayState) {
 /// the axis.
 pub fn paint_tags(f: &ChartFrame, state: &OverlayState) {
     let trades = trades(f);
-    let book = book(f, &trades);
+    let Some(book) = book(f, &trades) else { return };
     let held = state.dragged().map(|(g, _)| g.clone());
     let col = column(f, &book, state);
     if let Some(rect) = col.ask {
@@ -283,7 +286,7 @@ fn drop(f: &ChartFrame, book: &Book, grip: &Grip, price: Price) -> Option<ChartA
 /// The grips: drag a tag to move its line; Esc while dragging cancels.
 pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> Option<ChartAction> {
     let trades = trades(f);
-    let book = book(f, &trades);
+    let book = book(f, &trades)?;
     // Esc cancels a drag (egui may also end the drag on that frame, so cancel first).
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) && matches!(state.drag, Some(Drag::Line { .. } | Drag::Pressed { .. })) {
         state.drag = Some(Drag::Cancelled);
@@ -344,4 +347,20 @@ pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> 
         state.drag = None;
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::SymbolSpec;
+
+    /// Without the broker's symbol details there is nothing to price the lines with, so no
+    /// overlay draws a figure from a guess (Mulla: nothing computed of our own).
+    #[test]
+    fn no_spec_no_priced_overlays() {
+        assert!(priced(None, &[], None).is_none());
+        let spec = SymbolSpec { contract: 100.0, digits: 2, point: 0.01, tick_size: 0.01, volume_step: 0.01, volume_min: 0.01, volume_max: 100.0, stops_level_usd: 0.0, value_per_lot: 100.0 };
+        let b = priced(Some(&spec), &[], None).expect("a book with the spec");
+        assert_eq!((b.value_per_lot, b.tick_size), (100.0, 0.01));
+    }
 }

@@ -248,7 +248,13 @@ fn read_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
 fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    // Flushed to disk before the rename, so a power cut cannot leave an empty file in its place.
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 

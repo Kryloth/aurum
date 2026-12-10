@@ -93,7 +93,8 @@ pub struct Shell {
 impl Shell {
     pub fn new(ui_state: UiState, open_at_start: Option<OpenAtStart>) -> Self {
         let mut chart = ChartState::default();
-        chart.tf = ui_state.timeframe.clone();
+        // A saved timeframe the chart does not know opens on 1m, never an empty chart.
+        chart.tf = if chart::TIMEFRAME_LABELS.iter().any(|(tf, _)| *tf == ui_state.timeframe) { ui_state.timeframe.clone() } else { "M1".into() };
         chart.overlays = ui_state.overlays.clone();
         let mut cockpit = CockpitState::default();
         cockpit.tab = DeskTab::from_id(&ui_state.tab).unwrap_or(DeskTab::Trade);
@@ -555,6 +556,16 @@ mod tests {
         SlotRegistry::current(&h.ctx)
     }
 
+    /// A saved timeframe the chart does not know (an older build's, a hand edit) opens on 1m,
+    /// never an empty chart.
+    #[test]
+    fn an_unknown_saved_timeframe_opens_on_one_minute() {
+        let shell = Shell::new(UiState { timeframe: "M2".into(), ..UiState::default() }, None);
+        assert_eq!(shell.chart.tf, "M1");
+        let shell = Shell::new(UiState { timeframe: "H4".into(), ..UiState::default() }, None);
+        assert_eq!(shell.chart.tf, "H4");
+    }
+
     #[test]
     fn no_slot_moves_or_resizes_when_the_data_changes() {
         let expected_slots = [
@@ -568,7 +579,7 @@ mod tests {
             for dock_tab in [DockTab::Orders, DockTab::ReleaseDesk] {
                 let reference = slots(DemoState::Normal, Data::Sample, tab, dock_tab);
                 let names: Vec<&str> = reference.names().collect();
-                // The tab's own slots (Phase 6 Part B: the Trade tab).
+                // Every tab's own slots (Phases 6 and 7).
                 let tab_slots: &[&str] = match tab {
                     DeskTab::Trade => &["trade.radar", "trade.status", "trade.ticket", "trade.tiles", "trade.today"],
                     DeskTab::History => &["history.range", "history.tiles", "history.scorecard", "history.list"],
@@ -576,7 +587,6 @@ mod tests {
                     DeskTab::News => &["news.view", "news.controls", "news.list"],
                     DeskTab::Guard => &["guard.status", "guard.curve", "guard.actions", "guard.rules"],
                     DeskTab::Settings => &["settings.general", "settings.services", "settings.mcp", "settings.shortcuts"],
-                    _ => &[],
                 };
                 let dock_slots: &[&str] = match dock_tab {
                     DockTab::Orders => &["orders.head", "orders.list"],
