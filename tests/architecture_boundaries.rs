@@ -116,13 +116,14 @@ fn ui_violations(text: &str) -> Vec<String> {
     for needle in ["rusqlite", "reqwest"] {
         found.extend(word_hits(&code, needle).into_iter().map(|at| (at, format!("uses `{needle}`"))));
     }
-    // `.state.write()`, with any whitespace around the dots.
+    // `.state.write()` and the other write locks, with any whitespace around the dots.
     for at in word_hits(&code, "state") {
         let dot_before = code[..at].trim_end().ends_with('.');
         let j = skip_ws(&code, at + "state".len());
         let writes = code[j..].starts_with('.') && {
             let k = skip_ws(&code, j + 1);
-            ident_at(&code, k) == Some("write") && code[skip_ws(&code, k + "write".len())..].starts_with('(')
+            // write, write_arc, try_write, try_write_for, ...: every way to take the write lock.
+            ident_at(&code, k).is_some_and(|m| m.starts_with("write") || m.starts_with("try_write"))
         };
         if dot_before && writes {
             found.push((at, "writes engine state directly (use an Engine method)".to_string()));
@@ -235,6 +236,10 @@ fn the_ui_scanner_catches_every_spelling_and_ignores_comments() {
     assert_eq!(ui_violations("x;\nuse crate\n    ::mt5::Tick;"), ["line 2: uses `crate::mt5`"]);
     assert_eq!(ui_violations("e . state . write().x = 1;"), ["line 1: writes engine state directly (use an Engine method)"]);
     assert!(ui_violations("use crate::{model::{Candle, Tick}, engine};").is_empty());
+    // Re-check of 0faaa1a: every write lock, called or not.
+    for spelling in ["e.state.write_arc()", "e.state.try_write()", "e.state.write::<X>()"] {
+        assert_eq!(ui_violations(spelling).len(), 1, "{spelling}");
+    }
     assert_eq!(ui_violations("let u = \"https://example.test\"; use crate::db;").len(), 1, "a URL's // is not a comment");
 }
 
