@@ -515,7 +515,7 @@ fn dashed_outline(painter: &Painter, rect: Rect, color: Color32) {
 /// The small icons painted on the row buttons (shapes, never font glyphs).
 #[derive(Clone, Copy)]
 enum Icon {
-    Check,
+    Shield,
     Plus,
     Cross,
 }
@@ -547,7 +547,13 @@ fn decorate(painter: &Painter, rect: Rect, label: &str, color: Color32, enabled:
     let s = Stroke::new(1.5_f32, if enabled { color } else { faded(color, 0.45) });
     let v = Vec2::new;
     let lines: [[Vec2; 2]; 2] = match icon {
-        Icon::Check => [[v(-4.0, 0.0), v(-1.5, 3.0)], [v(-1.5, 3.0), v(4.0, -3.5)]],
+        Icon::Shield => {
+            // A shield with a small check inside.
+            let outline = [v(-4.5, -4.0), v(0.0, -5.5), v(4.5, -4.0), v(4.5, 0.0), v(0.0, 5.5), v(-4.5, 0.0)].map(|p| c + p);
+            painter.add(egui::Shape::closed_line(outline.to_vec(), Stroke::new(1.3_f32, s.color)));
+            painter.add(egui::Shape::line([v(-2.0, 0.0), v(-0.5, 1.6), v(2.2, -1.4)].map(|p| c + p).to_vec(), Stroke::new(1.2_f32, s.color)));
+            return;
+        }
         Icon::Plus => [[v(-4.0, 0.0), v(4.0, 0.0)], [v(0.0, -4.0), v(0.0, 4.0)]],
         Icon::Cross => [[v(-3.5, -3.5), v(3.5, 3.5)], [v(-3.5, 3.5), v(3.5, -3.5)]],
     };
@@ -873,7 +879,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     // (the next card starts ROW_GAP under this one, whatever the buttons' height).
     let mut inner = centred_child(ui, rect);
     let resp = put_enabled(&mut inner, be_r, be.is_ok(), outline_button(BREAKEVEN, theme::GOLD, be.is_ok(), false, true).min_size(be_r.size()));
-    decorate(&painter, be_r, BREAKEVEN, theme::GOLD, be.is_ok(), Some(Icon::Check));
+    decorate(&painter, be_r, BREAKEVEN, theme::GOLD, be.is_ok(), Some(Icon::Shield));
     let resp = match be {
         Ok(()) => resp.on_hover_text("Moves the stop just past your entry price (0.05 on the winning side), so this trade can no longer lose."),
         Err(why) => resp.on_disabled_hover_text(why),

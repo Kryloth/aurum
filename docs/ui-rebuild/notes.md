@@ -979,7 +979,8 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   cells with a colour edge (green for open, grey for waiting, the total's sign); the bulk closes and
   the row buttons are outlined in their colour, a light wash while armed, and a dashed outline in
   their colour, faded, while they cannot act (`accent_chip`, `outline_button`, `decorate`). The
-  row buttons carry painted icons (check, plus, cross) and centred words (`centred_child`).
+  row buttons carry painted icons (a shield with a check for Breakeven, as in the mockup Mulla
+  liked; plus; cross) and centred words (`centred_child`).
 - Title Case on the controls (Mulla: "let's use capitalize lowercase for the text"): "3 Open",
   "2 Waiting", "Close Losers 0", "Close Winners 3", "Close All 5". "Stop to entry" is now
   "Breakeven" and "+SL −$35" is "Add Stop −$35" (`BREAKEVEN`, `plus_sl_label`); what they do and
