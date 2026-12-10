@@ -14,6 +14,15 @@ pub fn run_stdio_mcp() {
         eprintln!("Failed to open Aurum DB");
         return;
     };
+    // The UI shows the data server as connected while this is at most 45 s old (B1.11). The
+    // thread ends with the process.
+    std::thread::spawn(|| {
+        let Ok(beat_db) = Database::open(&db_path()) else { return };
+        loop {
+            beat_db.set_meta(crate::market::MCP_HEARTBEAT_KEY, &Utc::now().timestamp().to_string());
+            std::thread::sleep(std::time::Duration::from_secs(crate::market::MCP_HEARTBEAT_SECS));
+        }
+    });
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 

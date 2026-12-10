@@ -535,6 +535,9 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         bootstrap_status: None,
         notice: None,
         busy_trade: false,
+        anchors: crate::market::anchors(&tf("M1"), &tf("H1"), Some(BID), now, config.timezone_offset_mins),
+        spread: Some(crate::market::SpreadView { bid: BID, ask: ASK, median: Some(0.12), state: crate::market::spread_state(ASK - BID, Some(0.12)) }),
+        mcp_seen_utc: Some(now - 20),
         config,
     }
 }

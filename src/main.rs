@@ -10,6 +10,7 @@ mod discipline;
 mod engine;
 mod explain;
 mod indicators;
+mod market;
 mod mcp;
 mod model;
 mod mt5;

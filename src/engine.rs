@@ -14,6 +14,7 @@ use crate::discipline::{
     GuardSnapshot, GuardStateKind,
 };
 use crate::indicators::{build_setup_radar, SetupRadar};
+use crate::market::{self, Anchors, SpreadTracker, SpreadView};
 use crate::mt5::{
     close_mt5_terminal, install_mt5_services, ClosedTrade, DeskPayload, Mt5Bridge, Tick, TickFlow,
 };
@@ -74,6 +75,12 @@ pub struct LiveSnapshot {
     pub bootstrap_status: Option<String>,
     pub notice: Option<Notice>,
     pub busy_trade: bool,
+    /// 24h, Today and Week (top strip, B1.3-B1.5).
+    pub anchors: Anchors,
+    /// The live spread against its median since Aurum started (B1.6); `None` without a tick.
+    pub spread: Option<SpreadView>,
+    /// The MCP data server's last heartbeat (B1.11).
+    pub mcp_seen_utc: Option<i64>,
 }
 
 pub struct Engine {
@@ -86,6 +93,8 @@ pub struct Engine {
     /// Requests for more history, answered by the candle worker (`None` in demo mode).
     candle_requests: Option<UnboundedSender<CandleRequest>>,
     warned_3m_tickets: parking_lot::Mutex<HashSet<i64>>,
+    /// The spreads seen since Aurum started, and the tick time last counted.
+    spreads: parking_lot::Mutex<(SpreadTracker, i64)>,
     prev_open_tickets: parking_lot::Mutex<HashMap<i64, f64>>,
     prev_guard_locked: parking_lot::Mutex<bool>,
     /// Demo mode (`--demo`): no bridge process, no engine threads, every action refused.
@@ -158,6 +167,9 @@ impl Engine {
             headlines: initial_headlines,
             outlook_1h: estimate_swing(&db, 1.0, None),
             outlook_4h: estimate_swing(&db, 4.0, None),
+            anchors: Anchors::default(),
+            spread: None,
+            mcp_seen_utc: None,
             outlook_12h: estimate_swing(&db, 12.0, None),
             history_days: 7,
             history_trades: Vec::new(),
@@ -183,6 +195,7 @@ impl Engine {
             candles: Mutex::new(store),
             candle_requests: Some(candle_tx),
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
+            spreads: parking_lot::Mutex::new((SpreadTracker::default(), 0)),
             prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
             prev_guard_locked: parking_lot::Mutex::new(false),
             demo: false,
@@ -209,6 +222,7 @@ impl Engine {
             candles: Mutex::new(candles),
             candle_requests: None,
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
+            spreads: parking_lot::Mutex::new((SpreadTracker::default(), 0)),
             prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
             prev_guard_locked: parking_lot::Mutex::new(false),
             demo: true,
@@ -385,8 +399,18 @@ impl Engine {
         }
         let now = Utc::now().timestamp();
         let tick = self.bridge.poll_tick();
+        let spread = tick.as_ref().map(|t| {
+            let mut seen = self.spreads.lock();
+            // Each new tick counts once, however often it is polled.
+            if t.time_msc_utc != seen.1 {
+                seen.1 = t.time_msc_utc;
+                seen.0.push(t.ask - t.bid);
+            }
+            SpreadView { bid: t.bid, ask: t.ask, median: seen.0.median(), state: seen.0.state(t.ask - t.bid) }
+        });
         {
             let mut st = self.state.write();
+            st.spread = spread;
             if let Some(t) = tick.clone() {
                 st.tick = Some(t);
                 st.tick_live = true;
@@ -508,13 +532,15 @@ impl Engine {
             None
         };
 
-        // Recompute Setup Radar
+        // Recompute Setup Radar (and the top strip's anchors from the same bars)
+        let anchors;
         let radar = {
             let (m1, m5, m15, h1, h4) = {
                 let store = self.candles.lock();
                 (store.bars("M1"), store.bars("M5"), store.bars("M15"), store.bars("H1"), store.bars("H4"))
             };
             let (m1, m5, m15, h1, h4) = (&*m1, &*m5, &*m15, &*h1, &*h4);
+            anchors = market::anchors(m1, h1, tick.as_ref().map(|t| t.bid), now, tz_off);
             let st = self.state.read();
             let live_bid = tick.as_ref().map(|t| t.bid);
             let live_spread = tick.as_ref().map(|t| t.ask - t.bid);
@@ -541,12 +567,16 @@ impl Engine {
             ))
         };
 
+        let mcp_seen_utc = self.db.get_meta(market::MCP_HEARTBEAT_KEY).and_then(|v| v.parse().ok());
+
         let mut st = self.state.write();
         st.desk = Some(desk);
         if guard.is_some() {
             st.guard = guard;
         }
         st.radar = radar;
+        st.anchors = anchors;
+        st.mcp_seen_utc = mcp_seen_utc;
     }
 
     /// Brings every timeframe up to now from the bridge into SQLite and the store. True if at
