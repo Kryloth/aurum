@@ -1,0 +1,9 @@
+{
+  "symbol": "XAUUSD247",
+  "discipline": {
+    "daily_loss_limit": 100,
+    "daily_profit_target": 200,
+    "max_order_lots": 1,
+    "default_emergency_sl": 40
+  }
+}

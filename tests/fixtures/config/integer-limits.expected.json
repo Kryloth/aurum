@@ -1,0 +1,25 @@
+{
+  "close_mt5_on_done": true,
+  "discipline": {
+    "allow_override": false,
+    "daily_loss_limit": 100.0,
+    "daily_profit_ceiling": 400.0,
+    "daily_profit_target": 200.0,
+    "default_emergency_sl": 40.0,
+    "loss_cooldown_secs": 600,
+    "max_batch_lots": 5.0,
+    "max_open_positions": 3,
+    "max_order_lots": 1.0,
+    "max_spread_warn": 0.45,
+    "max_total_lots": 0.2,
+    "news_block_mins": 0,
+    "peak_giveback_limit": 60.0,
+    "peak_lock_arm_at": 100.0,
+    "require_stop_loss": false,
+    "scalp_time_warn_secs": 180,
+    "warn_counter_trend": true
+  },
+  "sound_enabled": true,
+  "symbol": "XAUUSD247",
+  "timezone_offset_mins": 420
+}

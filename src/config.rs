@@ -424,4 +424,32 @@ mod tests {
         draft.sync(&saved_live);
         assert_eq!(draft.edit, saved_live);
     }
+
+    /// The config file is shared with every Aurum build that reads it, so a change to the config
+    /// types must not change what is written. Each input under `tests/fixtures/config/` is loaded
+    /// and saved in place; the result must equal its `.expected.json`, written by the code at
+    /// b230749. On a mismatch the actual text is left in `target/fixture-actual/` to compare.
+    #[test]
+    fn config_files_are_written_exactly_as_before() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config");
+        let mut failed = Vec::new();
+        for name in ["default", "every-limit-set", "integer-limits"] {
+            let input = fs::read_to_string(dir.join(format!("{name}.json"))).unwrap();
+            let path = temp_config(&format!("fixture-{name}"));
+            fs::write(&path, &input).unwrap();
+            let cfg = load_config_at(&path);
+            save_config_at(&path, &cfg).unwrap();
+            let actual = fs::read_to_string(&path).unwrap();
+            let expected = fs::read_to_string(dir.join(format!("{name}.expected.json")))
+                .unwrap_or_default()
+                .replace("\r\n", "\n");
+            if actual.trim_end() != expected.trim_end() {
+                let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/fixture-actual");
+                let _ = fs::create_dir_all(&out);
+                let _ = fs::write(out.join(format!("{name}.expected.json")), &actual);
+                failed.push(name);
+            }
+        }
+        assert!(failed.is_empty(), "config written differently for {failed:?}; see target/fixture-actual/");
+    }
 }

@@ -1,0 +1,40 @@
+{
+  "close_mt5_on_done": false,
+  "discipline": {
+    "allow_override": true,
+    "daily_loss_limit": 142.1,
+    "daily_profit_ceiling": 612.25,
+    "daily_profit_target": 225.5,
+    "default_emergency_sl": 27.5,
+    "loss_cooldown_secs": 900,
+    "max_batch_lots": 0.45,
+    "max_open_positions": 5,
+    "max_order_lots": 0.15,
+    "max_spread_warn": 0.6,
+    "max_total_lots": 0.35,
+    "news_block_mins": 10,
+    "peak_giveback_limit": 33.33,
+    "peak_lock_arm_at": 80.75,
+    "require_stop_loss": true,
+    "scalp_time_warn_secs": 240,
+    "warn_counter_trend": false
+  },
+  "sound_enabled": false,
+  "symbol": "XAUUSD",
+  "timezone_offset_mins": -300,
+  "ui_state": {
+    "dock_height": 300.0,
+    "overlays": {
+      "show_ema": false,
+      "show_legend": false,
+      "show_levels": true,
+      "show_m15_ema": true,
+      "show_news": true,
+      "show_sessions": false,
+      "show_vwap": false
+    },
+    "panel_width": 420.0,
+    "tab": "guard",
+    "timeframe": "M15"
+  }
+}
