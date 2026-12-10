@@ -19,6 +19,9 @@ use crate::mt5::{
     close_mt5_terminal, install_mt5_services, ClosedTrade, DeskPayload, Mt5Bridge, Tick, TickFlow,
 };
 use crate::reactions;
+/// The services status the engine reports when MetaTrader 5 must close first (Settings shows it).
+#[cfg_attr(not(test), expect(unused_imports, reason = "read by the Settings fit test only"))]
+pub use crate::mt5::RESTART_TO_INSTALL;
 use crate::news::{fetch_fxssi_sentiment, ingest_mt5_calendar, poll_rss, RetailSentiment};
 use crate::sound::{self, SoundKind};
 use chrono::Utc;

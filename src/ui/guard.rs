@@ -20,7 +20,14 @@ pub const STATUS_H: f32 = 96.0;
 pub const CURVE_H: f32 = 350.0;
 pub const ACTIONS_H: f32 = 124.0;
 /// Fourteen rule rows, three switches and the save button at the narrowest panel.
-pub const RULES_H: f32 = 590.0;
+pub const RULES_H: f32 = 610.0;
+/// The new rule that waits for the next day like the other limits (it is in
+/// `DisciplineConfig::daily_limits_differ`).
+pub const NEXT_DAY_NEW_RULES: [&str; 1] = ["Block around big US news (min)"];
+/// The two new settings that apply as soon as they are saved (the engine reads them from the
+/// live config, not from today's frozen rules).
+pub const IMMEDIATE_RULES: [&str; 2] = ["Emergency stop, +SL ($)", "Spread warning above ($)"];
+
 /// "Done for today" ignores a second click this soon (an accidental double-click), and forgets
 /// the first after 4 s (as before).
 const DONE_DOUBLE_CLICK_GUARD_MS: u128 = 400;
@@ -236,24 +243,30 @@ fn rules_card(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
             row(ui, "Scalp overhold alert (sec)", &mut |ui| {
                 ui.add(egui::DragValue::new(&mut d.scalp_time_warn_secs).speed(15).range(0..=3600));
             });
-            // The three that had no UI (design "Right panel tabs", Guard).
-            row(ui, "Emergency stop, +SL ($)", &mut |ui| {
-                ui.add(drag_typed(&mut d.default_emergency_sl, Dollars::get, Dollars::new).speed(1.0).range(1.0..=10000.0))
-                    .on_hover_text("The stop +SL sets on a position without one, in dollars from its entry.");
+            // One of the three that had no UI (design "Right panel tabs", Guard). Its range is the
+            // guard's own (`sanitized`), so drawing it never clamps a stored value.
+            row(ui, NEXT_DAY_NEW_RULES[0], &mut |ui| {
+                ui.add(egui::DragValue::new(&mut d.news_block_mins).speed(1).range(0..=i64::MAX))
+                    .on_hover_text("No new orders from this many minutes before a big US release until up to 5 minutes after it. 0 warns only.");
             });
-            row(ui, "Block before big US news (min)", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut d.news_block_mins).speed(1).range(0..=240))
-                    .on_hover_text("No new orders this many minutes either side of a big US release. 0 warns only.");
-            });
-            row(ui, "Spread warning above ($)", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut d.max_spread_warn).speed(0.01).range(0.01..=10.0).fixed_decimals(2))
-                    .on_hover_text("The radar and the guard warn when the spread is wider than this.");
-            });
+        });
+        // The other two apply as soon as they are saved: say so where they are set.
+        ui.label(RichText::new("These two apply as soon as you save:").size(theme::FONT_SMALL).color(theme::WARNING));
+        egui::Grid::new("guard_rules_now").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            ui.label(RichText::new(IMMEDIATE_RULES[0]).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
+            ui.add(drag_typed(&mut d.default_emergency_sl, Dollars::get, Dollars::new).speed(1.0).range(f64::MIN_POSITIVE..=f64::MAX))
+                .on_hover_text("The stop +SL sets on a position without one, in dollars from its entry.");
+            ui.end_row();
+            ui.label(RichText::new(IMMEDIATE_RULES[1]).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
+            ui.add(egui::DragValue::new(&mut d.max_spread_warn).speed(0.01).range(f64::MIN_POSITIVE..=f64::MAX).fixed_decimals(2))
+                .on_hover_text("The setup radar warns when the spread is wider than this.");
+            ui.end_row();
         });
         ui.checkbox(&mut d.require_stop_loss, RichText::new("Require an emergency stop on every order").size(theme::FONT_SMALL));
         ui.checkbox(&mut d.warn_counter_trend, RichText::new("Warn on entries against the 15m trend").size(theme::FONT_SMALL));
         ui.checkbox(&mut d.allow_override, RichText::new("Allow the deliberate override phrase (next day)").size(theme::FONT_SMALL));
-        if ui.button("Save rules for the next day").clicked() {
+        let save = ui.button("Save rules").on_hover_text("The limits apply from the next trading day; the emergency stop and the spread warning at once.");
+        if save.clicked() {
             saved = engine.save_new_config(shared.edit.clone()).is_ok();
         }
     });
@@ -284,6 +297,39 @@ mod tests {
         assert_eq!((d.default_emergency_sl, d.news_block_mins, d.max_spread_warn), (Dollars::new(22.0), 15, 0.6));
         let bad = DisciplineConfig { default_emergency_sl: Dollars::new(0.0), news_block_mins: -5, max_spread_warn: f64::NAN, ..DisciplineConfig::default() }.sanitized();
         assert_eq!((bad.default_emergency_sl, bad.news_block_mins, bad.max_spread_warn), (Dollars::new(35.0), 0, 0.45));
+    }
+
+    /// The card says when each new rule applies, and the engine agrees: a change to the news
+    /// block waits for the next day (it is one of the frozen limits); a change to the emergency
+    /// stop or the spread warning does not.
+    #[test]
+    fn the_card_says_when_each_new_rule_applies() {
+        let base = DisciplineConfig::default();
+        let stop = DisciplineConfig { default_emergency_sl: Dollars::new(20.0), ..base.clone() };
+        let spread = DisciplineConfig { max_spread_warn: 0.9, ..base.clone() };
+        let news = DisciplineConfig { news_block_mins: 15, ..base.clone() };
+        assert!(!base.daily_limits_differ(&stop) && !base.daily_limits_differ(&spread), "these apply at once");
+        assert!(base.daily_limits_differ(&news), "the news block waits for the next day");
+        assert_eq!(IMMEDIATE_RULES, ["Emergency stop, +SL ($)", "Spread warning above ($)"]);
+        assert!(NEXT_DAY_NEW_RULES.contains(&"Block around big US news (min)"));
+    }
+
+    /// Drawing the card never rewrites a stored value the guard accepts, however large.
+    #[test]
+    fn opening_the_rules_leaves_stored_values_alone() {
+        let engine = Engine::demo(demo::snapshot(DemoState::Normal, 1_796_817_600), demo::candle_store(1_796_817_600));
+        let snap = engine.state.read().clone();
+        let mut state = CockpitState::default();
+        let mut draft = ConfigDraft::new(&snap.config);
+        (draft.edit.discipline.news_block_mins, draft.edit.discipline.default_emergency_sl, draft.edit.discipline.max_spread_warn) = (300, Dollars::new(20_000.0), 50.0);
+        state.draft = Some(draft);
+        let mut h = Harness::new(Vec2::new(400.0, 900.0));
+        h.frame(|ui| {
+            widgets::SlotRegistry::begin_frame(ui.ctx());
+            slot(ui, "r", Vec2::new(380.0, RULES_H), |ui| rules_card(ui, &engine, &snap, &mut state));
+        });
+        let d = &state.draft.as_ref().unwrap().edit.discipline;
+        assert_eq!((d.news_block_mins, d.default_emergency_sl, d.max_spread_warn), (300, Dollars::new(20_000.0), 50.0));
     }
 
     #[test]

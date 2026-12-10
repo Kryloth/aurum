@@ -884,3 +884,16 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
   module.
 - `tools/verify-aurum.ps1` shoots eleven frames: the five before, plus Market, News, All news,
   Guard in cooldown, Settings and the dock with closing unlocked.
+- Fixed after the Part E review: the rules card now says when each new rule applies, as the
+  engine does it. The news block waits for the next day with the other limits; the emergency
+  stop and the spread warning apply as soon as they are saved (the engine reads them from the
+  live config), under their own "These two apply as soon as you save:" line, and the button is
+  "Save rules" with a tooltip that says both. Freezing those two would change the guard, which
+  this rebuild may not do. A test ties the grouping to `daily_limits_differ`. The three new
+  rows take the guard's own ranges, so drawing them never clamps a stored value. The news
+  block's tooltip says what the check does (from N minutes before until up to 5 after), the
+  spread tooltip names only the radar, and the services status wraps in full again; its
+  restart message names the real button.
+- Left from the Part E review (minor): the round-trip test does not go through the card's rows;
+  the lock and the services button now show the demo's refusal as a notice; "Peak +$42" is
+  clipped at the top of the curve (as before).

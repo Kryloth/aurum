@@ -12,7 +12,7 @@ use egui::{RichText, Vec2};
 use std::sync::Arc;
 
 pub const GENERAL_H: f32 = 230.0;
-pub const SERVICES_H: f32 = 110.0;
+pub const SERVICES_H: f32 = 140.0;
 pub const MCP_H: f32 = 150.0;
 pub const SHORTCUTS_H: f32 = 230.0;
 
@@ -94,7 +94,8 @@ fn services(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) -> f32
     fixed_card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         title(ui, "MT5 services (1 ms ticks and the calendar)");
-        ui.add(egui::Label::new(small(&snap.service_status).color(theme::TEXT_MUTED)).truncate());
+        // In full, as before: it can be a two-line instruction.
+        ui.label(small(&snap.service_status).color(theme::TEXT_MUTED));
         if ui.button("Install or verify the MT5 services").clicked() {
             if let Err(e) = engine.trigger_install_services() {
                 engine.set_notice(e, true);
@@ -155,7 +156,9 @@ mod tests {
     fn the_settings_cards_fit_their_slots_at_the_narrowest_panel() {
         let w = theme::PANEL_MIN_W - 2.0 * theme::SPACE_M;
         let engine = Engine::demo(demo::snapshot(DemoState::Normal, 1_796_817_600), demo::candle_store(1_796_817_600));
-        let snap = engine.state.read().clone();
+        let mut snap = engine.state.read().clone();
+        // The longest services message the bridge sets (`mt5.rs`).
+        snap.service_status = crate::engine::RESTART_TO_INSTALL.to_string();
         let mut state = CockpitState::default();
         let mut h = Harness::new(Vec2::new(w + 16.0, 1200.0));
         h.frame(|ui| {

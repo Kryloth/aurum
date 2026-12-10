@@ -80,6 +80,10 @@ pub struct PlaceOrdersResult {
     pub error: Option<String>,
 }
 
+/// The services message when MetaTrader 5 has to close first; it names Settings' button.
+pub const RESTART_TO_INSTALL: &str =
+    "MT5 is open: close MetaTrader 5 once and click \"Install or verify the MT5 services\" in Settings to activate 1 ms tick push.";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClosedOrderResult {
     pub ticket: i64,
@@ -1014,7 +1018,7 @@ pub fn install_mt5_services(symbol: &str) -> String {
     }
 
     if needs_restart {
-        "MT5 is open: close MetaTrader 5 once and click Install Services in Settings to activate 1ms tick push.".into()
+        RESTART_TO_INSTALL.into()
     } else if installed_any {
         "AurumCalendar and AurumTickPush (1ms) services installed and enabled.".into()
     } else {
