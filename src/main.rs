@@ -6,6 +6,7 @@ mod candles;
 mod config;
 mod db;
 mod demo;
+mod digest;
 mod discipline;
 mod engine;
 mod explain;

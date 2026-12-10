@@ -823,3 +823,19 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
   compensated since 3.12; last bit only); the golden sample does not reach the neutral lean, "no
   strong signals", the regime fallback, more than five watch rows or the MCP-only fields, and
   nothing tests `from_db`; with no crowd data the crowd cells' "-" keeps its green and red.
+- `src/digest.rs` (Part C): the old `day_digest` ported as a pure function, `from_parts` (the
+  last seven days from bars, releases and headlines read once) and `digest` (from the database).
+  Golden test `the_daily_summary_matches_the_old_app` on `tests/fixtures/digest_golden.json`,
+  made by `tests/fixtures/make_digest_golden.py`: the old `day_digest` runs unchanged over a
+  minimal stand-in for the one-day H1 frame (pandas is not installed).
+- The Market tab's `market.digest` slot (620 px) scrolls the seven cards, which grow inside it
+  (the design allows expanding rows there). A title or change chip toggles that day's shading
+  on the chart (`ChartSpan`, which also zooms to it); a key-news row opens its releases in the
+  Release desk; a topic chip unfolds its example headlines in place.
+
+### Part C things to know
+
+- The digest is worked out with the calendar every three minutes (the old panel reloaded every
+  five) and at start; the demo's comes from the real code on the sample.
+- The old title click only centred the chart and the chip shaded the day; here both shade and
+  zoom to the day (one action instead of two near-identical ones).

@@ -1,0 +1,926 @@
+{
+ "tz_minutes": 420,
+ "days": [
+  {
+   "name": "busy weekday",
+   "day_start": 1796835600,
+   "now": 1796932800,
+   "h1": [
+    {
+     "time": 1796835600,
+     "open": 3760.0,
+     "high": 3761.38,
+     "low": 3759.02,
+     "close": 3761.21
+    },
+    {
+     "time": 1796839200,
+     "open": 3761.21,
+     "high": 3761.74,
+     "low": 3760.14,
+     "close": 3760.45
+    },
+    {
+     "time": 1796842800,
+     "open": 3760.45,
+     "high": 3761.53,
+     "low": 3759.94,
+     "close": 3760.26
+    },
+    {
+     "time": 1796846400,
+     "open": 3760.26,
+     "high": 3760.49,
+     "low": 3758.82,
+     "close": 3759.08
+    },
+    {
+     "time": 1796850000,
+     "open": 3759.08,
+     "high": 3760.22,
+     "low": 3758.4,
+     "close": 3759.98
+    },
+    {
+     "time": 1796853600,
+     "open": 3759.98,
+     "high": 3761.9,
+     "low": 3758.83,
+     "close": 3761.82
+    },
+    {
+     "time": 1796857200,
+     "open": 3761.82,
+     "high": 3762.27,
+     "low": 3760.16,
+     "close": 3760.87
+    },
+    {
+     "time": 1796860800,
+     "open": 3760.87,
+     "high": 3762.8,
+     "low": 3760.45,
+     "close": 3762.48
+    },
+    {
+     "time": 1796864400,
+     "open": 3762.48,
+     "high": 3764.62,
+     "low": 3762.19,
+     "close": 3764.47
+    },
+    {
+     "time": 1796868000,
+     "open": 3764.47,
+     "high": 3765.24,
+     "low": 3764.43,
+     "close": 3764.61
+    },
+    {
+     "time": 1796871600,
+     "open": 3764.61,
+     "high": 3765.8,
+     "low": 3762.45,
+     "close": 3763.61
+    },
+    {
+     "time": 1796875200,
+     "open": 3763.61,
+     "high": 3763.61,
+     "low": 3761.29,
+     "close": 3761.69
+    },
+    {
+     "time": 1796878800,
+     "open": 3761.69,
+     "high": 3762.57,
+     "low": 3760.53,
+     "close": 3760.6
+    },
+    {
+     "time": 1796882400,
+     "open": 3760.6,
+     "high": 3783.1,
+     "low": 3758.68,
+     "close": 3782.1
+    },
+    {
+     "time": 1796886000,
+     "open": 3780.19,
+     "high": 3780.54,
+     "low": 3777.55,
+     "close": 3778.58
+    },
+    {
+     "time": 1796889600,
+     "open": 3778.58,
+     "high": 3779.65,
+     "low": 3777.62,
+     "close": 3778.73
+    },
+    {
+     "time": 1796893200,
+     "open": 3778.73,
+     "high": 3780.67,
+     "low": 3778.61,
+     "close": 3780.08
+    },
+    {
+     "time": 1796896800,
+     "open": 3780.08,
+     "high": 3780.46,
+     "low": 3779.8,
+     "close": 3779.98
+    },
+    {
+     "time": 1796900400,
+     "open": 3779.98,
+     "high": 3780.82,
+     "low": 3779.76,
+     "close": 3779.95
+    },
+    {
+     "time": 1796904000,
+     "open": 3779.95,
+     "high": 3779.98,
+     "low": 3777.47,
+     "close": 3778.11
+    },
+    {
+     "time": 1796907600,
+     "open": 3778.11,
+     "high": 3779.18,
+     "low": 3776.62,
+     "close": 3777.59
+    },
+    {
+     "time": 1796911200,
+     "open": 3777.59,
+     "high": 3779.42,
+     "low": 3776.86,
+     "close": 3779.21
+    },
+    {
+     "time": 1796914800,
+     "open": 3779.21,
+     "high": 3779.71,
+     "low": 3777.23,
+     "close": 3777.66
+    },
+    {
+     "time": 1796918400,
+     "open": 3777.66,
+     "high": 3778.45,
+     "low": 3776.83,
+     "close": 3777.16
+    }
+   ],
+   "releases": [
+    {
+     "value_id": 1,
+     "event_id": 11,
+     "time_utc": 1796842800,
+     "country": "",
+     "currency": "CNY",
+     "name": "Caixin Services PMI",
+     "importance": 2,
+     "unit": "none",
+     "multiplier": 0,
+     "actual": 52.1,
+     "forecast": 51.8,
+     "previous": 51.5,
+     "ret_1h": 0.8
+    },
+    {
+     "value_id": 2,
+     "event_id": 12,
+     "time_utc": 1796868000,
+     "country": "",
+     "currency": "EUR",
+     "name": "ECB Interest Rate Decision",
+     "importance": 3,
+     "unit": "percent",
+     "multiplier": 0,
+     "actual": 2.0,
+     "forecast": 2.0,
+     "previous": 2.25,
+     "ret_1h": -3.25
+    },
+    {
+     "value_id": 3,
+     "event_id": 13,
+     "time_utc": 1796881800,
+     "country": "",
+     "currency": "USD",
+     "name": "CPI m/m",
+     "importance": 2,
+     "unit": "percent",
+     "multiplier": 0,
+     "actual": 0.4,
+     "forecast": 0.3,
+     "previous": 0.2,
+     "ret_1h": 18.4
+    },
+    {
+     "value_id": 4,
+     "event_id": 14,
+     "time_utc": 1796881800,
+     "country": "",
+     "currency": "USD",
+     "name": "CPI y/y",
+     "importance": 3,
+     "unit": "percent",
+     "multiplier": 0,
+     "actual": 3.1,
+     "forecast": 2.9,
+     "previous": 2.9,
+     "ret_1h": 18.4
+    },
+    {
+     "value_id": 5,
+     "event_id": 15,
+     "time_utc": 1796881800,
+     "country": "",
+     "currency": "USD",
+     "name": "Core CPI m/m",
+     "importance": 3,
+     "unit": "percent",
+     "multiplier": 0,
+     "actual": 0.3,
+     "forecast": 0.3,
+     "previous": 0.2,
+     "ret_1h": null
+    },
+    {
+     "value_id": 6,
+     "event_id": 16,
+     "time_utc": 1796889600,
+     "country": "",
+     "currency": "USD",
+     "name": "Initial Jobless Claims",
+     "importance": 2,
+     "unit": "job",
+     "multiplier": 1,
+     "actual": 221.0,
+     "forecast": null,
+     "previous": 218.0,
+     "ret_1h": -1.5
+    },
+    {
+     "value_id": 10,
+     "event_id": 20,
+     "time_utc": 1796889600,
+     "country": "",
+     "currency": "USD",
+     "name": "Unemployment Rate",
+     "importance": 3,
+     "unit": "percent",
+     "multiplier": 0,
+     "actual": 4.3,
+     "forecast": 4.2,
+     "previous": 4.2,
+     "ret_1h": -1.5
+    },
+    {
+     "value_id": 7,
+     "event_id": 17,
+     "time_utc": 1796907600,
+     "country": "",
+     "currency": "USD",
+     "name": "Fed Chair Powell Speech",
+     "importance": 3,
+     "unit": "none",
+     "multiplier": 0,
+     "actual": null,
+     "forecast": null,
+     "previous": null,
+     "ret_1h": null
+    }
+   ],
+   "headlines": [
+    {
+     "title": "Gold climbs as Fed rate cut bets grow",
+     "url": "https://example.invalid/0",
+     "time_utc": 1796839200,
+     "tone": 0.6
+    },
+    {
+     "title": "Dollar slides after hot CPI print",
+     "url": "https://example.invalid/1",
+     "time_utc": 1796842800,
+     "tone": 0.4
+    },
+    {
+     "title": "Oil jumps as Hormuz tensions flare",
+     "url": "https://example.invalid/2",
+     "time_utc": 1796846400,
+     "tone": 0.2
+    },
+    {
+     "title": "Treasury yields fall; bullion firm",
+     "url": "https://example.invalid/3",
+     "time_utc": 1796850000,
+     "tone": 0.5
+    },
+    {
+     "title": "Fed's Powell says inflation still too high",
+     "url": "https://example.invalid/4",
+     "time_utc": 1796853600,
+     "tone": -0.3
+    },
+    {
+     "title": "Gold miners rally with silver",
+     "url": "https://example.invalid/5",
+     "time_utc": 1796857200,
+     "tone": 0.4
+    },
+    {
+     "title": "Jobless claims rise as economy cools",
+     "url": "https://example.invalid/6",
+     "time_utc": 1796860800,
+     "tone": 0.1
+    },
+    {
+     "title": "Iran warns of strikes; oil and gold up",
+     "url": "https://example.invalid/7",
+     "time_utc": 1796864400,
+     "tone": 0.3
+    }
+   ]
+  },
+  {
+   "name": "quiet saturday",
+   "day_start": 1797008400,
+   "now": 1797116400,
+   "h1": [
+    {
+     "time": 1797008400,
+     "open": 3770.0,
+     "high": 3770.13,
+     "low": 3769.51,
+     "close": 3769.72
+    },
+    {
+     "time": 1797012000,
+     "open": 3769.72,
+     "high": 3769.93,
+     "low": 3769.5,
+     "close": 3769.55
+    },
+    {
+     "time": 1797015600,
+     "open": 3769.55,
+     "high": 3770.04,
+     "low": 3769.4,
+     "close": 3769.89
+    },
+    {
+     "time": 1797019200,
+     "open": 3769.89,
+     "high": 3770.33,
+     "low": 3769.8,
+     "close": 3770.26
+    },
+    {
+     "time": 1797022800,
+     "open": 3770.26,
+     "high": 3770.36,
+     "low": 3770.01,
+     "close": 3770.23
+    },
+    {
+     "time": 1797026400,
+     "open": 3770.23,
+     "high": 3770.48,
+     "low": 3770.1,
+     "close": 3770.24
+    },
+    {
+     "time": 1797030000,
+     "open": 3770.24,
+     "high": 3770.42,
+     "low": 3770.05,
+     "close": 3770.38
+    },
+    {
+     "time": 1797033600,
+     "open": 3770.38,
+     "high": 3770.61,
+     "low": 3769.9,
+     "close": 3770.09
+    },
+    {
+     "time": 1797037200,
+     "open": 3770.09,
+     "high": 3770.52,
+     "low": 3769.93,
+     "close": 3770.41
+    },
+    {
+     "time": 1797040800,
+     "open": 3770.41,
+     "high": 3770.51,
+     "low": 3770.05,
+     "close": 3770.13
+    },
+    {
+     "time": 1797044400,
+     "open": 3770.13,
+     "high": 3770.27,
+     "low": 3769.77,
+     "close": 3769.92
+    },
+    {
+     "time": 1797048000,
+     "open": 3769.92,
+     "high": 3770.13,
+     "low": 3769.62,
+     "close": 3769.83
+    },
+    {
+     "time": 1797051600,
+     "open": 3769.83,
+     "high": 3769.92,
+     "low": 3769.56,
+     "close": 3769.7
+    },
+    {
+     "time": 1797055200,
+     "open": 3769.7,
+     "high": 3769.93,
+     "low": 3769.31,
+     "close": 3769.46
+    },
+    {
+     "time": 1797058800,
+     "open": 3769.46,
+     "high": 3769.89,
+     "low": 3769.24,
+     "close": 3769.76
+    },
+    {
+     "time": 1797062400,
+     "open": 3769.76,
+     "high": 3769.88,
+     "low": 3769.55,
+     "close": 3769.84
+    },
+    {
+     "time": 1797066000,
+     "open": 3769.84,
+     "high": 3770.16,
+     "low": 3769.66,
+     "close": 3770.08
+    },
+    {
+     "time": 1797069600,
+     "open": 3770.08,
+     "high": 3770.54,
+     "low": 3770.04,
+     "close": 3770.3
+    },
+    {
+     "time": 1797073200,
+     "open": 3770.3,
+     "high": 3770.88,
+     "low": 3770.27,
+     "close": 3770.67
+    },
+    {
+     "time": 1797076800,
+     "open": 3770.67,
+     "high": 3771.0,
+     "low": 3770.64,
+     "close": 3770.92
+    },
+    {
+     "time": 1797080400,
+     "open": 3770.92,
+     "high": 3771.2,
+     "low": 3770.75,
+     "close": 3771.03
+    },
+    {
+     "time": 1797084000,
+     "open": 3771.03,
+     "high": 3771.22,
+     "low": 3770.65,
+     "close": 3770.77
+    },
+    {
+     "time": 1797087600,
+     "open": 3770.77,
+     "high": 3771.03,
+     "low": 3770.72,
+     "close": 3770.98
+    },
+    {
+     "time": 1797091200,
+     "open": 3770.98,
+     "high": 3771.44,
+     "low": 3770.91,
+     "close": 3771.33
+    }
+   ],
+   "releases": [],
+   "headlines": [
+    {
+     "title": "Gold steady in thin weekend trade",
+     "url": "https://example.invalid/90",
+     "time_utc": 1797015600,
+     "tone": 0.0
+    },
+    {
+     "title": "Weekend quiet for metals",
+     "url": "https://example.invalid/91",
+     "time_utc": 1797017400,
+     "tone": -0.05
+    }
+   ]
+  },
+  {
+   "name": "today so far",
+   "day_start": 1797094800,
+   "now": 1797128400,
+   "h1": [
+    {
+     "time": 1797094800,
+     "open": 3790.0,
+     "high": 3790.86,
+     "low": 3789.16,
+     "close": 3789.98
+    },
+    {
+     "time": 1797098400,
+     "open": 3789.98,
+     "high": 3790.22,
+     "low": 3789.18,
+     "close": 3789.3
+    },
+    {
+     "time": 1797102000,
+     "open": 3789.3,
+     "high": 3789.59,
+     "low": 3788.13,
+     "close": 3789.01
+    },
+    {
+     "time": 1797105600,
+     "open": 3789.01,
+     "high": 3790.02,
+     "low": 3788.51,
+     "close": 3789.64
+    },
+    {
+     "time": 1797109200,
+     "open": 3789.64,
+     "high": 3790.21,
+     "low": 3788.52,
+     "close": 3788.72
+    },
+    {
+     "time": 1797112800,
+     "open": 3788.72,
+     "high": 3789.52,
+     "low": 3787.27,
+     "close": 3787.41
+    },
+    {
+     "time": 1797116400,
+     "open": 3787.41,
+     "high": 3788.27,
+     "low": 3785.29,
+     "close": 3786.15
+    },
+    {
+     "time": 1797120000,
+     "open": 3786.15,
+     "high": 3786.71,
+     "low": 3785.55,
+     "close": 3785.74
+    },
+    {
+     "time": 1797123600,
+     "open": 3785.74,
+     "high": 3787.37,
+     "low": 3785.68,
+     "close": 3786.65
+    }
+   ],
+   "releases": [
+    {
+     "value_id": 8,
+     "event_id": 18,
+     "time_utc": 1797125400,
+     "country": "",
+     "currency": "USD",
+     "name": "Retail Sales m/m",
+     "importance": 3,
+     "unit": "percent",
+     "multiplier": 0,
+     "actual": -0.2,
+     "forecast": 0.3,
+     "previous": 0.5,
+     "ret_1h": null
+    }
+   ],
+   "headlines": []
+  },
+  {
+   "name": "no bars",
+   "day_start": 1797181200,
+   "now": 1797354000,
+   "h1": [],
+   "releases": [
+    {
+     "value_id": 9,
+     "event_id": 19,
+     "time_utc": 1797184800,
+     "country": "",
+     "currency": "GBP",
+     "name": "Bank Holiday",
+     "importance": 2,
+     "unit": "none",
+     "multiplier": 0,
+     "actual": null,
+     "forecast": null,
+     "previous": null,
+     "ret_1h": null
+    }
+   ],
+   "headlines": []
+  },
+  {
+   "name": "empty",
+   "day_start": 1797267600,
+   "now": 1797440400,
+   "h1": [],
+   "releases": [],
+   "headlines": []
+  }
+ ],
+ "cases": [
+  {
+   "name": "busy weekday",
+   "out": {
+    "date": "2026-12-10",
+    "weekday": "Thursday",
+    "start_utc": 1796835600,
+    "end_utc": 1796922000,
+    "is_today": false,
+    "price": {
+     "open": 3760.0,
+     "close": 3777.16,
+     "high": 3783.1,
+     "low": 3758.4,
+     "change": 17.16,
+     "change_pct": 0.46
+    },
+    "biggest_hour": {
+     "time_utc": 1796882400,
+     "move": 21.5
+    },
+    "key_releases": [
+     {
+      "time_utc": 1796881800,
+      "time_local": "12:50",
+      "importance": 3,
+      "plain_name": "US Inflation (consumer prices)",
+      "name": "CPI y/y",
+      "currency": "USD",
+      "text": "US Inflation (consumer prices) came in higher than expected (3.1% vs 2.9% expected).",
+      "gold_reaction": 18.4,
+      "gold_reaction_text": "Gold rose $18.40 in the next hour",
+      "also_released": [],
+      "value_id": 4
+     },
+     {
+      "time_utc": 1796868000,
+      "time_local": "09:00",
+      "importance": 3,
+      "plain_name": "Eurozone Interest rate decision",
+      "name": "ECB Interest Rate Decision",
+      "currency": "EUR",
+      "text": "Eurozone Interest rate decision came in as expected (2%).",
+      "gold_reaction": -3.25,
+      "gold_reaction_text": "Gold fell $3.25 in the next hour",
+      "also_released": [],
+      "value_id": 2
+     },
+     {
+      "time_utc": 1796889600,
+      "time_local": "15:00",
+      "importance": 3,
+      "plain_name": "US Unemployment rate",
+      "name": "Unemployment Rate",
+      "currency": "USD",
+      "text": "US Unemployment rate came in higher than expected (4.3% vs 4.2% expected).",
+      "gold_reaction": -1.5,
+      "gold_reaction_text": "Gold fell $1.50 in the next hour",
+      "also_released": [
+       "US Weekly unemployment claims"
+      ],
+      "value_id": 10
+     },
+     {
+      "time_utc": 1796907600,
+      "time_local": "20:00",
+      "importance": 3,
+      "plain_name": "US Fed Chair Powell Speech",
+      "name": "Fed Chair Powell Speech",
+      "currency": "USD",
+      "text": "US Fed Chair Powell Speech.",
+      "gold_reaction": null,
+      "gold_reaction_text": null,
+      "also_released": [],
+      "value_id": 7
+     }
+    ],
+    "topics": [
+     {
+      "topic": "Gold & metals",
+      "count": 4,
+      "examples": [
+       {
+        "title": "Iran warns of strikes; oil and gold up",
+        "url": "https://example.invalid/7",
+        "time_utc": 1796864400
+       },
+       {
+        "title": "Gold miners rally with silver",
+        "url": "https://example.invalid/5",
+        "time_utc": 1796857200
+       },
+       {
+        "title": "Treasury yields fall; bullion firm",
+        "url": "https://example.invalid/3",
+        "time_utc": 1796850000
+       }
+      ]
+     },
+     {
+      "topic": "Wars & world tensions",
+      "count": 2,
+      "examples": [
+       {
+        "title": "Iran warns of strikes; oil and gold up",
+        "url": "https://example.invalid/7",
+        "time_utc": 1796864400
+       },
+       {
+        "title": "Oil jumps as Hormuz tensions flare",
+        "url": "https://example.invalid/2",
+        "time_utc": 1796846400
+       }
+      ]
+     },
+     {
+      "topic": "Oil & energy",
+      "count": 2,
+      "examples": [
+       {
+        "title": "Iran warns of strikes; oil and gold up",
+        "url": "https://example.invalid/7",
+        "time_utc": 1796864400
+       },
+       {
+        "title": "Oil jumps as Hormuz tensions flare",
+        "url": "https://example.invalid/2",
+        "time_utc": 1796846400
+       }
+      ]
+     },
+     {
+      "topic": "Interest rates & central banks",
+      "count": 2,
+      "examples": [
+       {
+        "title": "Fed's Powell says inflation still too high",
+        "url": "https://example.invalid/4",
+        "time_utc": 1796853600
+       },
+       {
+        "title": "Gold climbs as Fed rate cut bets grow",
+        "url": "https://example.invalid/0",
+        "time_utc": 1796839200
+       }
+      ]
+     }
+    ],
+    "headline_count": 8,
+    "news_mood": "leaning positive for gold",
+    "summary": "Gold rose $17.16 (0.5%), trading between $3,758.40 and $3,783.10 (a $25 range). The biggest jump ($22 in one hour) came at 12:50, right after this news: US Inflation (consumer prices) came in higher than expected (3.1% vs 2.9% expected). The news was mostly about gold & metals, wars & world tensions and oil & energy; overall headline mood was leaning positive for gold."
+   }
+  },
+  {
+   "name": "quiet saturday",
+   "out": {
+    "date": "2026-12-12",
+    "weekday": "Saturday",
+    "start_utc": 1797008400,
+    "end_utc": 1797094800,
+    "is_today": false,
+    "price": {
+     "open": 3770.0,
+     "close": 3771.33,
+     "high": 3771.44,
+     "low": 3769.24,
+     "change": 1.33,
+     "change_pct": 0.04
+    },
+    "biggest_hour": {
+     "time_utc": 1797019200,
+     "move": 0.37
+    },
+    "key_releases": [],
+    "topics": [
+     {
+      "topic": "Gold & metals",
+      "count": 1,
+      "examples": [
+       {
+        "title": "Gold steady in thin weekend trade",
+        "url": "https://example.invalid/90",
+        "time_utc": 1797015600
+       }
+      ]
+     }
+    ],
+    "headline_count": 2,
+    "news_mood": "mixed",
+    "summary": "Gold rose $1.33 (0.0%), trading between $3,769.24 and $3,771.44 (a $2 range). There were no major scheduled economic releases. The news was mostly about gold & metals; overall headline mood was mixed. Weekend trading is usually quiet because the main gold markets are closed."
+   }
+  },
+  {
+   "name": "today so far",
+   "out": {
+    "date": "2026-12-13",
+    "weekday": "Sunday",
+    "start_utc": 1797094800,
+    "end_utc": 1797128400,
+    "is_today": true,
+    "price": {
+     "open": 3790.0,
+     "close": 3786.65,
+     "high": 3790.86,
+     "low": 3785.29,
+     "change": -3.35,
+     "change_pct": -0.09
+    },
+    "biggest_hour": {
+     "time_utc": 1797112800,
+     "move": -1.31
+    },
+    "key_releases": [
+     {
+      "time_utc": 1797125400,
+      "time_local": "08:30",
+      "importance": 3,
+      "plain_name": "US Shopping / consumer spending",
+      "name": "Retail Sales m/m",
+      "currency": "USD",
+      "text": "US Shopping / consumer spending came in lower than expected (-0.2% vs 0.3% expected).",
+      "gold_reaction": null,
+      "gold_reaction_text": null,
+      "also_released": [],
+      "value_id": 8
+     }
+    ],
+    "topics": [],
+    "headline_count": 0,
+    "news_mood": "no headlines collected",
+    "summary": "Gold fell $3.35 (0.1%) since midnight, trading between $3,785.29 and $3,790.86 (a $6 range). Weekend trading is usually quiet because the main gold markets are closed."
+   }
+  },
+  {
+   "name": "no bars",
+   "out": {
+    "date": "2026-12-14",
+    "weekday": "Monday",
+    "start_utc": 1797181200,
+    "end_utc": 1797267600,
+    "is_today": false,
+    "key_releases": [],
+    "topics": [],
+    "headline_count": 0,
+    "news_mood": "no headlines collected",
+    "summary": "There were no major scheduled economic releases."
+   }
+  },
+  {
+   "name": "empty",
+   "out": {
+    "date": "2026-12-15",
+    "weekday": "Tuesday",
+    "start_utc": 1797267600,
+    "end_utc": 1797354000,
+    "is_today": false,
+    "key_releases": [],
+    "topics": [],
+    "headline_count": 0,
+    "news_mood": "no headlines collected",
+    "summary": "There were no major scheduled economic releases."
+   }
+  }
+ ]
+}

@@ -196,7 +196,6 @@ pub fn result_text(plain_name: &str, e: &CalendarEvent) -> Option<String> {
 }
 
 /// "Gold rose $12.37 in the next hour" / "Gold was flat over the next hour".
-#[cfg_attr(not(test), expect(dead_code, reason = "Phase 7 (All news, Coming up) reads it; delete this line once used"))]
 pub fn gold_move(v: Option<f64>, horizon: &str) -> Option<String> {
     let v = v?;
     Some(if v == 0.0 {

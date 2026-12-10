@@ -3,7 +3,9 @@
 //! fixed box sized for its longest realistic text at the narrowest panel; a longer one is cut,
 //! and shows in full on hover.
 
+use crate::digest::DayDigest;
 use crate::engine::LiveSnapshot;
+use crate::ui::chart::ChartSpan;
 use crate::outlook::{SwingEstimate, HORIZONS};
 use crate::ui::cockpit::CockpitState;
 use crate::ui::theme;
@@ -42,6 +44,9 @@ pub const OUTLOOK_H: f32 = PAD * 2.0
     + GAP
     + FOOTER_LINES * LINE;
 pub const FLOW_H: f32 = 132.0;
+/// The Daily summary's slot; its cards grow inside it and it scrolls (design "Fixed slots in
+/// practice": expanding rows only inside a fixed outer slot, the digest named).
+pub const DIGEST_H: f32 = 620.0;
 
 /// The words on the horizon control (F5.1).
 pub fn horizon_label(h: f64) -> &'static str {
@@ -52,7 +57,7 @@ pub fn horizon_label(h: f64) -> &'static str {
     }
 }
 
-pub fn render(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState) {
+pub fn render(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, span: &mut Option<ChartSpan>, now: i64) {
     let w = ui.available_width();
     ui.spacing_mut().item_spacing.y = theme::SPACE_S;
     slot(ui, "market.horizon", Vec2::new(w, HORIZON_H), |ui| {
@@ -73,6 +78,123 @@ pub fn render(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState) 
         }
     });
     slot(ui, "market.flow", Vec2::new(w, FLOW_H), |ui| flow_card(ui, snap));
+    slot(ui, "market.digest", Vec2::new(w, DIGEST_H), |ui| {
+        if let Some(ids) = digest(ui, &snap.digest, state, span, now, snap.config.timezone_offset_mins) {
+            state.open_releases = Some(ids);
+        }
+    });
+}
+
+/// A day card's title (G6.2): "Today", "Yesterday", else "Monday, Dec 7"; `today_start` is the
+/// start of today's local day.
+pub fn day_title(d: &DayDigest, today_start: i64) -> String {
+    match (today_start - d.start_utc).div_euclid(86_400) {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").map_or_else(|_| d.date.clone(), |dt| dt.format("%A, %b %-d").to_string()),
+    }
+}
+
+/// The change chip (G6.2): "+$12.40 (+0.33%)", or none without bars.
+pub fn change_chip(d: &DayDigest) -> Option<(String, Color32)> {
+    d.price.as_ref().map(|p| {
+        (format!("{} ({}%)", theme::fmt_signed_money(p.change), theme::fmt_signed(p.change_pct)), if p.change >= 0.0 { theme::UP } else { theme::DOWN })
+    })
+}
+
+/// The Daily summary: seven day cards, today first; returns the releases a key-news click asked
+/// the Release desk to show.
+fn digest(ui: &mut egui::Ui, days: &[DayDigest], state: &mut CockpitState, span: &mut Option<ChartSpan>, now: i64, tz: i32) -> Option<Vec<i64>> {
+    let rect = ui.max_rect();
+    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
+    let mut picked = None;
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(PAD)));
+    inner.shrink_clip_rect(rect);
+    let ui = &mut inner;
+    ui.label(egui::RichText::new("Daily summary").font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
+    egui::ScrollArea::vertical().id_salt("digest").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if days.is_empty() {
+            ui.label(egui::RichText::new("Loading summaries...").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+        }
+        let tzs = tz as i64 * 60;
+        let today_start = (now + tzs).div_euclid(86_400) * 86_400 - tzs;
+        for d in days {
+            let label = day_title(d, today_start);
+            let day_span = ChartSpan { start: d.start_utc, end: d.start_utc + 86_400, label: label.clone(), live: d.is_today };
+            let on = span.as_ref().is_some_and(|s| s.start == day_span.start && s.end == day_span.end);
+            ui.horizontal(|ui| {
+                let title = ui.add(egui::Label::new(egui::RichText::new(&label).font(theme::font_semibold(theme::FONT_BODY)).color(theme::TEXT)).sense(Sense::click()));
+                let mut toggle = title.on_hover_text("Show this day on the chart").clicked();
+                if let Some((text, color)) = change_chip(d) {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let chip = egui::Button::new(egui::RichText::new(text).font(theme::font_numbers(theme::FONT_SMALL)).color(color))
+                            .fill(if on { theme::BG_RAISED } else { theme::BG_BASE });
+                        toggle |= ui.add(chip).on_hover_text("Shade this day on the chart").clicked();
+                    });
+                }
+                if toggle {
+                    *span = if on { None } else { Some(day_span.clone()) };
+                }
+            });
+            ui.label(egui::RichText::new(&d.summary).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
+            if !d.key_releases.is_empty() {
+                ui.label(egui::RichText::new("Key news").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+            }
+            for k in &d.key_releases {
+                let resp = ui
+                    .scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+                        ui.horizontal_top(|ui| {
+                            let chip = if k.importance >= 3 { theme::NEWS_BIG } else { theme::GOLD };
+                            ui.label(egui::RichText::new(&k.time_local).font(theme::font_numbers(theme::FONT_SMALL)).color(chip));
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(&k.text).size(theme::FONT_SMALL).color(theme::TEXT));
+                                if !k.also_released.is_empty() {
+                                    ui.label(egui::RichText::new(format!("Released together with: {}", k.also_released.join(", "))).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+                                }
+                                if let Some(r) = &k.gold_reaction_text {
+                                    let c = match k.gold_reaction {
+                                        Some(v) if v > 0.0 => theme::UP,
+                                        Some(v) if v < 0.0 => theme::DOWN,
+                                        _ => theme::TEXT_MUTED,
+                                    };
+                                    ui.label(egui::RichText::new(r).size(theme::FONT_SMALL).color(c));
+                                }
+                            });
+                        });
+                    })
+                    .response;
+                if resp.on_hover_text("Show this release in the Release desk").clicked() {
+                    picked = Some(k.value_ids.clone());
+                }
+            }
+            if !d.topics.is_empty() {
+                ui.label(egui::RichText::new(format!("What the news talked about ({} headlines)", d.headline_count)).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+                ui.horizontal_wrapped(|ui| {
+                    for t in &d.topics {
+                        let open = state.digest_topic.as_ref().is_some_and(|(day, topic)| *day == d.date && *topic == t.topic);
+                        let chip = egui::Button::new(egui::RichText::new(format!("{} {}", t.topic, t.count)).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY))
+                            .fill(if open { theme::BG_RAISED } else { theme::BG_BASE });
+                        if ui.add(chip).clicked() {
+                            state.digest_topic = if open { None } else { Some((d.date.clone(), t.topic.clone())) };
+                        }
+                    }
+                });
+                if let Some(t) = d.topics.iter().find(|t| state.digest_topic.as_ref().is_some_and(|(day, topic)| *day == d.date && *topic == t.topic)) {
+                    for e in &t.examples {
+                        ui.hyperlink_to(egui::RichText::new(&e.title).size(theme::FONT_SMALL), &e.url);
+                    }
+                }
+            }
+            ui.separator();
+        }
+        ui.label(
+            egui::RichText::new("Headline history starts from when the app was first run, so older days show calendar news only.")
+                .size(theme::FONT_SMALL)
+                .color(theme::TEXT_MUTED),
+        );
+    });
+    picked
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -222,6 +344,22 @@ fn flow_card(ui: &mut egui::Ui, snap: &LiveSnapshot) {
 mod tests {
     use super::*;
     use crate::demo::{self, DemoState};
+
+    #[test]
+    fn day_cards_are_titled_and_chipped_as_the_old_panel() {
+        let snap = demo::snapshot(DemoState::Normal, 1_796_817_600);
+        let days = &snap.digest;
+        assert_eq!(days.len(), 7);
+        let today = days[0].start_utc;
+        assert_eq!((day_title(&days[0], today), day_title(&days[1], today)), ("Today".to_string(), "Yesterday".to_string()));
+        // 1,796,817,600 is 2026-12-09 12:00 UTC, 19:00 in the demo's UTC+7: two days before is Monday.
+        assert_eq!(day_title(&days[2], today), "Monday, Dec 7");
+        let mut d = days[0].clone();
+        d.price = Some(crate::digest::DayPrice { open: 3760.0, close: 3772.4, high: 3775.0, low: 3758.0, change: 12.4, change_pct: 0.33 });
+        assert_eq!(change_chip(&d).unwrap().0, "+$12.40 (+0.33%)");
+        d.price = None;
+        assert_eq!(change_chip(&d), None);
+    }
 
     #[test]
     fn the_lean_line_and_the_range_bar_follow_the_old_panel() {

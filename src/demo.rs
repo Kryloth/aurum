@@ -511,6 +511,12 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         next_big_usd,
     );
     let heads = headlines(now, 18);
+    // The Daily summary the real code makes from the sample's bars, releases and headlines.
+    let day_releases: Vec<crate::digest::DayRelease> =
+        news.events().iter().map(|n| crate::digest::DayRelease { event: n.event.clone(), ret_1h: n.ret_1h() }).collect();
+    let day_heads: Vec<crate::digest::DayHeadline> =
+        heads.iter().map(|h| crate::digest::DayHeadline { title: h.title.clone(), url: h.url.clone(), time_utc: h.time_utc, tone: h.tone }).collect();
+    let digest = crate::digest::from_parts(crate::digest::DAYS, tz, now, &tf("H1"), &day_releases, &day_heads);
     let [outlook_1h, outlook_4h, outlook_12h] = [1.0, 4.0, 12.0].map(|h| outlook(h, &store, &upcoming, &heads, now, tz));
     let history_trades = history(now, &tf("M1"));
     let history_stats = Some(analyze_history(&history_trades, &tf("M15")));
@@ -552,6 +558,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         outlook_1h,
         outlook_4h,
         outlook_12h,
+        digest,
         history_days: 7,
         history_status: crate::engine::HistoryStatus::Ready,
         history_trades,

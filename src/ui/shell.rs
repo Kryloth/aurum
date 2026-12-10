@@ -211,7 +211,7 @@ impl Shell {
                 .show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(theme::SPACE_M as i8)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
-                        cockpit::render_tab(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus);
+                        cockpit::render_tab(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus, &mut self.chart.span);
                     });
                 });
         });
@@ -564,7 +564,7 @@ mod tests {
                 let tab_slots: &[&str] = match tab {
                     DeskTab::Trade => &["trade.radar", "trade.status", "trade.ticket", "trade.tiles", "trade.today"],
                     DeskTab::History => &["history.range", "history.tiles", "history.scorecard", "history.list"],
-                    DeskTab::Market => &["market.horizon", "market.outlook", "market.flow"],
+                    DeskTab::Market => &["market.horizon", "market.outlook", "market.flow", "market.digest"],
                     _ => &[],
                 };
                 let dock_slots: &[&str] = match dock_tab {

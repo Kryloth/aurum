@@ -86,6 +86,8 @@ pub struct CockpitState {
     pub outlook_hours: f64,
     /// Releases a tab asked the Release desk to show (value ids); the shell takes them.
     pub open_releases: Option<Vec<i64>>,
+    /// The Daily summary's open topic: (the day's date, the topic), its headlines unfolded.
+    pub digest_topic: Option<(String, String)>,
     /// The close request sent last and when (ms): its button shows that it is running.
     pub closing: Option<(crate::engine::CloseJob, i64)>,
 }
@@ -113,6 +115,7 @@ impl Default for CockpitState {
             closing: None,
             outlook_hours: 4.0,
             open_releases: None,
+            digest_topic: None,
         }
     }
 }
@@ -220,12 +223,13 @@ fn drag_typed<'a, T: Copy>(value: &'a mut T, get: fn(T) -> f64, make: fn(f64) ->
 /// The body of the right panel's active tab. The shell draws the tab bar and scrolls this
 /// inside a fixed slot.
 /// `focus` is the chart's selection: History rows set it (C2.23).
-pub fn render_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState, focus: &mut Option<ChartFocus>) {
+/// `span` is the chart's shaded span: the Daily summary's cards toggle their day.
+pub fn render_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState, focus: &mut Option<ChartFocus>, span: &mut Option<crate::ui::chart::ChartSpan>) {
     match state.tab {
         DeskTab::Trade => render_trade_tab(ui, engine, snap, state),
         DeskTab::History => crate::ui::history::render(ui, engine, snap, focus, chrono::Utc::now().timestamp()),
         DeskTab::Guard => render_guard_tab(ui, engine, snap, state),
-        DeskTab::Market => crate::ui::market::render(ui, snap, state),
+        DeskTab::Market => crate::ui::market::render(ui, snap, state, span, chrono::Utc::now().timestamp()),
         DeskTab::News => render_news_tab(ui, snap),
         DeskTab::Settings => render_settings_tab(ui, engine, snap, state),
     }

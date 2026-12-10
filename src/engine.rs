@@ -93,6 +93,8 @@ pub struct LiveSnapshot {
     pub outlook_1h: Option<crate::outlook::SwingEstimate>,
     pub outlook_4h: Option<crate::outlook::SwingEstimate>,
     pub outlook_12h: Option<crate::outlook::SwingEstimate>,
+    /// The Daily summary, today first (G6.1), refreshed with the calendar.
+    pub digest: Vec<crate::digest::DayDigest>,
     pub history_days: i64,
     /// Where the History tab's data stands (E4.2).
     pub history_status: HistoryStatus,
@@ -201,6 +203,7 @@ impl Engine {
             mcp_seen_utc: None,
             last_order: None,
             outlook_12h: crate::outlook::from_db(&db, 12.0, None, now_utc, cfg.timezone_offset_mins),
+            digest: crate::digest::digest(&db, crate::digest::DAYS, cfg.timezone_offset_mins, now_utc),
             history_days: 7,
             history_status: HistoryStatus::Loading,
             history_trades: Vec::new(),
@@ -409,6 +412,7 @@ impl Engine {
                     let o1 = crate::outlook::from_db(&m.db, 1.0, live_px, Utc::now().timestamp(), tz);
                     let o4 = crate::outlook::from_db(&m.db, 4.0, live_px, Utc::now().timestamp(), tz);
                     let o12 = crate::outlook::from_db(&m.db, 12.0, live_px, Utc::now().timestamp(), tz);
+                    let digest = crate::digest::digest(&m.db, crate::digest::DAYS, tz, Utc::now().timestamp());
                     let mut st = m.state.write();
                     if retail.is_some() {
                         st.retail = retail;
@@ -418,6 +422,7 @@ impl Engine {
                     st.outlook_1h = o1;
                     st.outlook_4h = o4;
                     st.outlook_12h = o12;
+                    st.digest = digest;
                 })
                 .await;
                 tokio::time::sleep(std::time::Duration::from_secs(180)).await;
