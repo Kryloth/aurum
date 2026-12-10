@@ -839,3 +839,13 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
   five) and at start; the demo's comes from the real code on the sample.
 - The old title click only centred the chart and the chip shaded the day; here both shade and
   zoom to the day (one action instead of two near-identical ones).
+- Left from the Part C review (minor): the fixture's numpy stand-in (`statistics.fmean`, from
+  `make_news_golden.py`) sums exactly where numpy does not, so a sample on a mood threshold
+  would get a wrong golden (the Rust `mood` follows numpy; no current sample is on one); the
+  sample misses the "drop" sentence, "leaning negative", more than four key releases and the
+  "released together" cap; a key-news row is not highlighted while its release is open; one
+  topic is open at a time across all days, unfolded in place where the design says pop-over;
+  the change chip always shows two decimals of the percent and a flat reaction line is muted
+  (the old panel: raw percent, green); day titles follow the screen clock while the cards can
+  be up to three minutes old, so just after midnight no card says "Today" for a moment; no test
+  scrolls a digest taller than its slot; headline links open whatever URL the feed gave.
