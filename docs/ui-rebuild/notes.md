@@ -849,3 +849,16 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
   (the old panel: raw percent, green); day titles follow the screen clock while the cards can
   be up to three minutes old, so just after midnight no card says "Today" for a moment; no test
   scrolls a digest taller than its slot; headline links open whatever URL the feed gave.
+- `src/ui/news.rs` (Part D): the News tab as `news.view` (Coming up | All news), `news.controls`
+  and `news.list` (620 px, scrolls inside). Pure parts: `countdown`, `when`, `coming_meta`,
+  `coming_up` (importance 2 and up, next seven days, unpublished; "big news only"), `all_news`
+  (kind, size, the chart's visible range, search on names and titles, newest first, 400 at
+  most), `release_meta`, `reaction_line` (up to two decimals, a flat hour counted as risen, as
+  the old list), `outcome_color`, `tone_color`. A release row opens its bundle (J9.9) in the
+  Release desk. `ChartState.visible` carries the chart's shown time range each frame.
+- `--demo-open all-news`: the News tab on All news with "match chart" off.
+
+### Part D things to know
+
+- A headline row's click does nothing beyond its link (the old row also centred the chart on
+  its time; Aurum's chart has no "centre on a time" request outside releases and spans).

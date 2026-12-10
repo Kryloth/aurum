@@ -80,6 +80,9 @@ pub struct ChartState {
     newest: Option<(String, u64, i64)>,
     /// The releases the release desk shows (value ids); the first is highlighted (C2.14).
     pub releases: Vec<i64>,
+    /// The first and last time the view shows (UTC seconds), set every frame; All news's
+    /// "match chart" reads it (I8.1).
+    pub visible: Option<(i64, i64)>,
     /// The release the view was last zoomed to (timeframe and value id), so it zooms once;
     /// and when its missing bars were last asked of the engine.
     zoomed_release: Option<String>,
@@ -104,6 +107,7 @@ impl Default for ChartState {
             range_asked: None,
             newest: None,
             releases: Vec::new(),
+            visible: None,
             zoomed_release: None,
             release_range_asked: None,
             press: None,
@@ -350,6 +354,7 @@ pub fn render_chart(
         labels: Labels::default(),
     };
 
+    chart.visible = Some((f.time_of_index(first_slot), f.time_of_index(last_slot)));
     let action = overlays::interact(ui, &f, &mut chart.overlay_state);
     let time_ticks = grid(&f, first_slot, last_slot);
     overlays::paint_under(&f);

@@ -53,6 +53,8 @@ pub enum OpenAtStart {
     TicketMany,
     /// The Orders dock with closing unlocked, opened tall enough to show every demo row.
     ClosingLive,
+    /// The News tab's All news, with "match chart" off (the demo chart shows a short span).
+    AllNews,
     /// A pop-over by id (`balance`, `equity`, `margin`, `today`, `open`, `ema`, `spread`,
     /// `pressure`, `traders`, `mcp`, `more`).
     Popover(String),
@@ -67,6 +69,7 @@ impl OpenAtStart {
             "ticket" => Some(Self::Ticket),
             "ticket-many" => Some(Self::TicketMany),
             "closing-live" => Some(Self::ClosingLive),
+            "all-news" => Some(Self::AllNews),
             other if ACCOUNT_POPOVERS.contains(&other) || chart::CHART_POPOVERS.contains(&other) || topbar::TOP_POPOVERS.contains(&other) => {
                 Some(Self::Popover(other.to_string()))
             }
@@ -100,6 +103,11 @@ impl Shell {
             Some(OpenAtStart::Ticket) => cockpit.ticket_armed = true,
             Some(OpenAtStart::TicketMany) => (cockpit.ticket_armed, cockpit.count_any, cockpit.count) = (true, true, 7),
             Some(OpenAtStart::ClosingLive) => cockpit.close_unlocked = true,
+            Some(OpenAtStart::AllNews) => {
+                cockpit.tab = DeskTab::News;
+                cockpit.news.view = crate::ui::news::NewsView::AllNews;
+                cockpit.news.match_chart = false;
+            }
             _ => {}
         }
         Shell {
@@ -211,7 +219,7 @@ impl Shell {
                 .show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(theme::SPACE_M as i8)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
-                        cockpit::render_tab(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus, &mut self.chart.span);
+                        cockpit::render_tab(ui, engine, snap, &mut self.cockpit, &mut self.chart.focus, &mut self.chart.span, self.chart.visible);
                     });
                 });
         });
@@ -565,6 +573,7 @@ mod tests {
                     DeskTab::Trade => &["trade.radar", "trade.status", "trade.ticket", "trade.tiles", "trade.today"],
                     DeskTab::History => &["history.range", "history.tiles", "history.scorecard", "history.list"],
                     DeskTab::Market => &["market.horizon", "market.outlook", "market.flow", "market.digest"],
+                    DeskTab::News => &["news.view", "news.controls", "news.list"],
                     _ => &[],
                 };
                 let dock_slots: &[&str] = match dock_tab {

@@ -10,7 +10,6 @@ use crate::order_math::Level;
 use crate::ui::chart::ChartFocus;
 use crate::ui::theme;
 use crate::ui::widgets::{self, card_frame, tinted_frame};
-use chrono::{FixedOffset, TimeZone, Utc};
 use egui::{Align2, Color32, Pos2, RichText, Stroke, Vec2};
 use std::sync::Arc;
 use std::time::Instant;
@@ -86,6 +85,8 @@ pub struct CockpitState {
     pub outlook_hours: f64,
     /// Releases a tab asked the Release desk to show (value ids); the shell takes them.
     pub open_releases: Option<Vec<i64>>,
+    /// The News tab's controls.
+    pub news: crate::ui::news::NewsState,
     /// The Daily summary's open topic: (the day's date, the topic), its headlines unfolded.
     pub digest_topic: Option<(String, String)>,
     /// The close request sent last and when (ms): its button shows that it is running.
@@ -116,6 +117,7 @@ impl Default for CockpitState {
             outlook_hours: 4.0,
             open_releases: None,
             digest_topic: None,
+            news: Default::default(),
         }
     }
 }
@@ -224,13 +226,22 @@ fn drag_typed<'a, T: Copy>(value: &'a mut T, get: fn(T) -> f64, make: fn(f64) ->
 /// inside a fixed slot.
 /// `focus` is the chart's selection: History rows set it (C2.23).
 /// `span` is the chart's shaded span: the Daily summary's cards toggle their day.
-pub fn render_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState, focus: &mut Option<ChartFocus>, span: &mut Option<crate::ui::chart::ChartSpan>) {
+/// `visible` is the chart's shown time range (All news's "match chart").
+pub fn render_tab(
+    ui: &mut egui::Ui,
+    engine: &Arc<Engine>,
+    snap: &LiveSnapshot,
+    state: &mut CockpitState,
+    focus: &mut Option<ChartFocus>,
+    span: &mut Option<crate::ui::chart::ChartSpan>,
+    visible: Option<(i64, i64)>,
+) {
     match state.tab {
         DeskTab::Trade => render_trade_tab(ui, engine, snap, state),
         DeskTab::History => crate::ui::history::render(ui, engine, snap, focus, chrono::Utc::now().timestamp()),
         DeskTab::Guard => render_guard_tab(ui, engine, snap, state),
         DeskTab::Market => crate::ui::market::render(ui, snap, state, span, chrono::Utc::now().timestamp()),
-        DeskTab::News => render_news_tab(ui, snap),
+        DeskTab::News => crate::ui::news::render(ui, snap, state, visible, chrono::Utc::now().timestamp()),
         DeskTab::Settings => render_settings_tab(ui, engine, snap, state),
     }
 }
@@ -494,69 +505,6 @@ fn progress_row(ui: &mut egui::Ui, label: &str, pct: f64, color: Color32) {
     });
     widgets::progress_bar(ui, Vec2::new(ui.available_width(), 6.0), pct / 100.0, color);
     ui.add_space(3.0);
-}
-
-/// News tab: the calendar and headlines (Phase 7 rebuilds it as Coming up | All news).
-fn render_news_tab(ui: &mut egui::Ui, snap: &LiveSnapshot) {
-    // 3. Upcoming Calendar
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new("UPCOMING ECONOMIC NEWS").strong().size(theme::FONT_SMALL).color(theme::TEXT));
-        ui.add_space(4.0);
-        let now = Utc::now().timestamp();
-        let tz = FixedOffset::east_opt(snap.config.timezone_offset_mins * 60)
-            .unwrap_or_else(|| FixedOffset::east_opt(7 * 3600).unwrap());
-        if snap.upcoming.is_empty() {
-            ui.label(RichText::new("No upcoming USD/high-impact news loaded yet.").color(theme::TEXT_MUTED));
-        }
-        for u in snap.upcoming.iter().take(12) {
-            let wait = (u.event.time_utc - now).max(0);
-            let when = tz
-                .timestamp_opt(u.event.time_utc, 0)
-                .single()
-                .map(|d| d.format("%a %H:%M").to_string())
-                .unwrap_or_default();
-            let imp_col = if u.event.importance >= 3 { theme::NEWS_BIG } else { theme::GOLD };
-            ui.horizontal(|ui| {
-                widgets::dot(ui, imp_col, 3.5);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(format!("{} ({})", u.event.name, u.event.currency)).size(theme::FONT_SMALL).color(theme::TEXT));
-                    let hist = u
-                        .typical_1h_move
-                        .map(|m| format!(" · typ ~${m:.0}/1h"))
-                        .unwrap_or_default();
-                    ui.label(
-                        RichText::new(format!("{when} · in {}{hist}", theme::fmt_duration(wait)))
-                            .monospace()
-                            .size(theme::FONT_SMALL)
-                            .color(theme::TEXT_MUTED),
-                    );
-                });
-            });
-            ui.add_space(2.0);
-        }
-    });
-
-    ui.add_space(6.0);
-    // 4. Headlines
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new("LATEST GOLD HEADLINES").strong().size(theme::FONT_SMALL).color(theme::TEXT));
-        ui.add_space(4.0);
-        for h in snap.headlines.iter().take(18) {
-            let dot_col = if h.tone > 0.05 {
-                theme::UP
-            } else if h.tone < -0.05 {
-                theme::DOWN
-            } else {
-                theme::TEXT_MUTED
-            };
-            ui.horizontal_wrapped(|ui| {
-                widgets::dot(ui, dot_col, 3.0);
-                ui.label(RichText::new(&h.title).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
-            });
-        }
-    });
 }
 
 fn render_settings_tab(

@@ -4,6 +4,7 @@ pub mod cockpit;
 pub mod fonts;
 pub mod history;
 pub mod market;
+pub mod news;
 pub mod orders;
 pub mod release_desk;
 pub mod shell;
