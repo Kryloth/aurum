@@ -377,7 +377,7 @@ fn account_strip(ui: &mut egui::Ui, snap: &LiveSnapshot) {
     let rect = ui.max_rect();
     let acct = snap.desk.as_ref().and_then(|d| d.account.as_ref());
     let desk = snap.desk.as_ref();
-    let money = |f: fn(&crate::mt5::AccountInfo) -> f64| acct.map(|a| theme::fmt_money(f(a))).unwrap_or_else(|| theme::PLACEHOLDER.into());
+    let money = |f: fn(&crate::model::AccountInfo) -> f64| acct.map(|a| theme::fmt_money(f(a))).unwrap_or_else(|| theme::PLACEHOLDER.into());
     let positions = desk.map(|d| d.positions.len()).unwrap_or(0);
     let floating = acct.map(|a| a.floating);
     let sign_color = |v: Option<f64>| match v {

@@ -1,6 +1,7 @@
 use crate::config::{data_dir, positive_finite};
 use crate::candles::Rates;
-use crate::db::Candle;
+use crate::model::Candle;
+pub use crate::model::{AccountInfo, AccountTrade, ClosedTrade, DeskPayload, IntradayPoint, SymbolSpec, Tick, TickFlow};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -58,126 +59,6 @@ fn generate_session_token() -> String {
         }
     }
     buf.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Tick {
-    pub symbol: String,
-    pub time_utc: i64,
-    pub time_msc_utc: i64,
-    pub bid: f64,
-    pub ask: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AccountTrade {
-    pub ticket: i64,
-    pub symbol: String,
-    pub side: String,
-    pub kind: String,
-    pub volume: f64,
-    pub price: f64,
-    pub sl: f64,
-    pub tp: f64,
-    pub profit: Option<f64>,
-    pub potential: Option<f64>,
-    pub risk: Option<f64>,
-    pub swap: f64,
-    pub time_utc: i64,
-    pub comment: String,
-    pub magic: i64,
-    pub source: String,
-    pub source_name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IntradayPoint {
-    pub time_utc: i64,
-    pub cum_pnl: f64,
-    pub trade_pnl: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AccountInfo {
-    pub connected: bool,
-    pub login: i64,
-    pub server: String,
-    pub currency: String,
-    pub trade_allowed: bool,
-    pub balance: f64,
-    pub equity: f64,
-    pub floating: f64,
-    pub margin_free: f64,
-    pub margin_used: f64,
-    pub margin_level: Option<f64>,
-    pub margin_call: f64,
-    pub stop_out: f64,
-    pub realized_today: f64,
-    pub moved_cash_today: f64,
-    pub start_balance: f64,
-    pub today_pct: Option<f64>,
-    pub closed_count_today: i32,
-    pub wins_today: i32,
-    pub losses_today: i32,
-    pub last_loss_utc: i64,
-    pub consecutive_losses: i32,
-    pub intraday_curve: Vec<IntradayPoint>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SymbolSpec {
-    pub contract: f64,
-    pub digits: i32,
-    pub point: f64,
-    pub tick_size: f64,
-    pub volume_step: f64,
-    pub volume_min: f64,
-    pub volume_max: f64,
-    pub stops_level_usd: f64,
-    pub value_per_lot: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeskPayload {
-    pub connected: bool,
-    pub symbol: String,
-    #[serde(default)]
-    pub server_offset: i64,
-    pub positions: Vec<AccountTrade>,
-    pub orders: Vec<AccountTrade>,
-    pub account: Option<AccountInfo>,
-    pub spec: Option<SymbolSpec>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TickFlow {
-    pub window_s: i64,
-    pub ticks: i64,
-    pub up: i64,
-    pub down: i64,
-    pub buy_pct: f64,
-    pub per_min: f64,
-    pub typical_per_min: f64,
-    pub activity: Option<f64>,
-    pub moved: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ClosedTrade {
-    pub position: i64,
-    pub symbol: String,
-    pub side: String,
-    pub volume: f64,
-    pub open_price: f64,
-    pub close_price: f64,
-    pub open_utc: i64,
-    pub close_utc: i64,
-    pub net: f64,
-    pub costs: f64,
-    pub reason: String,
-    pub closes: i32,
-    pub source: String,
-    pub source_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

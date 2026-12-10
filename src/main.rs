@@ -11,6 +11,7 @@ mod engine;
 mod explain;
 mod indicators;
 mod mcp;
+mod model;
 mod mt5;
 mod news;
 mod order_math;

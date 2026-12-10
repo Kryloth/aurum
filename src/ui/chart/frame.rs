@@ -17,7 +17,7 @@
 
 use crate::candles::LiveBar;
 use crate::config::ChartOverlays;
-use crate::db::Candle;
+use crate::model::Candle;
 use crate::engine::LiveSnapshot;
 use crate::ui::chart::labels::{AxisTag, Labels};
 use crate::ui::chart::overlays::{ChartFocus, ChartSpan, OrderPreview};

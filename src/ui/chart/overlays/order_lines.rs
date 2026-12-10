@@ -3,7 +3,7 @@
 //! potential ladder, a closed trade's open and close, the armed ticket's preview, and a line
 //! being dragged. `orders.rs` paints them and handles the grips.
 
-use crate::mt5::{AccountTrade, ClosedTrade};
+use crate::model::{AccountTrade, ClosedTrade};
 use crate::order_math::{amount_at, level_for_amount, snap_to_tick, Level};
 use crate::ui::theme;
 use egui::Color32;

@@ -117,7 +117,7 @@ pub fn paint_pill(f: &ChartFrame, hits: &mut Hits) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{CalendarEvent, Candle};
+    use crate::model::{CalendarEvent, Candle};
 
     fn bar(time: i64, low: f64, high: f64, open: f64, close: f64) -> Candle {
         Candle { time, open, high, low, close, tick_volume: 1, spread: 0 }

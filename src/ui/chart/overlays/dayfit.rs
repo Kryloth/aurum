@@ -3,7 +3,7 @@
 //! channel at the 90th / 10th percentile of highs and lows around it, swing pivots and the
 //! wave legs between them, and the readout card's figures.
 
-use crate::db::Candle;
+use crate::model::Candle;
 
 /// One swing leg, pivot to pivot.
 #[derive(Debug, Clone, Copy, PartialEq)]

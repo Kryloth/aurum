@@ -4,10 +4,10 @@
 
 use super::{tf_label, ChartState, TIMEFRAME_LABELS};
 use crate::candles::{live_bar, tf_seconds, LiveBar};
-use crate::db::Candle;
+use crate::model::Candle;
 use crate::engine::LiveSnapshot;
 use crate::indicators::ema_series;
-use crate::mt5::Tick;
+use crate::model::Tick;
 use crate::ui::theme;
 use crate::ui::topbar::toggle_chip;
 use crate::ui::widgets;

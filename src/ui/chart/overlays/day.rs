@@ -8,7 +8,7 @@ use super::dayfit::{fit_day, DayFit};
 use super::draw;
 use super::sessions::BELOW_CAPTIONS;
 use super::ChartAction;
-use crate::db::Candle;
+use crate::model::Candle;
 use crate::ui::chart::frame::ChartFrame;
 use crate::ui::chart::tf_label;
 use crate::ui::theme;

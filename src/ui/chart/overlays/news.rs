@@ -453,7 +453,7 @@ pub fn dot_color(importance: i32) -> Color32 {
 mod tests {
     use super::*;
     use crate::calendar::NewsBook;
-    use crate::db::{CalendarEvent, Candle};
+    use crate::model::{CalendarEvent, Candle};
 
     fn ev(value_id: i64, time_utc: i64, name: &str, importance: i32) -> CalendarEvent {
         CalendarEvent {

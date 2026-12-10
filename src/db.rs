@@ -4,42 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Candle {
-    pub time: i64,
-    pub open: f64,
-    pub high: f64,
-    pub low: f64,
-    pub close: f64,
-    pub tick_volume: i64,
-    pub spread: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CalendarEvent {
-    pub value_id: i64,
-    pub event_id: i64,
-    pub time_utc: i64,
-    pub country: String,
-    pub currency: String,
-    pub name: String,
-    pub importance: i32,
-    pub unit: String,
-    pub multiplier: i32,
-    pub actual: Option<f64>,
-    pub forecast: Option<f64>,
-    pub previous: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Headline {
-    pub url: String,
-    pub time_utc: i64,
-    pub source: String,
-    pub title: String,
-    pub domain: String,
-    pub tone: f64,
-}
+pub use crate::model::{CalendarEvent, Candle, Headline};
 
 pub struct Database {
     conn: Mutex<Connection>,

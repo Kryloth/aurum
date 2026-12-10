@@ -13,7 +13,7 @@
 use super::draw;
 use super::order_lines::{self, is_buy, level_price, move_profit, order_lines, Book, Focused, Grip, OrderLine};
 use super::{ChartAction, ChartFocus, Drag, OverlayState, DRAG_START_PX};
-use crate::mt5::AccountTrade;
+use crate::model::AccountTrade;
 use crate::order_math::{check_stop_distance, snap_to_tick, Level};
 use crate::ui::chart::frame::{ChartFrame, TAG_H};
 use crate::ui::chart::labels::{stack, AxisTag, Slot, WEIGHT_HELD, WEIGHT_TAG};

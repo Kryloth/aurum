@@ -3,7 +3,7 @@
 //! day's VWAP.
 
 use crate::candles::{live_bar, LiveBar};
-use crate::db::Candle;
+use crate::model::Candle;
 use crate::discipline::local_day_bounds;
 use crate::indicators::ema_series;
 use crate::ui::chart::frame::ChartFrame;

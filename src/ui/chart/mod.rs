@@ -212,7 +212,7 @@ pub fn render_chart(
     painter.vline(plot.right(), rect.y_range(), border);
     painter.hline(rect.x_range(), plot.bottom(), border);
 
-    let base: &[crate::db::Candle] = if data.tf == chart.tf { &data.bars } else { &[] };
+    let base: &[crate::model::Candle] = if data.tf == chart.tf { &data.bars } else { &[] };
     let bar_secs = tf_seconds(&chart.tf);
     let live = snap.tick.as_ref().and_then(|t| live_bar(base, bar_secs, t.time_utc, t.bid));
     let bars = BarView::new(base, live);
@@ -1012,7 +1012,7 @@ mod tests {
     fn one_more_bar(snap: &LiveSnapshot) -> ChartCandles {
         let mut bars = (*snap.chart.bars).clone();
         let last = bars.last().unwrap().clone();
-        bars.push(crate::db::Candle { time: last.time + 60, ..last });
+        bars.push(crate::model::Candle { time: last.time + 60, ..last });
         ChartCandles { bars: std::sync::Arc::new(bars), ..snap.chart.clone() }
     }
 

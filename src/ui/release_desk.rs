@@ -628,7 +628,7 @@ fn stats_table(ui: &mut Ui, title: &str, b: &DistBlock) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::CalendarEvent;
+    use crate::model::CalendarEvent;
     use crate::reactions::Reaction;
 
     fn d(n: usize, pct_up: f64, median_abs: f64) -> Dist {
