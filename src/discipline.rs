@@ -1,5 +1,6 @@
 use crate::config::DisciplineConfig;
 use crate::db::{Database, DisciplineDayRow};
+use crate::model::{Dollars, Lots};
 use chrono::{FixedOffset, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -19,11 +20,11 @@ pub struct GuardSnapshot {
     pub day_key: String,
     pub state: GuardStateKind,
     pub can_trade: bool,
-    pub realized_today: f64,
-    pub peak_pnl: f64,
-    pub giveback_from_peak: f64,
+    pub realized_today: Dollars,
+    pub peak_pnl: Dollars,
+    pub giveback_from_peak: Dollars,
     pub peak_lock_armed: bool,
-    pub peak_lock_floor: Option<f64>,
+    pub peak_lock_floor: Option<Dollars>,
     pub target_progress_pct: f64,
     pub ceiling_progress_pct: f64,
     pub loss_progress_pct: f64,
@@ -147,30 +148,20 @@ pub fn current_day_start(db: &Database, cfg: &DisciplineConfig, now_utc: i64, tz
         .unwrap_or_else(|| local_day_bounds(now_utc, tz_offset_mins).1)
 }
 
-/// Half-up broker volume snap (mirrors mt5_bridge.py `snap_volume` so Rust catches rounding gaps too).
-pub fn snap_volume_half_up(volume: f64, step: f64) -> f64 {
-    if !volume.is_finite() || step <= 0.0 || !step.is_finite() {
-        return volume;
-    }
-    let ratio = volume / step;
-    let rounded = (ratio + 0.5 + 1e-12).floor();
-    ((rounded * step) * 1e8).round() / 1e8
-}
-
 /// Evaluates and persists the Iron Guard state machine for the current day using today's frozen limits.
 pub fn update_and_snapshot(
     db: &Database,
     cfg: &DisciplineConfig,
     now_utc: i64,
     tz_offset_mins: i32,
-    realized_today: f64,
+    realized_today: Dollars,
     last_loss_utc: i64,
     consecutive_losses: i32,
 ) -> GuardSnapshot {
     let (mut row, eff, mut dirty) = load_or_freeze_day(db, cfg, now_utc, tz_offset_mins);
 
-    if realized_today > row.peak_pnl {
-        row.peak_pnl = (realized_today * 100.0).round() / 100.0;
+    if realized_today > Dollars::new(row.peak_pnl) {
+        row.peak_pnl = realized_today.round_cents().get();
         dirty = true;
     }
 
@@ -204,7 +195,8 @@ pub fn update_and_snapshot(
 
     // Check automatic daily lock triggers using TODAY'S FROZEN `eff` limits!
     if !row.locked && row.override_count == 0 {
-        if eff.daily_profit_ceiling > 0.0 && realized_today >= eff.daily_profit_ceiling {
+        let peak = Dollars::new(row.peak_pnl);
+        if eff.daily_profit_ceiling > Dollars::ZERO && realized_today >= eff.daily_profit_ceiling {
             row.locked = true;
             row.lock_reason = Some(format!(
                 "Daily profit ceiling reached (+${:.2} / +${:.2}). Lock in your monster day!",
@@ -212,21 +204,21 @@ pub fn update_and_snapshot(
             ));
             row.locked_at_utc = Some(now_utc);
             dirty = true;
-        } else if eff.peak_lock_arm_at > 0.0
-            && eff.peak_giveback_limit > 0.0
-            && row.peak_pnl >= eff.peak_lock_arm_at
-            && (row.peak_pnl - realized_today) >= eff.peak_giveback_limit
+        } else if eff.peak_lock_arm_at > Dollars::ZERO
+            && eff.peak_giveback_limit > Dollars::ZERO
+            && peak >= eff.peak_lock_arm_at
+            && (peak - realized_today) >= eff.peak_giveback_limit
         {
             row.locked = true;
             row.lock_reason = Some(format!(
                 "Peak Give-Back Lock triggered: peaked at +${:.2}, dropped ${:.2} to +${:.2}. Protect your green day!",
-                row.peak_pnl,
-                row.peak_pnl - realized_today,
+                peak,
+                peak - realized_today,
                 realized_today
             ));
             row.locked_at_utc = Some(now_utc);
             dirty = true;
-        } else if eff.daily_loss_limit > 0.0 && realized_today <= -eff.daily_loss_limit {
+        } else if eff.daily_loss_limit > Dollars::ZERO && realized_today <= -eff.daily_loss_limit {
             row.locked = true;
             row.lock_reason = Some(format!(
                 "Daily loss limit reached (${:.2} / -${:.2}). Step away and come back fresh tomorrow.",
@@ -249,12 +241,12 @@ pub fn manual_lock_day(
     cfg: &DisciplineConfig,
     now_utc: i64,
     tz_offset_mins: i32,
-    realized_today: f64,
+    realized_today: Dollars,
     reason: Option<String>,
 ) -> GuardSnapshot {
     let (mut row, eff, _) = load_or_freeze_day(db, cfg, now_utc, tz_offset_mins);
-    if realized_today > row.peak_pnl {
-        row.peak_pnl = (realized_today * 100.0).round() / 100.0;
+    if realized_today > Dollars::new(row.peak_pnl) {
+        row.peak_pnl = realized_today.round_cents().get();
     }
     row.locked = true;
     row.locked_at_utc = Some(now_utc);
@@ -270,7 +262,7 @@ pub fn override_lock(
     cfg: &DisciplineConfig,
     now_utc: i64,
     tz_offset_mins: i32,
-    realized_today: f64,
+    realized_today: Dollars,
     phrase: &str,
 ) -> Result<GuardSnapshot, String> {
     let (mut row, eff, _) = load_or_freeze_day(db, cfg, now_utc, tz_offset_mins);
@@ -299,12 +291,12 @@ pub fn override_lock(
 pub fn check_order_allowed(
     snap: &GuardSnapshot,
     open_positions: usize,
-    open_lots: f64,
-    order_volume: f64,
+    open_lots: Lots,
+    order_volume: Lots,
     order_count: usize,
     has_stop_loss: bool,
     high_impact_news_in_mins: Option<i64>,
-    volume_step: f64,
+    volume_step: Lots,
 ) -> Result<(), String> {
     let eff = &snap.effective_rules;
     if snap.state == GuardStateKind::Locked {
@@ -323,24 +315,22 @@ pub fn check_order_allowed(
     if order_count < 1 || order_count > 20 {
         return Err("Order count must be between 1 and 20.".into());
     }
-    if !order_volume.is_finite() || order_volume <= 0.0 {
+    if !order_volume.is_finite() || order_volume <= Lots::ZERO {
         return Err("Order volume must be a positive finite number.".into());
     }
     // Check per-order and per-batch caps BEFORE and AFTER broker-step rounding (closes rounding gap!)
-    let snapped = snap_volume_half_up(order_volume, volume_step);
-    if !snapped.is_finite() || snapped <= 0.0 {
+    let snapped = order_volume.snap_half_up(volume_step);
+    if !snapped.is_finite() || snapped <= Lots::ZERO {
         return Err("Order volume rounds to zero or invalid lot size.".into());
     }
-    if order_volume > eff.max_order_lots + 1e-9 || snapped > eff.max_order_lots + 1e-9 {
+    if order_volume.exceeds(eff.max_order_lots, 1e-9) || snapped.exceeds(eff.max_order_lots, 1e-9) {
         return Err(format!(
             "Lot cap: {:.2}L (snapped {:.2}L) exceeds max {:.2}L per order.",
             order_volume, snapped, eff.max_order_lots
         ));
     }
-    let batch_lots = snapped * (order_count as f64);
-    if order_volume * (order_count as f64) > eff.max_batch_lots + 1e-9
-        || batch_lots > eff.max_batch_lots + 1e-9
-    {
+    let batch_lots = snapped.times(order_count);
+    if order_volume.times(order_count).exceeds(eff.max_batch_lots, 1e-9) || batch_lots.exceeds(eff.max_batch_lots, 1e-9) {
         return Err(format!(
             "Batch lot cap: {:.2}L ({}x {:.2}L) exceeds max {:.2}L per batch.",
             batch_lots, order_count, snapped, eff.max_batch_lots
@@ -353,7 +343,7 @@ pub fn check_order_allowed(
         ));
     }
     let new_total_lots = open_lots + batch_lots;
-    if eff.max_total_lots > 0.0 && new_total_lots > eff.max_total_lots + 1e-6 {
+    if eff.max_total_lots > Lots::ZERO && new_total_lots.exceeds(eff.max_total_lots, 1e-6) {
         return Err(format!(
             "Iron Guard: max {:.2} total lots allowed (would be {:.2} lots).",
             eff.max_total_lots, new_total_lots
@@ -380,18 +370,19 @@ fn build_snapshot(
     eff: &DisciplineConfig,
     saved_cfg: &DisciplineConfig,
     now_utc: i64,
-    realized_today: f64,
+    realized_today: Dollars,
 ) -> GuardSnapshot {
-    let giveback = (row.peak_pnl - realized_today).max(0.0);
-    let peak_armed = eff.peak_lock_arm_at > 0.0 && row.peak_pnl >= eff.peak_lock_arm_at;
-    let peak_floor = if peak_armed && eff.peak_giveback_limit > 0.0 {
-        Some(((row.peak_pnl - eff.peak_giveback_limit) * 100.0).round() / 100.0)
+    let peak = Dollars::new(row.peak_pnl);
+    let giveback = (peak - realized_today).max(Dollars::ZERO);
+    let peak_armed = eff.peak_lock_arm_at > Dollars::ZERO && peak >= eff.peak_lock_arm_at;
+    let peak_floor = if peak_armed && eff.peak_giveback_limit > Dollars::ZERO {
+        Some((peak - eff.peak_giveback_limit).round_cents())
     } else {
         None
     };
 
     let cooldown_rem = (row.cooldown_until_utc - now_utc).max(0);
-    let target_hit = eff.daily_profit_target > 0.0 && realized_today >= eff.daily_profit_target;
+    let target_hit = eff.daily_profit_target > Dollars::ZERO && realized_today >= eff.daily_profit_target;
 
     let state = if row.locked {
         GuardStateKind::Locked
@@ -412,15 +403,15 @@ fn build_snapshot(
     }
     if let Some(floor) = peak_floor {
         let cushion = realized_today - floor;
-        if cushion > 0.0 && cushion <= eff.peak_giveback_limit * 0.45 && !row.locked {
+        if cushion > Dollars::ZERO && cushion <= eff.peak_giveback_limit.scale(0.45) && !row.locked {
             warnings.push(format!(
                 "Close to Peak Give-Back Lock: only ${:.2} above your +${:.2} floor.",
                 cushion, floor
             ));
         }
     }
-    if eff.daily_loss_limit > 0.0 && realized_today < 0.0 && !row.locked {
-        let used_pct = (-realized_today / eff.daily_loss_limit) * 100.0;
+    if eff.daily_loss_limit > Dollars::ZERO && realized_today < Dollars::ZERO && !row.locked {
+        let used_pct = (-realized_today).ratio(eff.daily_loss_limit) * 100.0;
         if used_pct >= 60.0 {
             warnings.push(format!(
                 "Used {:.0}% of your daily loss limit (${:.2} / -${:.2}).",
@@ -441,14 +432,14 @@ fn build_snapshot(
         day_key: row.day_key.clone(),
         can_trade: matches!(state, GuardStateKind::Open | GuardStateKind::TargetReached),
         state,
-        realized_today: (realized_today * 100.0).round() / 100.0,
-        peak_pnl: row.peak_pnl,
-        giveback_from_peak: (giveback * 100.0).round() / 100.0,
+        realized_today: realized_today.round_cents(),
+        peak_pnl: peak,
+        giveback_from_peak: giveback.round_cents(),
         peak_lock_armed: peak_armed,
         peak_lock_floor: peak_floor,
-        target_progress_pct: pct(realized_today.max(0.0), eff.daily_profit_target),
-        ceiling_progress_pct: pct(realized_today.max(0.0), eff.daily_profit_ceiling),
-        loss_progress_pct: pct((-realized_today).max(0.0), eff.daily_loss_limit),
+        target_progress_pct: pct(realized_today.max(Dollars::ZERO).get(), eff.daily_profit_target.get()),
+        ceiling_progress_pct: pct(realized_today.max(Dollars::ZERO).get(), eff.daily_profit_ceiling.get()),
+        loss_progress_pct: pct((-realized_today).max(Dollars::ZERO).get(), eff.daily_loss_limit.get()),
         lock_reason: row.lock_reason.clone(),
         locked_at_utc: row.locked_at_utc,
         cooldown_remaining_secs: cooldown_rem,
@@ -469,6 +460,13 @@ fn build_snapshot(
 mod tests {
     use super::*;
 
+    fn usd(v: f64) -> Dollars {
+        Dollars::new(v)
+    }
+    fn lot(v: f64) -> Lots {
+        Lots::new(v)
+    }
+
     fn temp_db(name: &str) -> Database {
         let p = std::env::temp_dir().join(format!("aurum_test_{}_{}.db", name, std::process::id()));
         let _ = std::fs::remove_file(&p);
@@ -484,14 +482,14 @@ mod tests {
     fn a_timezone_change_inside_a_locked_day_keeps_the_lock() {
         let db = temp_db("tz_inside");
         let cfg = DisciplineConfig::default(); // loss limit 100, override off
-        let locked = update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
+        let locked = update_and_snapshot(&db, &cfg, EVENING, 420, usd(-150.0), 0, 0);
         assert_eq!(locked.state, GuardStateKind::Locked);
 
         // Settings -> UTC+14 (a new date there) and UTC-12. The day and its start do not move,
         // and even a smaller realized figure cannot open it.
         for tz in [840, -720] {
             assert_eq!(current_day_start(&db, &cfg, EVENING, tz), DAY_START);
-            let moved = update_and_snapshot(&db, &cfg, EVENING, tz, -20.0, 0, 0);
+            let moved = update_and_snapshot(&db, &cfg, EVENING, tz, usd(-20.0), 0, 0);
             assert_eq!(moved.day_key, locked.day_key);
             assert_eq!(moved.state, GuardStateKind::Locked);
             assert!(!moved.can_trade);
@@ -502,7 +500,7 @@ mod tests {
     fn a_new_timezone_shapes_the_next_day_starting_where_today_ended() {
         let db = temp_db("tz_next");
         let cfg = DisciplineConfig::default();
-        update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
+        update_and_snapshot(&db, &cfg, EVENING, 420, usd(-150.0), 0, 0);
 
         // One minute after today's end, now on UTC+14: tomorrow opens, starting at today's end
         // (not at the earlier UTC+14 midnight) and ending at the next UTC+14 midnight.
@@ -510,18 +508,18 @@ mod tests {
         assert_eq!(current_day_start(&db, &cfg, next, 840), DAY_END);
         let row = db.latest_discipline_day().unwrap();
         assert_eq!(row.day_end_utc, Some(1_796_896_800));
-        assert!(update_and_snapshot(&db, &cfg, next, 840, 0.0, 0, 0).can_trade);
+        assert!(update_and_snapshot(&db, &cfg, next, 840, usd(0.0), 0, 0).can_trade);
     }
 
     #[test]
     fn moving_the_timezone_back_across_midnight_opens_a_new_day_under_a_new_key() {
         let db = temp_db("tz_back");
         let cfg = DisciplineConfig::default();
-        let today = update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
+        let today = update_and_snapshot(&db, &cfg, EVENING, 420, usd(-150.0), 0, 0);
 
         // After today ends, UTC-12 still calls it 2026-12-09: a separate day, starting at today's end.
         let next = DAY_END + 1800;
-        let s = update_and_snapshot(&db, &cfg, next, -720, 0.0, 0, 0);
+        let s = update_and_snapshot(&db, &cfg, next, -720, usd(0.0), 0, 0);
         assert_ne!(s.day_key, today.day_key);
         assert_eq!(current_day_start(&db, &cfg, next, -720), DAY_END);
         assert!(s.can_trade);
@@ -533,8 +531,8 @@ mod tests {
     fn setting_the_clock_back_keeps_the_lock() {
         let db = temp_db("clock_back");
         let cfg = DisciplineConfig::default();
-        update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
-        let earlier = update_and_snapshot(&db, &cfg, EVENING - 3 * 86_400, 420, 0.0, 0, 0);
+        update_and_snapshot(&db, &cfg, EVENING, 420, usd(-150.0), 0, 0);
+        let earlier = update_and_snapshot(&db, &cfg, EVENING - 3 * 86_400, 420, usd(0.0), 0, 0);
         assert_eq!(earlier.state, GuardStateKind::Locked);
     }
 
@@ -549,10 +547,10 @@ mod tests {
         old.lock_reason = Some("Daily loss limit reached".into());
         db.save_discipline_day(&old);
 
-        let s = update_and_snapshot(&db, &cfg, EVENING, 420, -150.0, 0, 0);
+        let s = update_and_snapshot(&db, &cfg, EVENING, 420, usd(-150.0), 0, 0);
         assert_eq!(s.state, GuardStateKind::Locked);
         assert_eq!(current_day_start(&db, &cfg, EVENING, 420), DAY_START);
-        let moved = update_and_snapshot(&db, &cfg, EVENING, 840, -20.0, 0, 0);
+        let moved = update_and_snapshot(&db, &cfg, EVENING, 840, usd(-20.0), 0, 0);
         assert_eq!(moved.state, GuardStateKind::Locked);
     }
 
@@ -562,16 +560,16 @@ mod tests {
         let cfg = DisciplineConfig::default(); // arm at 100, giveback 60
         let now = 1_796_700_000;
 
-        let s1 = update_and_snapshot(&db, &cfg, now, 420, 140.0, 0, 0);
+        let s1 = update_and_snapshot(&db, &cfg, now, 420, usd(140.0), 0, 0);
         assert_eq!(s1.state, GuardStateKind::Open);
         assert!(s1.peak_lock_armed);
-        assert_eq!(s1.peak_lock_floor, Some(80.0));
+        assert_eq!(s1.peak_lock_floor, Some(usd(80.0)));
 
         // Drop $65 from peak -> $75 -> MUST LOCK
-        let s2 = update_and_snapshot(&db, &cfg, now + 60, 420, 75.0, 0, 0);
+        let s2 = update_and_snapshot(&db, &cfg, now + 60, 420, usd(75.0), 0, 0);
         assert_eq!(s2.state, GuardStateKind::Locked);
         assert!(!s2.can_trade);
-        assert!(check_order_allowed(&s2, 0, 0.0, 0.05, 1, true, None, 0.01).is_err());
+        assert!(check_order_allowed(&s2, 0, lot(0.0), lot(0.05), 1, true, None, lot(0.01)).is_err());
     }
 
     #[test]
@@ -581,12 +579,12 @@ mod tests {
         cfg.allow_override = true;
         let now = 1_796_700_000;
 
-        let s = update_and_snapshot(&db, &cfg, now, 420, 405.0, 0, 0);
+        let s = update_and_snapshot(&db, &cfg, now, 420, usd(405.0), 0, 0);
         assert_eq!(s.state, GuardStateKind::Locked);
 
         // Wrong override phrase rejected; exact phrase unlocks when allow_override was frozen true
-        assert!(override_lock(&db, &cfg, now + 10, 420, 405.0, "please").is_err());
-        let u = override_lock(&db, &cfg, now + 10, 420, 405.0, UNLOCK_PHRASE).unwrap();
+        assert!(override_lock(&db, &cfg, now + 10, 420, usd(405.0), "please").is_err());
+        let u = override_lock(&db, &cfg, now + 10, 420, usd(405.0), UNLOCK_PHRASE).unwrap();
         assert!(u.can_trade);
         assert_eq!(u.override_count, 1);
     }
@@ -599,24 +597,24 @@ mod tests {
         let now = 1_796_700_000;
 
         // The loss limit locks the day, and the first override opens it.
-        let s = update_and_snapshot(&db, &cfg, now, 420, -101.0, 0, 0);
+        let s = update_and_snapshot(&db, &cfg, now, 420, usd(-101.0), 0, 0);
         assert_eq!(s.state, GuardStateKind::Locked);
-        let u = override_lock(&db, &cfg, now + 5, 420, -101.0, UNLOCK_PHRASE).unwrap();
+        let u = override_lock(&db, &cfg, now + 5, 420, usd(-101.0), UNLOCK_PHRASE).unwrap();
         assert!(u.can_trade);
 
         // After an override the automatic locks stay off: the trader chose to go on.
-        let later = update_and_snapshot(&db, &cfg, now + 600, 420, -300.0, 0, 0);
+        let later = update_and_snapshot(&db, &cfg, now + 600, 420, usd(-300.0), 0, 0);
         assert!(later.can_trade);
 
         // Locking again by hand is final for the day, even with the exact phrase.
-        let relocked = manual_lock_day(&db, &cfg, now + 700, 420, -300.0, None);
+        let relocked = manual_lock_day(&db, &cfg, now + 700, 420, usd(-300.0), None);
         assert!(!relocked.can_trade);
-        assert!(override_lock(&db, &cfg, now + 710, 420, -300.0, UNLOCK_PHRASE).is_err());
-        let still = update_and_snapshot(&db, &cfg, now + 720, 420, -300.0, 0, 0);
+        assert!(override_lock(&db, &cfg, now + 710, 420, usd(-300.0), UNLOCK_PHRASE).is_err());
+        let still = update_and_snapshot(&db, &cfg, now + 720, 420, usd(-300.0), 0, 0);
         assert_eq!(still.state, GuardStateKind::Locked);
 
         // The next trading day starts open again.
-        let tomorrow = update_and_snapshot(&db, &cfg, now + 86_400, 420, 0.0, 0, 0);
+        let tomorrow = update_and_snapshot(&db, &cfg, now + 86_400, 420, usd(0.0), 0, 0);
         assert!(tomorrow.can_trade);
     }
 
@@ -625,84 +623,110 @@ mod tests {
         let db = temp_db("cool");
         let cfg = DisciplineConfig::default(); // 600s cooldown
         let now = 1_796_700_000;
-        let s = update_and_snapshot(&db, &cfg, now, 420, -25.0, now - 10, 1);
+        let s = update_and_snapshot(&db, &cfg, now, 420, usd(-25.0), now - 10, 1);
         assert_eq!(s.state, GuardStateKind::Cooldown);
         assert!(!s.can_trade);
         assert!(s.cooldown_remaining_secs >= 589);
-        assert!(check_order_allowed(&s, 0, 0.0, 0.05, 1, true, None, 0.01).is_err());
+        assert!(check_order_allowed(&s, 0, lot(0.0), lot(0.05), 1, true, None, lot(0.01)).is_err());
     }
 
     #[test]
     fn mid_session_rule_loosening_does_not_apply_until_next_day() {
         let db = temp_db("freeze_next_day");
         let mut start_cfg = DisciplineConfig::default();
-        start_cfg.daily_loss_limit = 50.0;
-        start_cfg.peak_giveback_limit = 30.0;
+        start_cfg.daily_loss_limit = usd(50.0);
+        start_cfg.peak_giveback_limit = usd(30.0);
         start_cfg.allow_override = false;
         let day1 = 1_796_700_000;
 
         // Start of day 1 freezes $50 loss limit & allow_override=false
-        let s0 = update_and_snapshot(&db, &start_cfg, day1, 420, 0.0, 0, 0);
-        assert_eq!(s0.effective_rules.daily_loss_limit, 50.0);
+        let s0 = update_and_snapshot(&db, &start_cfg, day1, 420, usd(0.0), 0, 0);
+        assert_eq!(s0.effective_rules.daily_loss_limit, usd(50.0));
         assert!(!s0.has_pending_rule_changes);
 
         // Mid-session attempt to loosen loss limit to $500 and enable override!
         let mut loosened = start_cfg.clone();
-        loosened.daily_loss_limit = 500.0;
-        loosened.peak_giveback_limit = 500.0;
+        loosened.daily_loss_limit = usd(500.0);
+        loosened.peak_giveback_limit = usd(500.0);
         loosened.allow_override = true;
 
         // Dropping -$55 STILL locks today under the frozen $50 limit!
-        let s1 = update_and_snapshot(&db, &loosened, day1 + 120, 420, -55.0, 0, 0);
+        let s1 = update_and_snapshot(&db, &loosened, day1 + 120, 420, usd(-55.0), 0, 0);
         assert_eq!(s1.state, GuardStateKind::Locked);
         assert!(!s1.can_trade);
-        assert_eq!(s1.effective_rules.daily_loss_limit, 50.0);
+        assert_eq!(s1.effective_rules.daily_loss_limit, usd(50.0));
         assert!(s1.has_pending_rule_changes);
         // Flipping allow_override=true mid-session STILL cannot unlock today!
-        assert!(override_lock(&db, &loosened, day1 + 130, 420, -55.0, UNLOCK_PHRASE).is_err());
+        assert!(override_lock(&db, &loosened, day1 + 130, 420, usd(-55.0), UNLOCK_PHRASE).is_err());
 
         // Next trading day (+86400s): new rules take effect cleanly!
         let day2 = day1 + 86_400;
-        let s2 = update_and_snapshot(&db, &loosened, day2, 420, -55.0, 0, 0);
+        let s2 = update_and_snapshot(&db, &loosened, day2, 420, usd(-55.0), 0, 0);
         assert_eq!(s2.state, GuardStateKind::Open);
         assert!(s2.can_trade);
-        assert_eq!(s2.effective_rules.daily_loss_limit, 500.0);
+        assert_eq!(s2.effective_rules.daily_loss_limit, usd(500.0));
         assert!(!s2.has_pending_rule_changes);
     }
 
     #[test]
     fn sanitized_caps_and_post_snap_lot_cap_catch_rounding_gap() {
         let mut bad = DisciplineConfig::default();
-        bad.max_order_lots = 0.0;
-        bad.max_batch_lots = f64::NAN;
-        bad.daily_loss_limit = -10.0;
+        bad.max_order_lots = lot(0.0);
+        bad.max_batch_lots = lot(f64::NAN);
+        bad.daily_loss_limit = usd(-10.0);
         let clean = bad.sanitized();
-        assert_eq!(clean.max_order_lots, 2.0);
-        assert_eq!(clean.max_batch_lots, 5.0);
-        assert_eq!(clean.daily_loss_limit, 100.0);
+        assert_eq!(clean.max_order_lots, lot(2.0));
+        assert_eq!(clean.max_batch_lots, lot(5.0));
+        assert_eq!(clean.daily_loss_limit, usd(100.0));
 
         let db = temp_db("rounding_gap");
         let mut cfg = DisciplineConfig::default();
-        cfg.max_order_lots = 0.20;
-        cfg.max_batch_lots = 0.30;
-        cfg.max_total_lots = 1.0;
+        cfg.max_order_lots = lot(0.20);
+        cfg.max_batch_lots = lot(0.30);
+        cfg.max_total_lots = lot(1.0);
         let now = 1_796_700_000;
-        let snap = update_and_snapshot(&db, &cfg, now, 420, 0.0, 0, 0);
+        let snap = update_and_snapshot(&db, &cfg, now, 420, usd(0.0), 0, 0);
 
         // Broker step 0.05: 0.199 rounds half-up to 0.20 (allowed for 1 order)
-        assert!(check_order_allowed(&snap, 0, 0.0, 0.199, 1, true, None, 0.05).is_ok());
+        assert!(check_order_allowed(&snap, 0, lot(0.0), lot(0.199), 1, true, None, lot(0.05)).is_ok());
         // With step 0.05, 0.20 * 2 = 0.40 > 0.30 batch cap; even 0.149 rounds UP to 0.15 -> 2x0.15=0.30 ok,
         // while 0.175 rounds UP to 0.20 -> 2x0.20=0.40 > 0.30 MUST BE REJECTED!
-        assert!(check_order_allowed(&snap, 0, 0.0, 0.175, 2, true, None, 0.05).is_err());
+        assert!(check_order_allowed(&snap, 0, lot(0.0), lot(0.175), 2, true, None, lot(0.05)).is_err());
         // With cap 0.19 and step 0.05, 0.18 <= 0.19 raw, but snaps UP to 0.20 > 0.19 -> MUST BE REJECTED!
         let db2 = temp_db("rounding_gap_single");
         let mut cfg2 = cfg.clone();
-        cfg2.max_order_lots = 0.19;
-        let snap2 = update_and_snapshot(&db2, &cfg2, now, 420, 0.0, 0, 0);
-        assert!(check_order_allowed(&snap2, 0, 0.0, 0.18, 1, true, None, 0.05).is_err());
+        cfg2.max_order_lots = lot(0.19);
+        let snap2 = update_and_snapshot(&db2, &cfg2, now, 420, usd(0.0), 0, 0);
+        assert!(check_order_allowed(&snap2, 0, lot(0.0), lot(0.18), 1, true, None, lot(0.05)).is_err());
         // NaN, 0, negative rejected
-        assert!(check_order_allowed(&snap, 0, 0.0, f64::NAN, 1, true, None, 0.01).is_err());
-        assert!(check_order_allowed(&snap, 0, 0.0, 0.0, 1, true, None, 0.01).is_err());
-        assert!(check_order_allowed(&snap, 0, 0.0, -0.05, 1, true, None, 0.01).is_err());
+        assert!(check_order_allowed(&snap, 0, lot(0.0), lot(f64::NAN), 1, true, None, lot(0.01)).is_err());
+        assert!(check_order_allowed(&snap, 0, lot(0.0), lot(0.0), 1, true, None, lot(0.01)).is_err());
+        assert!(check_order_allowed(&snap, 0, lot(0.0), lot(-0.05), 1, true, None, lot(0.01)).is_err());
+    }
+
+    /// Lot sums drift in binary: six 0.01-lot positions add up to 0.060000000000000005, and three
+    /// orders of 0.05 to 0.15000000000000002. Each cap compare keeps its tolerance, so an order that
+    /// lands exactly on a cap is allowed and one step over it is not.
+    #[test]
+    fn an_order_that_lands_exactly_on_a_cap_is_allowed() {
+        let db = temp_db("exact_caps");
+        let mut cfg = DisciplineConfig::default();
+        cfg.max_order_lots = lot(0.06);
+        cfg.max_batch_lots = lot(0.15);
+        cfg.max_total_lots = lot(0.21);
+        cfg.max_open_positions = 20;
+        let snap = update_and_snapshot(&db, &cfg, 1_796_700_000, 420, usd(0.0), 0, 0);
+        let hundredths = |n: usize| -> Lots { vec![lot(0.01); n].into_iter().sum() };
+        assert!(hundredths(6) > lot(0.06) && lot(0.05).times(3) > lot(0.15), "the drift this test is about");
+
+        // Per order: six hundredths is the 0.06 cap.
+        assert!(check_order_allowed(&snap, 0, lot(0.0), hundredths(6), 1, true, None, lot(0.01)).is_ok());
+        assert!(check_order_allowed(&snap, 0, lot(0.0), lot(0.07), 1, true, None, lot(0.01)).is_err());
+        // Per batch: three orders of 0.05 are the 0.15 cap.
+        assert!(check_order_allowed(&snap, 0, lot(0.0), lot(0.05), 3, true, None, lot(0.01)).is_ok());
+        assert!(check_order_allowed(&snap, 0, lot(0.0), lot(0.06), 3, true, None, lot(0.01)).is_err());
+        // Total: six open hundredths plus that batch are the 0.21 cap.
+        assert!(check_order_allowed(&snap, 6, hundredths(6), lot(0.05), 3, true, None, lot(0.01)).is_ok());
+        assert!(check_order_allowed(&snap, 7, hundredths(7), lot(0.05), 3, true, None, lot(0.01)).is_err());
     }
 }

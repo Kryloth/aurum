@@ -102,9 +102,9 @@ pub struct Price(f64);   // same shape for Dollars and Lots
   value_per_lot: f64, tick: f64) -> Price`, and a price becomes dollars only in
   `order_math::amount_at(buy, lots: Lots, entry: Price, at: Price, value_per_lot: f64) -> Dollars`.
   `snap_to_tick(price: Price, tick: f64) -> Price`.
-- All three: comparisons with their own type, `ZERO`, `is_finite()`, and `Display` that forwards
-  to `f64`'s, so `{:.2}` keeps working.
-- `Dollars`: `+`, `-`, unary `-`, `Sum`, `abs()`, `max`, `min`, `scale(f64) -> Dollars` (the
+- All three: comparisons with their own type, `ZERO`, and `Display` that forwards to `f64`'s, so
+  `{:.2}` keeps working. (Built: `is_finite()` on `Lots` only, the one type the guard checks.)
+- `Dollars`: `+`, `-`, unary `-`, `Sum`, `max`, `scale(f64) -> Dollars` (the
   guard's `* 0.45`), `round_cents()` (the `* 100.0).round() / 100.0` pattern), `ratio(Dollars) -> f64`.
 - `Lots`: `+`, `-`, `Sum`, `times(count: usize) -> Lots` (a batch), `exceeds(cap: Lots, eps: f64)
   -> bool` (keeps each compare's own tolerance: `1e-9` for the per-order and batch caps, `1e-6`
@@ -166,9 +166,10 @@ warnings in `cargo build --release`;
 - Change the typed scope listed under "the middle way", starting from `order_math.rs` and working
   outwards until it compiles.
 **Done:** `cargo test` green; task 2's config fixture test passes unchanged; the existing guard tests pass
-with only value wrapping changed; the demo screenshots of `trade`, `trade` with `--demo-open
-ticket`, and `--demo-state locked` are pixel-identical to the same shots taken at `b230749`
-(compare the PPM files byte for byte).
+with only value wrapping changed; the demo screenshots of `trade`, `trade` with `--demo-open ticket`, and `--demo-state locked`
+show the same orders, levels, amounts and guard text as the same shots taken before the change.
+(Corrected while building: the demo follows the wall clock, so two runs of one shot are never
+pixel-identical; the shots are compared by eye, the clock and time axis set aside.)
 
 ### Task 4: the boundary test (needs task 2)
 Create `tests/architecture_boundaries.rs` (an integration test; it reads files, it does not link

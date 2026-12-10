@@ -404,7 +404,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
 
     let (realized, last_loss, streak) = guard_inputs(state, now);
     let db = Database::open(std::path::Path::new(":memory:")).expect("in-memory DB");
-    let guard = update_and_snapshot(&db, &config.discipline, now, tz, realized, last_loss, streak);
+    let guard = update_and_snapshot(&db, &config.discipline, now, tz, Dollars::new(realized), last_loss, streak);
 
     let positions = positions(now, 3);
     let floating: f64 = positions.iter().map(|p| p.profit.unwrap_or(0.0) + p.swap).sum();

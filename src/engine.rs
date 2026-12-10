@@ -105,15 +105,15 @@ impl Engine {
             &cfg.discipline,
             now_utc,
             cfg.timezone_offset_mins,
-            0.0,
+            Dollars::ZERO,
             0,
             0,
         );
         // Freeze the bridge process's hard lot ceilings to today's effective rules
         let bridge = Mt5Bridge::new(
             cfg.symbol.clone(),
-            initial_guard.effective_rules.max_order_lots,
-            initial_guard.effective_rules.max_batch_lots,
+            initial_guard.effective_rules.max_order_lots.get(),
+            initial_guard.effective_rules.max_batch_lots.get(),
         );
 
         // Seed initial candles, radar, guard & headlines from local SQLite immediately (<150ms)
@@ -494,7 +494,7 @@ impl Engine {
                 &cfg_disc,
                 now,
                 tz_off,
-                acct.realized_today,
+                Dollars::new(acct.realized_today),
                 acct.last_loss_utc,
                 acct.consecutive_losses,
             );
@@ -717,8 +717,8 @@ impl Engine {
                 .desk
                 .as_ref()
                 .and_then(|d| d.account.as_ref())
-                .map(|a| a.realized_today)
-                .unwrap_or(0.0);
+                .map(|a| Dollars::new(a.realized_today))
+                .unwrap_or(Dollars::ZERO);
             let last_loss = st
                 .desk
                 .as_ref()
@@ -811,12 +811,14 @@ impl Engine {
                 check_order_allowed(
                     g,
                     open_pos,
-                    open_lots.get(),
-                    volume.get(),
+                    open_lots,
+                    volume,
                     count,
                     loss.is_some(),
                     next_high_mins,
-                    0.01,
+                    // The broker's step on this account; reading the symbol's own step would
+                    // change the guard, which is out of scope here.
+                    Lots::new(0.01),
                 )
             } else {
                 Ok(())
@@ -838,8 +840,8 @@ impl Engine {
                 profit.map(Dollars::get),
                 loss.map(Dollars::get),
                 count,
-                eff_max_order,
-                eff_max_batch,
+                eff_max_order.get(),
+                eff_max_batch.get(),
             );
             me.state.write().busy_trade = false;
             match res {
@@ -963,8 +965,8 @@ impl Engine {
                 st.desk
                     .as_ref()
                     .and_then(|d| d.account.as_ref())
-                    .map(|a| a.realized_today)
-                    .unwrap_or(0.0),
+                    .map(|a| Dollars::new(a.realized_today))
+                    .unwrap_or(Dollars::ZERO),
                 st.config.sound_enabled,
             )
         };
@@ -985,8 +987,8 @@ impl Engine {
                 st.desk
                     .as_ref()
                     .and_then(|d| d.account.as_ref())
-                    .map(|a| a.realized_today)
-                    .unwrap_or(0.0),
+                    .map(|a| Dollars::new(a.realized_today))
+                    .unwrap_or(Dollars::ZERO),
             )
         };
         let g = override_lock(&self.db, &cfg_disc, Utc::now().timestamp(), tz_off, realized, phrase)?;

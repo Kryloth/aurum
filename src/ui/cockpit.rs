@@ -135,6 +135,17 @@ impl CockpitState {
     }
 }
 
+/// A drag field over a money value: it edits the number inside and keeps the type (what
+/// `DragValue::new` does for a plain `f64`).
+fn drag_typed<'a, T: Copy>(value: &'a mut T, get: fn(T) -> f64, make: fn(f64) -> T) -> egui::DragValue<'a> {
+    egui::DragValue::from_get_set(move |n| {
+        if let Some(n) = n {
+            *value = make(n);
+        }
+        get(*value)
+    })
+}
+
 fn live_pos_profit(p: &AccountTrade, snap: &LiveSnapshot) -> f64 {
     let Some(ref tick) = snap.tick else {
         return p.profit.unwrap_or(0.0);
@@ -740,7 +751,7 @@ pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsho
                             // Kept as it was (no behaviour change in this refactor): this turns
                             // dollars into a price by hand, rounded to 3 dp, instead of through
                             // order_math::level_for_amount (tick-snapped). Phase 6 rebuilds it.
-                            let dist = default_sl / (p.volume.get() * per_lot).max(1.0);
+                            let dist = default_sl.get() / (p.volume.get() * per_lot).max(1.0);
                             let entry = p.price.get();
                             let sl_px = if sell { entry + dist } else { entry - dist };
                             let sl_px = Price::new((sl_px * 1000.0).round() / 1000.0);
@@ -812,8 +823,8 @@ fn render_guard_tab(
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 6.0, theme::BG_BASE);
 
-        let peak = snap.guard.as_ref().map(|g| g.peak_pnl).unwrap_or(0.0);
-        let floor = snap.guard.as_ref().and_then(|g| g.peak_lock_floor);
+        let peak = snap.guard.as_ref().map(|g| g.peak_pnl.get()).unwrap_or(0.0);
+        let floor = snap.guard.as_ref().and_then(|g| g.peak_lock_floor.map(Dollars::get));
         let mut vals = vec![0.0, peak];
         if let Some(fl) = floor {
             vals.push(fl);
@@ -957,23 +968,23 @@ fn render_guard_tab(
         ui.add_space(4.0);
         egui::Grid::new("guard_rules").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Daily profit target ($)");
-            ui.add(egui::DragValue::new(&mut draft.discipline.daily_profit_target).speed(5.0).range(1.0..=50000.0));
+            ui.add(drag_typed(&mut draft.discipline.daily_profit_target, Dollars::get, Dollars::new).speed(5.0).range(1.0..=50000.0));
             ui.end_row();
 
             ui.label("Hard daily ceiling ($)");
-            ui.add(egui::DragValue::new(&mut draft.discipline.daily_profit_ceiling).speed(10.0).range(1.0..=50000.0));
+            ui.add(drag_typed(&mut draft.discipline.daily_profit_ceiling, Dollars::get, Dollars::new).speed(10.0).range(1.0..=50000.0));
             ui.end_row();
 
             ui.label("Peak lock arms at (+$)");
-            ui.add(egui::DragValue::new(&mut draft.discipline.peak_lock_arm_at).speed(5.0).range(1.0..=10000.0));
+            ui.add(drag_typed(&mut draft.discipline.peak_lock_arm_at, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0));
             ui.end_row();
 
             ui.label("Peak give-back lock ($)");
-            ui.add(egui::DragValue::new(&mut draft.discipline.peak_giveback_limit).speed(5.0).range(1.0..=10000.0));
+            ui.add(drag_typed(&mut draft.discipline.peak_giveback_limit, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0));
             ui.end_row();
 
             ui.label("Daily loss limit ($)");
-            ui.add(egui::DragValue::new(&mut draft.discipline.daily_loss_limit).speed(5.0).range(1.0..=10000.0));
+            ui.add(drag_typed(&mut draft.discipline.daily_loss_limit, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0));
             ui.end_row();
 
             ui.label("Post-loss cooldown (sec)");
@@ -985,15 +996,15 @@ fn render_guard_tab(
             ui.end_row();
 
             ui.label("Max total lots");
-            ui.add(egui::DragValue::new(&mut draft.discipline.max_total_lots).speed(0.01).range(0.01..=10.0));
+            ui.add(drag_typed(&mut draft.discipline.max_total_lots, Lots::get, Lots::new).speed(0.01).range(0.01..=10.0));
             ui.end_row();
 
             ui.label("Max lots / order");
-            ui.add(egui::DragValue::new(&mut draft.discipline.max_order_lots).speed(0.05).range(0.01..=10.0));
+            ui.add(drag_typed(&mut draft.discipline.max_order_lots, Lots::get, Lots::new).speed(0.05).range(0.01..=10.0));
             ui.end_row();
 
             ui.label("Max lots / batch");
-            ui.add(egui::DragValue::new(&mut draft.discipline.max_batch_lots).speed(0.1).range(0.01..=25.0));
+            ui.add(drag_typed(&mut draft.discipline.max_batch_lots, Lots::get, Lots::new).speed(0.1).range(0.01..=25.0));
             ui.end_row();
 
             ui.label("Scalp overhold alert (sec)");

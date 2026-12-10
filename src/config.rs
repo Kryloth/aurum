@@ -1,3 +1,4 @@
+use crate::model::{Dollars, Lots};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,31 +7,31 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct DisciplineConfig {
     /// Soft daily profit goal (warning banner + option to lock)
-    pub daily_profit_target: f64,
+    pub daily_profit_target: Dollars,
     /// Hard daily profit ceiling — automatically locks order entry for the rest of the day
-    pub daily_profit_ceiling: f64,
+    pub daily_profit_ceiling: Dollars,
     /// Peak give-back lock arms once intraday realized P&L reaches this amount
-    pub peak_lock_arm_at: f64,
+    pub peak_lock_arm_at: Dollars,
     /// Once armed, dropping this much from the day's peak auto-locks trading for the day
-    pub peak_giveback_limit: f64,
+    pub peak_giveback_limit: Dollars,
     /// Hard daily loss limit (positive dollar number, e.g. 100.0 means -$100 locks trading)
-    pub daily_loss_limit: f64,
+    pub daily_loss_limit: Dollars,
     /// Cooldown in seconds after a losing trade closes (0 = disabled)
     pub loss_cooldown_secs: i64,
     /// Max simultaneous open positions allowed
     pub max_open_positions: usize,
     /// Max combined open lots allowed across all positions
-    pub max_total_lots: f64,
+    pub max_total_lots: Lots,
     /// Hard per-order lot cap (sanitized positive finite, default 2.0 — never disabled)
-    pub max_order_lots: f64,
+    pub max_order_lots: Lots,
     /// Hard per-batch lot cap (sanitized positive finite, default 5.0 — never disabled)
-    pub max_batch_lots: f64,
+    pub max_batch_lots: Lots,
     /// Warn and highlight any open position held longer than this many seconds (default 180s = 3m)
     pub scalp_time_warn_secs: i64,
     /// Require an emergency stop-loss on every new order
     pub require_stop_loss: bool,
     /// Default emergency SL amount in USD (applied when ticket opens or quick-applied)
-    pub default_emergency_sl: f64,
+    pub default_emergency_sl: Dollars,
     /// Warn when clicking Buy/Sell against the 15m EMA trend or chasing extended candles
     pub warn_counter_trend: bool,
     /// Block opening trades inside +/- N minutes of high-impact USD news (0 = warn only)
@@ -44,19 +45,19 @@ pub struct DisciplineConfig {
 impl Default for DisciplineConfig {
     fn default() -> Self {
         Self {
-            daily_profit_target: 150.0,
-            daily_profit_ceiling: 400.0,
-            peak_lock_arm_at: 100.0,
-            peak_giveback_limit: 60.0,
-            daily_loss_limit: 100.0,
+            daily_profit_target: Dollars::new(150.0),
+            daily_profit_ceiling: Dollars::new(400.0),
+            peak_lock_arm_at: Dollars::new(100.0),
+            peak_giveback_limit: Dollars::new(60.0),
+            daily_loss_limit: Dollars::new(100.0),
             loss_cooldown_secs: 600,
             max_open_positions: 3,
-            max_total_lots: 0.20,
-            max_order_lots: 2.0,
-            max_batch_lots: 5.0,
+            max_total_lots: Lots::new(0.20),
+            max_order_lots: Lots::new(2.0),
+            max_batch_lots: Lots::new(5.0),
             scalp_time_warn_secs: 180,
             require_stop_loss: false,
-            default_emergency_sl: 35.0,
+            default_emergency_sl: Dollars::new(35.0),
             warn_counter_trend: true,
             news_block_mins: 0,
             max_spread_warn: 0.45,
@@ -78,15 +79,17 @@ impl DisciplineConfig {
     pub fn sanitized(&self) -> Self {
         let def = Self::default();
         let mut s = self.clone();
-        s.daily_profit_target = positive_finite(s.daily_profit_target, def.daily_profit_target);
-        s.daily_profit_ceiling = positive_finite(s.daily_profit_ceiling, def.daily_profit_ceiling);
-        s.peak_lock_arm_at = positive_finite(s.peak_lock_arm_at, def.peak_lock_arm_at);
-        s.peak_giveback_limit = positive_finite(s.peak_giveback_limit, def.peak_giveback_limit);
-        s.daily_loss_limit = positive_finite(s.daily_loss_limit, def.daily_loss_limit);
-        s.max_total_lots = positive_finite(s.max_total_lots, def.max_total_lots);
-        s.max_order_lots = positive_finite(s.max_order_lots, def.max_order_lots);
-        s.max_batch_lots = positive_finite(s.max_batch_lots, def.max_batch_lots);
-        s.default_emergency_sl = positive_finite(s.default_emergency_sl, def.default_emergency_sl);
+        let dollars = |v: Dollars, d: Dollars| Dollars::new(positive_finite(v.get(), d.get()));
+        let lots = |v: Lots, d: Lots| Lots::new(positive_finite(v.get(), d.get()));
+        s.daily_profit_target = dollars(s.daily_profit_target, def.daily_profit_target);
+        s.daily_profit_ceiling = dollars(s.daily_profit_ceiling, def.daily_profit_ceiling);
+        s.peak_lock_arm_at = dollars(s.peak_lock_arm_at, def.peak_lock_arm_at);
+        s.peak_giveback_limit = dollars(s.peak_giveback_limit, def.peak_giveback_limit);
+        s.daily_loss_limit = dollars(s.daily_loss_limit, def.daily_loss_limit);
+        s.max_total_lots = lots(s.max_total_lots, def.max_total_lots);
+        s.max_order_lots = lots(s.max_order_lots, def.max_order_lots);
+        s.max_batch_lots = lots(s.max_batch_lots, def.max_batch_lots);
+        s.default_emergency_sl = dollars(s.default_emergency_sl, def.default_emergency_sl);
         s.max_spread_warn = positive_finite(s.max_spread_warn, def.max_spread_warn);
         s.loss_cooldown_secs = s.loss_cooldown_secs.max(0);
         s.scalp_time_warn_secs = s.scalp_time_warn_secs.max(0);
@@ -98,16 +101,17 @@ impl DisciplineConfig {
     pub fn daily_limits_differ(&self, other: &Self) -> bool {
         let a = self.sanitized();
         let b = other.sanitized();
-        (a.daily_profit_target - b.daily_profit_target).abs() > 1e-6
-            || (a.daily_profit_ceiling - b.daily_profit_ceiling).abs() > 1e-6
-            || (a.peak_lock_arm_at - b.peak_lock_arm_at).abs() > 1e-6
-            || (a.peak_giveback_limit - b.peak_giveback_limit).abs() > 1e-6
-            || (a.daily_loss_limit - b.daily_loss_limit).abs() > 1e-6
+        let differ = |x: f64, y: f64| (x - y).abs() > 1e-6;
+        differ(a.daily_profit_target.get(), b.daily_profit_target.get())
+            || differ(a.daily_profit_ceiling.get(), b.daily_profit_ceiling.get())
+            || differ(a.peak_lock_arm_at.get(), b.peak_lock_arm_at.get())
+            || differ(a.peak_giveback_limit.get(), b.peak_giveback_limit.get())
+            || differ(a.daily_loss_limit.get(), b.daily_loss_limit.get())
             || a.loss_cooldown_secs != b.loss_cooldown_secs
             || a.max_open_positions != b.max_open_positions
-            || (a.max_total_lots - b.max_total_lots).abs() > 1e-6
-            || (a.max_order_lots - b.max_order_lots).abs() > 1e-6
-            || (a.max_batch_lots - b.max_batch_lots).abs() > 1e-6
+            || differ(a.max_total_lots.get(), b.max_total_lots.get())
+            || differ(a.max_order_lots.get(), b.max_order_lots.get())
+            || differ(a.max_batch_lots.get(), b.max_batch_lots.get())
             || a.require_stop_loss != b.require_stop_loss
             || a.news_block_mins != b.news_block_mins
             || a.allow_override != b.allow_override
@@ -370,7 +374,7 @@ mod tests {
     fn ui_state_and_guard_config_never_overwrite_each_other() {
         let path = temp_config("sections");
         let mut cfg = AppConfig::default();
-        cfg.discipline.daily_loss_limit = 55.0;
+        cfg.discipline.daily_loss_limit = Dollars::new(55.0);
         save_config_at(&path, &cfg).unwrap();
 
         let ui = UiState { timeframe: "H1".into(), tab: "news".into(), dock_height: 300.0, ..UiState::default() };
@@ -397,14 +401,14 @@ mod tests {
     fn draft_follows_live_changes_but_keeps_the_users_edits() {
         let live = AppConfig::default();
         let mut draft = ConfigDraft::new(&live);
-        draft.edit.discipline.daily_loss_limit = 80.0; // edited by the user, not saved
+        draft.edit.discipline.daily_loss_limit = Dollars::new(80.0); // edited by the user, not saved
 
         // The engine auto-detects another broker symbol.
         let mut live2 = live.clone();
         live2.symbol = "XAUUSD.r".into();
         draft.sync(&live2);
         assert_eq!(draft.edit.symbol, "XAUUSD.r", "untouched field follows the live config");
-        assert_eq!(draft.edit.discipline.daily_loss_limit, 80.0, "the edit is kept");
+        assert_eq!(draft.edit.discipline.daily_loss_limit, Dollars::new(80.0), "the edit is kept");
 
         // A field both sides changed keeps the user's value.
         draft.edit.timezone_offset_mins = 0;
@@ -418,7 +422,7 @@ mod tests {
     fn draft_takes_the_sanitized_config_after_a_save() {
         let live = AppConfig::default();
         let mut draft = ConfigDraft::new(&live);
-        draft.edit.discipline.max_total_lots = -1.0; // sanitize turns this back into 0.20
+        draft.edit.discipline.max_total_lots = Lots::new(-1.0); // sanitize turns this back into 0.20
         draft.saved();
         let saved_live = AppConfig { discipline: draft.edit.discipline.sanitized(), ..draft.edit.clone() };
         draft.sync(&saved_live);

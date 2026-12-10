@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::iter::Sum;
-use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
+use std::ops::{Add, Neg, Sub};
 
 macro_rules! money_type {
     ($name:ident, $what:literal) => {
@@ -33,10 +33,6 @@ macro_rules! money_type {
 
             pub const fn get(self) -> f64 {
                 self.0
-            }
-
-            pub fn is_finite(self) -> bool {
-                self.0.is_finite()
             }
         }
 
@@ -64,23 +60,8 @@ macro_rules! additive {
                 $name(self.0 - rhs.0)
             }
         }
-        impl AddAssign for $name {
-            fn add_assign(&mut self, rhs: $name) {
-                self.0 += rhs.0;
-            }
-        }
-        impl SubAssign for $name {
-            fn sub_assign(&mut self, rhs: $name) {
-                self.0 -= rhs.0;
-            }
-        }
         impl Sum for $name {
             fn sum<I: Iterator<Item = $name>>(iter: I) -> $name {
-                $name(iter.map(|v| v.0).sum())
-            }
-        }
-        impl<'a> Sum<&'a $name> for $name {
-            fn sum<I: Iterator<Item = &'a $name>>(iter: I) -> $name {
                 $name(iter.map(|v| v.0).sum())
             }
         }
@@ -101,16 +82,8 @@ impl Neg for Dollars {
 }
 
 impl Dollars {
-    pub fn abs(self) -> Dollars {
-        Dollars(self.0.abs())
-    }
-
     pub fn max(self, other: Dollars) -> Dollars {
         Dollars(self.0.max(other.0))
-    }
-
-    pub fn min(self, other: Dollars) -> Dollars {
-        Dollars(self.0.min(other.0))
     }
 
     /// A share of this amount, such as the guard's 45% of a limit.
@@ -130,6 +103,10 @@ impl Dollars {
 }
 
 impl Lots {
+    pub fn is_finite(self) -> bool {
+        self.0.is_finite()
+    }
+
     /// The size of `count` orders of this size each.
     pub fn times(self, count: usize) -> Lots {
         Lots(self.0 * count as f64)
@@ -163,7 +140,7 @@ mod tests {
         assert_eq!(Dollars::new(-12.5).get(), -12.5);
         assert_eq!(Lots::new(0.05).get(), 0.05);
         assert_eq!(Dollars::ZERO.get(), 0.0);
-        assert!(!Price::new(f64::NAN).is_finite());
+        assert!(!Lots::new(f64::NAN).is_finite());
     }
 
     #[test]
@@ -179,20 +156,13 @@ mod tests {
         assert_eq!(a + b, Dollars::new(42.5));
         assert_eq!(a - b, Dollars::new(17.5));
         assert_eq!(-a, Dollars::new(-30.0));
-        let mut c = a;
-        c += b;
-        c -= Dollars::new(2.5);
-        assert_eq!(c, Dollars::new(40.0));
-        assert_eq!([a, b].iter().sum::<Dollars>(), Dollars::new(42.5));
         assert_eq!([a, b].into_iter().sum::<Dollars>(), Dollars::new(42.5));
     }
 
     #[test]
     fn dollars_compare_scale_round_and_divide() {
         assert!(Dollars::new(-5.0) < Dollars::ZERO);
-        assert_eq!(Dollars::new(-7.25).abs(), Dollars::new(7.25));
         assert_eq!(Dollars::new(3.0).max(Dollars::new(4.0)), Dollars::new(4.0));
-        assert_eq!(Dollars::new(3.0).min(Dollars::new(4.0)), Dollars::new(3.0));
         // The guard's warning share: 45% of a $100 limit is $45.
         assert_eq!(Dollars::new(100.0).scale(0.45), Dollars::new(45.0));
         assert_eq!(Dollars::new(1.005 + 1e-9).round_cents(), Dollars::new(1.01));
