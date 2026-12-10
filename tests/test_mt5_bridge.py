@@ -335,12 +335,14 @@ class DeskDayTests(unittest.TestCase):
     # Review of 1fc0797.
 
     def test_each_carried_symbol_is_marked_to_its_own_close(self):
-        # A EURUSD buy of 0.10 at 1.07 held over midnight, at that symbol's 1.08 close:
-        # (1.08 - 1.07) x 0.10 x 100 = 0.10 in the fake terminal, not 0.10 lots of gold at 3,700.
+        # A EURUSD buy of 0.10 at 1.07 held over midnight, at that symbol's 1.08 close and its own
+        # 100,000 contract: (1.08 - 1.07) x 0.10 x 100,000 = 100, so 150 + 100 = 250.
+        contract = {"XAUUSD247": 100, "EURUSD": 100_000}
+        mt5.order_calc_profit = lambda a, s, v, e, lvl: (lvl - e) * v * contract[s] * (1 if a == 0 else -1)
         eur = Row(ticket=5, symbol="EURUSD", type=0, volume=0.10, price_open=1.07, sl=0.0, tp=0.0, profit=0.0,
                   swap=0.0, time=self.day_start - 600, reason=0, magic=0, comment="")
         self.positions = self.positions + (eur,)
-        self.assertEqual(self.account()["floating_at_start"], 150.1)
+        self.assertEqual(self.account()["floating_at_start"], 250.0)
 
     def test_a_part_closed_before_midnight_was_not_held_at_midnight(self):
         # Position 2 sold 0.05; 0.02 of it closed before midnight, 0.03 today. Only 0.03 was held
