@@ -924,6 +924,7 @@ For Mulla to decide:
   the Phase 3 fix pass): moving a stop onto where it already is reads "Moved SL on #..." instead
   of an error. Nothing is resent. The plan's rule says the bridge's order commands do not
   change, so it stays only with Mulla's yes; otherwise it goes back to a817b51's behaviour.
+  **Decided 2026-12-11: Mulla keeps it as it is ("Yeah keep it whatever").**
 
 Left for Mulla (minor, from the final review and earlier "final pass" notes):
 - History's "Today" groups whole positions by close day; the account strip and the guard sum
