@@ -821,6 +821,11 @@ mod tests {
             };
             // Two clicks on Close, half a second apart (past the double-click guard).
             h.click_after(|ui| at(&mut state, &mut focus, ui));
+            if unlocked {
+                // One click, so a leak to the row would show (two would toggle it back off). A
+                // locked (disabled) button lets clicks through, so only the enabled one is asked.
+                assert_eq!(focus, None, "a click on an enabled Close never selects the row");
+            }
             for _ in 0..30 {
                 h.frame(|ui| {
                     at(&mut state, &mut focus, ui);
@@ -832,11 +837,6 @@ mod tests {
                 assert!(matches!(fired, Some(CloseJob::One { ticket, .. }) if ticket == first), "unlocked: the second click closes");
             } else {
                 assert_eq!(fired, None, "locked: nothing is sent");
-            }
-            if unlocked {
-                // A locked (disabled) button lets clicks through to the row, so only the enabled
-                // one says anything here.
-                assert_eq!(focus, None, "a click on an enabled Close never selects the row");
             }
         }
     }
