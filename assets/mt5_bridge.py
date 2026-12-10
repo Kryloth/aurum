@@ -430,14 +430,20 @@ class Bridge:
                 if dl.position_id:
                     pos_groups.setdefault(int(dl.position_id), []).append(dl)
 
+            def cost(d) -> float:
+                return float(d.profit) + float(d.commission) + float(d.swap) + float(getattr(d, "fee", 0.0) or 0.0)
+
+            # Today's result, which the Iron Guard reads, counts only what was closed today: a
+            # closed position belongs to the day it closed, whenever it opened (Mulla, 2026-12-10).
+            # A position closed in parts counts each part on the day that part closed, with its
+            # share of the opening costs by volume, so a part closed yesterday stays in yesterday.
             closed_today = []
             for pid, grp in pos_groups.items():
                 outs = [d for d in grp if int(d.entry) in (mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_OUT_BY) and float(d.volume) > 0]
-                if not outs:
+                today_outs = [d for d in outs if day_start <= int(d.time) - off <= now + 120]
+                if not today_outs:
                     continue
-                close_utc = max(int(d.time) for d in outs) - off
-                if close_utc < day_start or close_utc > now + 120:
-                    continue
+                close_utc = max(int(d.time) for d in today_outs) - off
                 ins = [d for d in grp if int(d.entry) == mt5.DEAL_ENTRY_IN]
                 if not ins:  # opened before the week the desk reads
                     # Only for the midnight figure: a failed read must never stop the day's result,
@@ -453,7 +459,10 @@ class Bridge:
                     # Only what was still open at midnight: closes from midnight on.
                     carried.extend((str(entry.symbol), int(entry.type), float(d.volume), float(entry.price))
                                    for d in outs if int(d.time) - off >= day_start)
-                net = sum(float(d.profit) + float(d.commission) + float(d.swap) + float(getattr(d, "fee", 0.0) or 0.0) for d in grp)
+                opened = sum(float(d.volume) for d in ins)
+                closed = sum(float(d.volume) for d in today_outs)
+                share = min(closed / opened, 1.0) if opened > 0 else 0.0
+                net = sum(cost(d) for d in today_outs) + share * sum(cost(d) for d in ins)
                 closed_today.append((close_utc, round(net, 2)))
 
             closed_today.sort(key=lambda x: x[0])

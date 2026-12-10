@@ -668,8 +668,10 @@ Plan: `phase-5-plan.md`. Built by Eurielle part by part, a fresh review after ea
 
 ### Things to know
 
-- **Iron Guard input (found in review, not changed, waiting on Mulla):** the bridge's
-  `realized_today` adds every deal of a position closed today, including a part closed before
-  midnight. A profit taken yesterday can hide a loss made today.
+- **Iron Guard input, fixed here with Mulla's yes (2026-12-10):** `realized_today` used to add
+  every deal of a position closed today, so a part closed before midnight (and its profit) counted
+  today too. Now only closes made today count, each with its share of the opening costs by
+  volume: a closed position belongs to the day it closed, whenever it opened. The live app
+  (`gold-mcp`, a817b51) still has the old sum until this branch is merged.
 - Non-USD account figures ("2,542.10 EUR") are wider than a 76 px account cell and will clip.
 - The Open cell names its count in the label ("Open 3") so the floating total fits under it.
