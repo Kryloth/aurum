@@ -771,6 +771,8 @@ mod tests {
             let mut focus = None;
             let mut h = Harness::new(Vec2::new(1100.0, 420.0));
             let at = |state: &mut CockpitState, focus: &mut Option<ChartFocus>, ui: &mut egui::Ui| {
+                // A new frame's slot record, as the shell starts every frame.
+                widgets::SlotRegistry::begin_frame(ui.ctx());
                 let out = render(ui, &engine, &snap, state, focus, NOW);
                 out.close.iter().find(|(t, _)| *t == first).unwrap().1.center()
             };
