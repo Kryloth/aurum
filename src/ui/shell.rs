@@ -49,6 +49,8 @@ pub enum OpenAtStart {
     Desk,
     /// The order ticket, armed.
     Ticket,
+    /// The order ticket, armed, with "Any" and 7 orders (a screenshot of a batch).
+    TicketMany,
     /// A pop-over by id (`balance`, `equity`, `margin`, `today`, `open`, `ema`, `spread`,
     /// `pressure`, `traders`, `mcp`, `more`).
     Popover(String),
@@ -61,6 +63,7 @@ impl OpenAtStart {
         match s {
             "desk" => Some(Self::Desk),
             "ticket" => Some(Self::Ticket),
+            "ticket-many" => Some(Self::TicketMany),
             other if ACCOUNT_POPOVERS.contains(&other) || chart::CHART_POPOVERS.contains(&other) || topbar::TOP_POPOVERS.contains(&other) => {
                 Some(Self::Popover(other.to_string()))
             }
@@ -92,6 +95,7 @@ impl Shell {
         match &open_at_start {
             Some(OpenAtStart::Desk) => dock_tab = DockTab::ReleaseDesk,
             Some(OpenAtStart::Ticket) => cockpit.ticket_armed = true,
+            Some(OpenAtStart::TicketMany) => (cockpit.ticket_armed, cockpit.count_any, cockpit.count) = (true, true, 7),
             _ => {}
         }
         Shell {

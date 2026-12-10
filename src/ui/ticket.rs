@@ -7,7 +7,7 @@
 //! today's override controls. Every row has a fixed place: nothing moves with the data.
 
 use crate::discipline::{GuardStateKind, UNLOCK_PHRASE};
-use crate::engine::{Engine, LiveSnapshot};
+use crate::engine::{Engine, LiveSnapshot, OrderOutcome};
 use crate::model::{Dollars, Lots, Price};
 use crate::order_math::{amount_at, level_for_amount, Level};
 use crate::ui::cockpit::CockpitState;
@@ -65,7 +65,7 @@ pub fn can_send(armed: bool, plan_valid: bool, busy: bool, guard_open: bool) -> 
     armed && plan_valid && !busy && guard_open
 }
 
-/// The Go button's text (D3.8): `Sell 0.05 · +$5.00 / −$35.00`, `3 × Buy 0.05 · ...` with totals
+/// The Go button's text (D3.8): `Sell 0.05 · +$5.00 / −$35.00`, `Buy 3 × 0.05 · ...` with totals
 /// for every order, parts that are off left out; "Sending…" while busy, "Locked" while unarmed.
 pub fn go_label(buy: bool, lots: Lots, count: usize, plan: Option<&TicketPlan>, armed: bool, busy: bool) -> String {
     if busy {
@@ -75,7 +75,7 @@ pub fn go_label(buy: bool, lots: Lots, count: usize, plan: Option<&TicketPlan>, 
         return "Locked".into();
     }
     let side = if buy { "Buy" } else { "Sell" };
-    let head = if count > 1 { format!("{count} × {side} {lots:.2}") } else { format!("{side} {lots:.2}") };
+    let head = if count > 1 { format!("{side} {count} × {lots:.2}") } else { format!("{side} {lots:.2}") };
     let n = count as f64;
     let parts: Vec<String> = plan
         .map(|p| {
@@ -93,16 +93,58 @@ pub fn go_label(buy: bool, lots: Lots, count: usize, plan: Option<&TicketPlan>, 
     }
 }
 
-/// The note line's hint when there is no recent result (D3.1, D3.9).
-pub fn note_hint(armed: bool, has_quote: bool, lots_valid: bool, any_band: bool) -> &'static str {
+/// The note line's hint when there is no recent result (D3.1, D3.9): it follows whether the
+/// ticket has a plan it could send.
+pub fn note_hint(armed: bool, has_quote: bool, has_plan: bool) -> &'static str {
     if !armed {
         "Turn the switch on to place orders."
     } else if !has_quote {
         "Waiting for a price from MetaTrader 5."
-    } else if lots_valid && any_band {
+    } else if has_plan {
         "Fills at the market price. A target or stop that is on is set from the fill."
     } else {
         "Enter lots, and turn on the profit target, the stop, or both."
+    }
+}
+
+fn side_word(side: &str) -> String {
+    let mut s = side.to_string();
+    if let Some(first) = s.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    s
+}
+
+/// The note line after a send (D3.9), and whether it is an error: one fill with its levels,
+/// several with their spread of prices and totals, or how far a batch got before it stopped.
+pub fn result_note(o: &OrderOutcome) -> (String, bool) {
+    let last = o.fills.last();
+    let each = last.map_or_else(String::new, |f| format!("{} {:.2}", side_word(&f.side), f.volume));
+    let levels = |f: &crate::engine::Fill| {
+        let mut parts = Vec::new();
+        if f.tp > 0.0 {
+            parts.push(format!("target {} ({})", theme::fmt_level(f.tp), theme::fmt_signed_money(f.profit)));
+        }
+        if f.sl > 0.0 {
+            parts.push(format!("stop {} ({})", theme::fmt_level(f.sl), theme::fmt_signed_money(f.loss)));
+        }
+        if parts.is_empty() { "No target or stop.".to_string() } else { parts.join(", ") }
+    };
+    match (o.fills.len(), &o.error, last) {
+        (1, None, Some(f)) => (format!("{each} filled at {}. {}", theme::fmt_level(f.price), levels(f)), false),
+        (n, None, Some(f)) => {
+            let mut outcome = Vec::new();
+            if o.use_profit {
+                outcome.push(format!("{} if every target is hit", theme::fmt_signed_money(o.fills.iter().map(|f| f.profit).sum())));
+            }
+            if o.use_loss {
+                outcome.push(format!("{} if every stop is hit", theme::fmt_signed_money(o.fills.iter().map(|f| f.loss).sum())));
+            }
+            (format!("{n} × {each} filled, from {} to {}. {}", theme::fmt_level(o.fills[0].price), theme::fmt_level(f.price), outcome.join(". ")), false)
+        }
+        (0, Some(e), _) => (e.clone(), true),
+        (n, Some(e), _) => (format!("{n} of {} filled, then stopped: {e}", o.want), true),
+        _ => (String::new(), false),
     }
 }
 
@@ -135,17 +177,28 @@ pub fn band_text(band: Option<&Band>, on: bool, level: Level, buy: bool, count: 
 // ---------------------------------------------------------------------------------------------
 
 /// The ticket's fixed height.
-pub const TICKET_H: f32 = 388.0;
+pub const TICKET_H: f32 = 404.0;
+/// The note line's fixed room: two lines.
+const NOTE_H: f32 = 32.0;
 const ROW_H: f32 = 30.0;
 /// The label column; with a stepper (176 px) and the Safe button a row fits the 380 px panel.
 const LABEL_W: f32 = 72.0;
 
-pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) {
+/// Where the ticket's Go button was drawn (tests click it).
+pub struct TicketOutput {
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the ticket's tests"))]
+    pub go: egui::Rect,
+}
+
+pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> TicketOutput {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TICKET_H), Sense::hover());
-    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
+    // Tinted by side, as the old ticket (D3.1).
+    let tint = if state.side_buy { theme::UP } else { theme::DOWN };
+    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, tint.gamma_multiply(0.45)), StrokeKind::Inside);
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(theme::CARD_PADDING as f32)));
-    ticket_body(&mut body, engine, snap, state);
+    body.set_clip_rect(rect);
+    let go = ticket_body(&mut body, engine, snap, state);
 
     let guard_open = snap.guard.as_ref().is_none_or(|g| g.can_trade);
     if !guard_open {
@@ -153,9 +206,10 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
             widgets::overlay(ui, "ticket_lock", rect, |ui| lock_overlay(ui, engine, &g, state));
         }
     }
+    TicketOutput { go }
 }
 
-fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) {
+fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> egui::Rect {
     ui.spacing_mut().item_spacing.y = 6.0;
     let spec = snap.desk.as_ref().and_then(|d| d.spec.as_ref());
     let step = spec.map_or(0.01, |s| s.volume_step);
@@ -163,7 +217,11 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
     let value_per_lot = spec.map(|s| s.value_per_lot);
     let tick = spec.map_or(0.01, |s| s.tick_size);
     let cap = snap.guard.as_ref().map_or(snap.config.discipline.max_order_lots, |g| g.effective_rules.max_order_lots).get();
+    let max = spec.map_or(f64::INFINITY, |s| s.volume_max);
     let quote = snap.tick.as_ref().map(|t| (Price::new(t.bid), Price::new(t.ask)));
+    let guard_open = snap.guard.as_ref().is_none_or(|g| g.can_trade);
+    let mut go_rect = egui::Rect::NOTHING;
+    let mut has_plan = false;
 
     // Header: title and the armed switch (starts locked).
     ui.horizontal(|ui| {
@@ -207,33 +265,40 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
             }
             if let Some(radar) = snap.radar.as_ref() {
                 if ui.small_button(format!("Safe {:.2}", radar.suggested_lot)).on_hover_text("Auto-scaled to your current equity").clicked() {
-                    state.lots_str = format!("{:.2}", radar.suggested_lot);
+                    // Kept inside the broker's minimum and the guard's per-order cap, as a step is.
+                    state.lots_str = rule.format(rule.apply(radar.suggested_lot, 0));
                 }
             }
         });
 
-        // Orders: 1-5 or Any (1-20).
+        // Orders: 1-5, or Any with its own stepper (1-20) in the same row; Any again goes back.
         ui.horizontal(|ui| {
             ui.set_height(ROW_H);
             field_label(ui, "Orders");
-            for n in 1..=5 {
-                let on = !state.count_any && state.count == n;
-                if ui.add(egui::Button::new(RichText::new(n.to_string()).size(theme::FONT_SMALL)).selected(on).min_size(Vec2::new(26.0, 24.0))).clicked() {
-                    (state.count_any, state.count) = (false, n);
-                }
-            }
-            if ui.add(egui::Button::new(RichText::new("Any").size(theme::FONT_SMALL)).selected(state.count_any).min_size(Vec2::new(36.0, 24.0))).clicked() && !state.count_any {
-                (state.count_any, state.count) = (true, 5);
-            }
             if state.count_any {
+                if ui.add(egui::Button::new(RichText::new("Any").size(theme::FONT_SMALL)).selected(true).min_size(Vec2::new(36.0, 24.0))).on_hover_text("Back to 1-5").clicked() {
+                    (state.count_any, state.count) = (false, state.count.min(5));
+                }
                 let mut n = state.count as f64;
-                if widgets::stepper(ui, "count", &StepRule::count(), &mut n, 34.0) {
+                if widgets::stepper(ui, "count", &StepRule::count(), &mut n, 40.0) {
                     state.count = n as usize;
+                }
+            } else {
+                for n in 1..=5 {
+                    let on = state.count == n;
+                    if ui.add(egui::Button::new(RichText::new(n.to_string()).size(theme::FONT_SMALL)).selected(on).min_size(Vec2::new(26.0, 24.0))).clicked() {
+                        state.count = n;
+                    }
+                }
+                if ui.add(egui::Button::new(RichText::new("Any").size(theme::FONT_SMALL)).min_size(Vec2::new(36.0, 24.0))).clicked() {
+                    (state.count_any, state.count) = (true, 5);
                 }
             }
         });
 
-        let lots = state.order_lots(step);
+        // Lots the broker and the guard would take: inside the broker's minimum and maximum and
+        // today's per-order cap (D3.2); anything else gives no plan, so nothing to send.
+        let lots = state.order_lots(step).filter(|l| l.get() >= min - 1e-9 && l.get() <= max.min(cap) + 1e-9);
         let target = state.amount(Level::Target);
         let stop = state.amount(Level::Stop);
         let plan = match (lots, quote, value_per_lot) {
@@ -255,34 +320,45 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
 
         // Go.
         let bands_ok = (!state.use_tp || target.is_some()) && (!state.use_sl || stop.is_some());
-        let guard_open = snap.guard.as_ref().is_none_or(|g| g.can_trade);
         let ready = can_send(state.ticket_armed, plan.is_some() && bands_ok, snap.busy_trade, guard_open);
         let lots_shown = lots.unwrap_or(Lots::ZERO);
-        let label = go_label(state.side_buy, lots_shown, state.count, plan.as_ref(), state.ticket_armed, snap.busy_trade);
+        // Under the guard's lock the button reads "Locked", like an unarmed ticket.
+        let label = go_label(state.side_buy, lots_shown, state.count, plan.as_ref(), state.ticket_armed && guard_open, snap.busy_trade);
         let (fill, text) = if state.side_buy { (theme::UP, Color32::BLACK) } else { (theme::DOWN, Color32::WHITE) };
         let go = egui::Button::new(RichText::new(label).font(theme::font_semibold(theme::FONT_BODY)).color(text))
             .fill(fill)
             .min_size(Vec2::new(ui.available_width(), 36.0));
-        if ui.add_enabled(ready, go).clicked() {
+        let resp = ui.add_enabled(ready, go);
+        go_rect = resp.rect;
+        if resp.clicked() {
             if let Some(l) = lots {
                 let side = if state.side_buy { "buy" } else { "sell" }.to_string();
                 let count = state.count;
                 // One order again after each send (D3.3).
                 (state.count, state.count_any) = (1, false);
-                state.sent_at = Some(chrono::Utc::now().timestamp());
-                // A refusal or a fill comes back as the engine's notice, shown in the note line.
-                let _ = engine.place_orders(side, l, target, stop, count);
+                let now = chrono::Utc::now().timestamp();
+                state.sent_at = Some(now);
+                // A refusal before sending (the guard, demo mode) comes back here; a send's fills
+                // or error come back as the engine's `last_order`.
+                state.send_error = engine.place_orders(side, l, target, stop, count).err();
             }
         }
+        has_plan = plan.is_some() && bands_ok;
     });
 
-    // The note line: the last result after a send, else a hint.
-    let result = snap.notice.as_ref().filter(|n| state.sent_at.is_some_and(|t| n.at_utc >= t));
-    let (text, color) = match result {
-        Some(n) => (n.text.clone(), if n.is_error { theme::DOWN } else { theme::TEXT_SECONDARY }),
-        None => (note_hint(state.ticket_armed, quote.is_some(), state.order_lots(step).is_some(), state.use_tp || state.use_sl).to_string(), theme::TEXT_MUTED),
+    // The note line, two lines at most: the last send's result, else a hint.
+    let sent = state.sent_at;
+    let result = snap.last_order.as_ref().filter(|o| sent.is_some_and(|t| o.at_utc >= t)).map(result_note);
+    let (text, color) = match (result, &state.send_error) {
+        (Some((text, error)), _) => (text, if error { theme::DOWN } else { theme::TEXT_SECONDARY }),
+        (None, Some(e)) if sent.is_some() => (e.clone(), theme::DOWN),
+        _ => (note_hint(state.ticket_armed, quote.is_some(), has_plan).to_string(), theme::TEXT_MUTED),
     };
-    ui.label(RichText::new(text).size(theme::FONT_SMALL).color(color));
+    let (note, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NOTE_H), Sense::hover());
+    let mut note_ui = ui.new_child(egui::UiBuilder::new().max_rect(note));
+    note_ui.set_clip_rect(note.intersect(ui.clip_rect()));
+    note_ui.label(RichText::new(text).size(theme::FONT_SMALL).color(color));
+    go_rect
 }
 
 fn field_label(ui: &mut egui::Ui, text: &str) {
@@ -327,7 +403,9 @@ fn band_row(ui: &mut egui::Ui, state: &mut CockpitState, level: Level, plan: Opt
 }
 
 fn lock_overlay(ui: &mut egui::Ui, engine: &Arc<Engine>, g: &crate::discipline::GuardSnapshot, state: &mut CockpitState) {
-    let title = if g.state == GuardStateKind::Locked { "Iron Guard: trading locked for today" } else { "Iron Guard: cooldown" };
+    // Below the ticket's dimmed title, with today's strings.
+    ui.add_space(30.0);
+    let title = if g.state == GuardStateKind::Locked { "IRON GUARD — TRADING LOCKED FOR TODAY" } else { "IRON GUARD — ANTI-TILT COOLDOWN" };
     ui.label(RichText::new(title).font(theme::font_semibold(theme::FONT_BODY)).color(theme::DOWN));
     if let Some(ref r) = g.lock_reason {
         ui.label(RichText::new(r).size(theme::FONT_SMALL).color(theme::TEXT));
@@ -338,7 +416,7 @@ fn lock_overlay(ui: &mut egui::Ui, engine: &Arc<Engine>, g: &crate::discipline::
     if g.allow_override && g.override_count >= 1 {
         ui.add_space(6.0);
         ui.label(RichText::new("Already overridden once today. This lock holds until tomorrow.").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
-    } else if g.allow_override && g.state == GuardStateKind::Locked {
+    } else if g.allow_override {
         ui.add_space(6.0);
         ui.collapsing(RichText::new("Emergency Override (not recommended)").size(theme::FONT_SMALL).color(theme::TEXT_MUTED), |ui| {
             ui.label(RichText::new(format!("Type exact phrase: {UNLOCK_PHRASE}")).size(theme::FONT_SMALL).color(theme::WARNING));
@@ -401,7 +479,7 @@ mod tests {
         assert_eq!(p.stop, None);
         // Spread on all three: 0.14 x 0.30 x 100 = $4.20; $30 per $1.
         assert_eq!((p.spread_cost, p.per_dollar), (usd(4.20), usd(30.0)));
-        assert_eq!(go_label(false, lot(0.10), 3, Some(&p), true, false), "3 × Sell 0.10 · +$75.00");
+        assert_eq!(go_label(false, lot(0.10), 3, Some(&p), true, false), "Sell 3 × 0.10 · +$75.00");
     }
 
     #[test]
@@ -419,10 +497,10 @@ mod tests {
         assert_eq!(go_label(true, lot(0.05), 1, Some(&p), false, false), "Locked");
         assert_eq!(go_label(true, lot(0.05), 1, Some(&p), true, true), "Sending…");
         assert_eq!(go_label(true, lot(0.05), 1, None, true, false), "Buy 0.05");
-        assert_eq!(note_hint(false, true, true, true), "Turn the switch on to place orders.");
-        assert_eq!(note_hint(true, false, true, true), "Waiting for a price from MetaTrader 5.");
-        assert_eq!(note_hint(true, true, true, true), "Fills at the market price. A target or stop that is on is set from the fill.");
-        assert_eq!(note_hint(true, true, false, true), "Enter lots, and turn on the profit target, the stop, or both.");
+        assert_eq!(note_hint(false, true, true), "Turn the switch on to place orders.");
+        assert_eq!(note_hint(true, false, true), "Waiting for a price from MetaTrader 5.");
+        assert_eq!(note_hint(true, true, true), "Fills at the market price. A target or stop that is on is set from the fill.");
+        assert_eq!(note_hint(true, true, false), "Enter lots, and turn on the profit target, the stop, or both.");
     }
 
     #[test]
@@ -450,6 +528,47 @@ mod tests {
         // A band that is off has no amount, whatever is typed.
         s.set_band(Level::Target, false);
         assert_eq!(s.amount(Level::Target), None);
+    }
+
+    fn fill(side: &str, price: f64, tp: f64, sl: f64, profit: f64, loss: f64) -> crate::engine::Fill {
+        crate::engine::Fill { side: side.into(), volume: 0.01, price, tp, sl, profit, loss }
+    }
+
+    fn outcome(fills: Vec<crate::engine::Fill>, error: Option<&str>, want: usize) -> OrderOutcome {
+        OrderOutcome { fills, error: error.map(str::to_string), want, use_profit: true, use_loss: true, at_utc: 0 }
+    }
+
+    #[test]
+    fn the_result_notes_read_as_the_old_ticket() {
+        // D3.9: one fill with its levels.
+        let one = outcome(vec![fill("sell", 4123.456, 4124.456, 4122.456, 1.0, -1.0)], None, 1);
+        assert_eq!(result_note(&one), ("Sell 0.01 filled at 4,123.456. target 4,124.456 (+$1.00), stop 4,122.456 (\u{2212}$1.00)".to_string(), false));
+        let bare = outcome(vec![fill("buy", 4123.456, 0.0, 0.0, 0.0, 0.0)], None, 1);
+        assert_eq!(result_note(&bare).0, "Buy 0.01 filled at 4,123.456. No target or stop.");
+        // Several, with their totals.
+        let three = outcome(vec![fill("buy", 4123.1, 4124.1, 4122.1, 1.0, -1.0), fill("buy", 4123.2, 4124.2, 4122.2, 1.0, -1.0), fill("buy", 4123.3, 4124.3, 4122.3, 1.0, -1.0)], None, 3);
+        assert_eq!(result_note(&three).0, "3 × Buy 0.01 filled, from 4,123.100 to 4,123.300. +$3.00 if every target is hit. \u{2212}$3.00 if every stop is hit");
+        // Stopped part way, or before any fill.
+        let part = outcome(vec![fill("buy", 4123.1, 0.0, 0.0, 0.0, 0.0)], Some("Market closed"), 3);
+        assert_eq!(result_note(&part), ("1 of 3 filled, then stopped: Market closed".to_string(), true));
+        assert_eq!(result_note(&outcome(vec![], Some("Algo Trading is off"), 1)), ("Algo Trading is off".to_string(), true));
+    }
+
+    #[test]
+    fn go_sends_nothing_while_the_ticket_is_locked() {
+        use crate::demo::{self, DemoState};
+        use crate::ui::test_support::Harness;
+        let now = chrono::Utc::now().timestamp();
+        let engine = Engine::demo(demo::snapshot(DemoState::Normal, now), demo::candle_store(now));
+        let snap = engine.state.read().clone();
+        for armed in [false, true] {
+            let mut state = CockpitState { ticket_armed: armed, ..CockpitState::default() };
+            let mut h = Harness::new(Vec2::new(420.0, 700.0));
+            h.click_after(|ui| render(ui, &engine, &snap, &mut state).go.center());
+            // Unarmed, the click does nothing; armed, it sends (the demo engine refuses it).
+            assert_eq!(state.sent_at.is_some(), armed, "armed = {armed}");
+            assert_eq!(state.send_error.is_some(), armed);
+        }
     }
 
     #[test]

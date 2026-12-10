@@ -46,9 +46,9 @@ Interfaces, names and deviations each phase leaves for the next.
   - `handle_escape(ctx) -> Escape` implements the Esc order (pop-over, then egui popup, else
     `Unhandled`); the shell calls it once per frame. **Build menus as a `popover` or an egui popup
     (`Memory::open_popup`)** so Esc sees them.
-  - `overlay(ui, id, rect, |ui| ..)`: scrim over a section in an `Order::Middle` layer; it blocks
-    clicks, drags and hovers to what is under it (tested). Scrolling with the pointer over the
-    overlay does not scroll a scroll area under it.
+  - `overlay(ui, id, rect, |ui| ..)`: scrim over a section, in the same layer and registered after
+    it (call it after drawing what it covers); it blocks clicks, drags and hovers to what is under
+    it, and wheel scrolling still reaches a scroll area around it (both tested; Phase 6).
   - `segmented(ui, size, &mut value, &[(v, label)])`, `switch(ui, &mut bool)`.
   - Stepper: `StepRule::lots(volume_step, volume_min, per_order_cap)`, `StepRule::dollars()`,
     `rule.apply(value, steps)`, `rule.describe(steps)` (tooltip, e.g. "Add 0.05 lots"),

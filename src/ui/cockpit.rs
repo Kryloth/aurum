@@ -72,6 +72,8 @@ pub struct CockpitState {
     pub count_any: bool,
     /// When Go last sent, so the note line shows that send's result.
     pub sent_at: Option<i64>,
+    /// Why the last send was refused before it left (the guard, demo mode).
+    pub send_error: Option<String>,
     pub use_tp: bool,
     pub tp_str: String,
     pub use_sl: bool,
@@ -94,6 +96,7 @@ impl Default for CockpitState {
             count: 1,
             count_any: false,
             sent_at: None,
+            send_error: None,
             use_tp: true,
             tp_str: "5".into(),
             use_sl: true,

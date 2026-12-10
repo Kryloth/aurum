@@ -48,6 +48,30 @@ pub struct Notice {
     pub at_utc: i64,
 }
 
+/// One order the bridge filled, as the ticket's note line reports it (D3.9).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fill {
+    pub side: String,
+    pub volume: f64,
+    pub price: f64,
+    pub tp: f64,
+    pub sl: f64,
+    pub profit: f64,
+    pub loss: f64,
+}
+
+/// What the last send from the ticket came to: the fills and the error that stopped it, with what
+/// was asked for. Kept until the next send, whatever other notices come and go.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderOutcome {
+    pub fills: Vec<Fill>,
+    pub error: Option<String>,
+    pub want: usize,
+    pub use_profit: bool,
+    pub use_loss: bool,
+    pub at_utc: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct LiveSnapshot {
     pub config: AppConfig,
@@ -81,6 +105,8 @@ pub struct LiveSnapshot {
     pub spread: Option<SpreadView>,
     /// The MCP data server's last heartbeat (B1.11).
     pub mcp_seen_utc: Option<i64>,
+    /// The last send from the ticket (D3.9).
+    pub last_order: Option<OrderOutcome>,
 }
 
 pub struct Engine {
@@ -170,6 +196,7 @@ impl Engine {
             anchors: Anchors::default(),
             spread: None,
             mcp_seen_utc: None,
+            last_order: None,
             outlook_12h: estimate_swing(&db, 12.0, None),
             history_days: 7,
             history_trades: Vec::new(),
@@ -873,7 +900,22 @@ impl Engine {
                 eff_max_order.get(),
                 eff_max_batch.get(),
             );
-            me.state.write().busy_trade = false;
+            let (use_profit, use_loss) = (profit.is_some(), loss.is_some());
+            let outcome = |fills: Vec<Fill>, error: Option<String>| OrderOutcome { fills, error, want: count, use_profit, use_loss, at_utc: Utc::now().timestamp() };
+            {
+                let mut st = me.state.write();
+                st.busy_trade = false;
+                st.last_order = Some(match &res {
+                    Ok(done) => outcome(
+                        done.filled
+                            .iter()
+                            .map(|f| Fill { side: f.side.clone(), volume: f.volume, price: f.price, tp: f.tp, sl: f.sl, profit: f.profit, loss: f.loss })
+                            .collect(),
+                        done.error.clone(),
+                    ),
+                    Err(e) => outcome(Vec::new(), Some(e.clone())),
+                });
+            }
             match res {
                 Ok(done) => {
                     if let Some(err) = done.error {
