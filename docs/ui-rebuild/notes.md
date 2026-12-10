@@ -640,3 +640,36 @@ Design: `checks-before-phase-5.md`. What later phases must know.
   not the symbol's own step; changing that changes the guard.
 - Demo screenshots follow the wall clock (`main.rs`), so two runs of one shot are never
   pixel-identical; compare shots by eye, or by values.
+
+## Phase 5
+
+Plan: `phase-5-plan.md`. Built by Eurielle part by part, a fresh review after each.
+
+### Where things live
+
+- `src/market.rs`: `anchors` (24h as the old app: last M1 close against the last close a day
+  before the last bar, to the cent, so a weekend still shows Friday's move; Today and Week from
+  the first H1 bar at or after local midnight and Monday), `SpreadTracker` (last 600 spreads,
+  median from 10, wider at 1.3x and wide at 2.0x, spreads compared to a millionth),
+  `mcp_connected` (45 s). The engine publishes `anchors`, `spread` and `mcp_seen_utc`;
+  `--mcp` writes `meta` `mcp.heartbeat` every 15 s.
+- Bridge day parts: `floating_at_start` (positions held over midnight, each marked to its own
+  symbol's last M1 close before midnight; only closes from midnight on count; unknown when an
+  entry cannot be read or priced), `start_equity`, `today_pct` against it (else against the start
+  balance), `stop_mode_pct` (unknown when the terminal does not say).
+- `src/ui/topbar.rs`: the strip, `hidden_items` (by window width, fixed order, at least one below
+  1500 px), the Spread, Pressure, Traders, MCP and More pop-overs with the old app's texts.
+- `src/ui/account.rs`: the account strip and its five cards; `live_account` moves equity,
+  floating and free margin by each position's tick value minus the server's (no shift without a
+  quote or a value per lot); `margin_tone`, `stop_text`, `margin_call_estimate`.
+- Pop-overs are a stack (`widgets::open_popovers`): one opened while another's content is drawn
+  opens on top of it; a press inside a child keeps the parent; Esc closes the innermost; the shell
+  closes every pop-over not drawn in a frame (`close_undrawn_popovers`).
+
+### Things to know
+
+- **Iron Guard input (found in review, not changed, waiting on Mulla):** the bridge's
+  `realized_today` adds every deal of a position closed today, including a part closed before
+  midnight. A profit taken yesterday can hide a loss made today.
+- Non-USD account figures ("2,542.10 EUR") are wider than a 76 px account cell and will clip.
+- The Open cell names its count in the label ("Open 3") so the floating total fits under it.

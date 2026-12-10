@@ -29,15 +29,15 @@ pub struct LiveAccount {
 
 /// `a` moved to the live quote: each position on `symbol` is valued at the quote (the same figure
 /// as its row and its chart line), and the difference from the server's figure moves floating,
-/// equity and free margin together. Without a quote, the server's figures as they are.
-pub fn live_account(a: &AccountInfo, positions: &[AccountTrade], symbol: &str, quote: Option<(Price, Price)>, value_per_lot: f64) -> LiveAccount {
-    let diff: f64 = match quote {
-        Some(_) => positions
+/// equity and free margin together. Without a quote or a value per lot, the server's figures.
+pub fn live_account(a: &AccountInfo, positions: &[AccountTrade], symbol: &str, quote: Option<(Price, Price)>, value_per_lot: Option<f64>) -> LiveAccount {
+    let diff: f64 = match (quote, value_per_lot) {
+        (Some(_), Some(value_per_lot)) => positions
             .iter()
             .filter(|p| p.symbol == symbol && p.profit.is_some())
             .map(|p| live_profit(p, quote, value_per_lot).get() - (p.profit.unwrap_or(0.0) + p.swap))
             .sum(),
-        None => 0.0,
+        _ => 0.0,
     };
     let equity = a.equity + diff;
     LiveAccount {
@@ -80,6 +80,11 @@ pub fn margin_call_estimate(a: &AccountInfo, live: &LiveAccount) -> Option<(f64,
     }
     let at_call = live.margin_used * a.margin_call / 100.0;
     Some((at_call, (live.equity - at_call).max(0.0), live.equity <= at_call))
+}
+
+/// A margin level as the strip shows it: `4,230%`.
+pub fn level_text(level: f64) -> String {
+    format!("{}%", theme::fmt_count(level.round() as i64))
 }
 
 /// Open profit as a share of equity now, in percent.
@@ -158,7 +163,8 @@ fn cell(ui: &mut egui::Ui, size: Vec2, label: &str, value: &str, color: Color32,
         painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
     }
     let left = rect.left() + theme::SPACE_S;
-    let top = rect.top() + if extra.is_some() { 4.0 } else { 8.0 };
+    // The same lines in every cell, whatever the data: label, value, then the small figure.
+    let top = rect.top() + 4.0;
     painter.text(Pos2::new(left, top), Align2::LEFT_TOP, label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
     painter.text(Pos2::new(left, top + 15.0), Align2::LEFT_TOP, value, theme::font_numbers(theme::FONT_BODY), color);
     if let Some((text, c)) = extra {
@@ -175,7 +181,7 @@ pub fn account_strip(ui: &mut egui::Ui, snap: &LiveSnapshot, dock_tab: &mut Dock
     let pending = desk.map_or(0, |d| d.orders.len());
     let quote = snap.tick.as_ref().map(|t| (Price::new(t.bid), Price::new(t.ask)));
     let symbol = desk.map_or("", |d| d.symbol.as_str());
-    let per_lot = desk.and_then(|d| d.spec.as_ref()).map_or(100.0, |s| s.value_per_lot);
+    let per_lot = desk.and_then(|d| d.spec.as_ref()).map(|s| s.value_per_lot);
     let live = acct.map(|a| live_account(a, positions, symbol, quote, per_lot));
     let cur = acct.map_or("", |a| a.currency.as_str());
     let none = || (theme::PLACEHOLDER.to_string(), theme::TEXT_MUTED, None);
@@ -190,7 +196,7 @@ pub fn account_strip(ui: &mut egui::Ui, snap: &LiveSnapshot, dock_tab: &mut Dock
                 ("Equity", (cash(l.equity, cur), tone(l.equity - l.balance), None)),
                 (
                     "Free margin",
-                    (cash(l.margin_free, cur), margin_tone(l.margin_level), l.margin_level.map(|m| (format!("{m:.0}%"), margin_tone(Some(m))))),
+                    (cash(l.margin_free, cur), margin_tone(l.margin_level), l.margin_level.map(|m| (level_text(m), margin_tone(Some(m))))),
                 ),
                 ("Today P/L", (signed_cash(a.realized_today, cur), tone(a.realized_today), a.today_pct.map(|p| (signed_pct(p), tone(p))))),
                 (
@@ -228,7 +234,7 @@ pub fn account_strip(ui: &mut egui::Ui, snap: &LiveSnapshot, dock_tab: &mut Dock
 
 fn card(ui: &mut egui::Ui, id: &str, a: &AccountInfo, l: &LiveAccount, positions: &[AccountTrade], pending: usize, dock_tab: &mut DockTab) {
     let cur = a.currency.as_str();
-    let level = || l.margin_level.map_or_else(|| "No trades open".to_string(), |m| format!("{m:.0}%"));
+    let level = || l.margin_level.map_or_else(|| "No trades open".to_string(), level_text);
     match id {
         "balance" => {
             title(ui, "Account");
@@ -287,7 +293,19 @@ fn card(ui: &mut egui::Ui, id: &str, a: &AccountInfo, l: &LiveAccount, positions
         }
         "today" => {
             title(ui, "Today since midnight");
-            let r: Vec<(&str, String, Color32)> = today_rows(a, l).into_iter().map(|(k, v)| (k, v, theme::TEXT)).collect();
+            // Results by sign, as the old app; the account at midnight in plain text.
+            let signed = |k: &str| matches!(k, "Closed trades" | "Floating now" | "Floating at midnight" | "Deposits / withdrawals");
+            let value = |k: &str| match k {
+                "Closed trades" => Some(a.realized_today),
+                "Floating now" => Some(l.floating),
+                "Floating at midnight" => a.floating_at_start,
+                "Deposits / withdrawals" => Some(a.moved_cash_today),
+                _ => None,
+            };
+            let r: Vec<(&str, String, Color32)> = today_rows(a, l)
+                .into_iter()
+                .map(|(k, v)| (k, v, if signed(k) { value(k).map_or(theme::TEXT_MUTED, tone) } else { theme::TEXT }))
+                .collect();
             rows(ui, id, &r);
             note(ui, "Today is the result of trades closed since local midnight, the same number as History. Floating is what open trades are worth, now and at midnight, and it is not included. The percent is against the account value at midnight.");
             tip(ui, "Set a daily loss limit, for example 2% to 3%. When Today reaches it, stop for the day.");
@@ -366,19 +384,27 @@ mod tests {
         let mut p = trade(1, "buy", "position", 0.05, 3770.20, 0.0, 0.0);
         p.profit = Some(15.0);
         let quote = Some((Price::new(3773.46), Price::new(3773.60)));
-        let l = live_account(&account(), &[p.clone()], "XAUUSD247", quote, 100.0);
+        let l = live_account(&account(), &[p.clone()], "XAUUSD247", quote, Some(100.0));
         assert!((l.equity - 1021.30).abs() < 1e-9 && (l.floating - 21.30).abs() < 1e-9 && (l.margin_free - 901.30).abs() < 1e-9, "{l:?}");
         // Margin level: 1,021.30 / 120 = 851.08%, to one decimal 851.1.
         assert_eq!(l.margin_level, Some(851.1));
         // Another symbol, or no quote: the server's figures.
         let mut other = p.clone();
         other.symbol = "EURUSD".into();
-        assert_eq!(live_account(&account(), &[other], "XAUUSD247", quote, 100.0).equity, 1020.0);
-        assert_eq!(live_account(&account(), &[p], "XAUUSD247", None, 100.0).equity, 1020.0);
+        assert_eq!(live_account(&account(), &[other], "XAUUSD247", quote, Some(100.0)).equity, 1020.0);
+        assert_eq!(live_account(&account(), &[p.clone()], "XAUUSD247", None, Some(100.0)).equity, 1020.0);
+        // No value per lot (no symbol spec yet): no shift, as the old app.
+        assert_eq!(live_account(&account(), &[p], "XAUUSD247", quote, None).equity, 1020.0);
         // No margin in use: no level.
         let mut flat = account();
         flat.margin_used = 0.0;
-        assert_eq!(live_account(&flat, &[], "XAUUSD247", quote, 100.0).margin_level, None);
+        assert_eq!(live_account(&flat, &[], "XAUUSD247", quote, Some(100.0)).margin_level, None);
+    }
+
+    #[test]
+    fn margin_levels_have_thousands_separators() {
+        assert_eq!(level_text(4230.4), "4,230%");
+        assert_eq!(level_text(851.1), "851%");
     }
 
     #[test]
@@ -400,9 +426,9 @@ mod tests {
         let mut unknown = a.clone();
         unknown.stop_mode_pct = None;
         assert!(stop_text(&unknown).starts_with("If the margin level falls to your broker's stop-out level"));
-        assert_eq!(margin_call_estimate(&unknown, &live_account(&unknown, &[], "", None, 100.0)), None);
+        assert_eq!(margin_call_estimate(&unknown, &live_account(&unknown, &[], "", None, None)), None);
         // Used margin 120 at a 100% call: equity at the call is 120, so 1,020 leaves 900 of room.
-        let l = live_account(&a, &[], "", None, 100.0);
+        let l = live_account(&a, &[], "", None, None);
         assert_eq!(margin_call_estimate(&a, &l), Some((120.0, 900.0, false)));
         let under = LiveAccount { equity: 100.0, ..l };
         assert_eq!(margin_call_estimate(&a, &under), Some((120.0, 0.0, true)));
@@ -411,7 +437,7 @@ mod tests {
     #[test]
     fn the_today_card_shows_what_is_known() {
         let mut a = account();
-        let l = live_account(&a, &[], "", None, 100.0);
+        let l = live_account(&a, &[], "", None, None);
         fn keys(rows: Vec<(&'static str, String)>) -> Vec<&'static str> {
             rows.into_iter().map(|r| r.0).collect()
         }
