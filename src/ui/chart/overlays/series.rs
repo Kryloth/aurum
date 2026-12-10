@@ -55,7 +55,7 @@ fn m15_emas(f: &ChartFrame) {
     }
     for (pts, color) in [(p20, theme::EMA20), (p50, theme::EMA50)] {
         if pts.len() >= 2 {
-            f.painter.extend(Shape::dashed_line(&pts, Stroke::new(1.0_f32, color.gamma_multiply(0.7)), 5.0, 4.0));
+            super::draw::dashed_polyline(&f.painter, &pts, 5.0, 4.0, Stroke::new(1.0_f32, color.gamma_multiply(0.7)));
         }
     }
 }

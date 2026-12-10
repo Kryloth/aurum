@@ -49,6 +49,43 @@ pub fn hdash(painter: &Painter, y: f32, from: f32, to: f32, dash: f32, gap: f32,
     }
 }
 
+/// The pieces of the path through `points` that a dashed line paints: its dashes are measured
+/// along the whole path, through the corners, by `dashes`, so none is shorter than `MIN_DASH_PX`.
+/// A dash over a corner keeps the corner.
+pub fn dash_pieces(points: &[Pos2], dash: f32, gap: f32) -> Vec<Vec<Pos2>> {
+    // Distance along the path to each point.
+    let mut along = vec![0.0_f32];
+    for w in points.windows(2) {
+        along.push(along[along.len() - 1] + (w[1] - w[0]).length());
+    }
+    let at = |d: f32| -> Pos2 {
+        let i = along.partition_point(|&s| s <= d).clamp(1, points.len() - 1);
+        let span = along[i] - along[i - 1];
+        let t = if span > 0.0 { (d - along[i - 1]) / span } else { 0.0 };
+        points[i - 1] + (points[i] - points[i - 1]) * t
+    };
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let total = along[along.len() - 1];
+    dashes(0.0, total, dash, gap)
+        .into_iter()
+        .map(|(a, b)| {
+            let mut piece = vec![at(a)];
+            piece.extend(along.iter().zip(points).filter(|(s, _)| **s > a && **s < b).map(|(_, p)| *p));
+            piece.push(at(b));
+            piece
+        })
+        .collect()
+}
+
+/// A dashed line through `points` (see `dash_pieces`).
+pub fn dashed_polyline(painter: &Painter, points: &[Pos2], dash: f32, gap: f32, stroke: Stroke) {
+    for piece in dash_pieces(points, dash, gap) {
+        painter.add(Shape::line(piece, stroke));
+    }
+}
+
 /// A dashed vertical line at `x` from `top` to `bottom`.
 pub fn vdash(painter: &Painter, x: f32, top: f32, bottom: f32, dash: f32, gap: f32, stroke: Stroke) {
     for (a, b) in dashes(top, bottom, dash, gap) {
@@ -136,6 +173,47 @@ mod tests {
                 area * (p.color.a() as f32 + q.color.a() as f32 + r.color.a() as f32) / (3.0 * 255.0)
             })
             .sum()
+    }
+
+    /// Whatever a caller asks for, even a dash under a pixel, no dash is shorter than 2 px (what
+    /// epaint needs, as `every_dash_reaches_the_screen_wherever_it_starts` shows; written as a
+    /// number here so lowering `MIN_DASH_PX` fails this test) and none leaves the line.
+    #[test]
+    fn no_dash_is_shorter_than_the_minimum_or_leaves_its_line() {
+        let mut seed: u64 = 11;
+        let mut unit = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        for _ in 0..1000 {
+            let from = unit() * 500.0;
+            let to = from + unit() * 300.0;
+            let (dash, gap) = (unit() * 10.0 - 1.0, unit() * 10.0);
+            for (a, b) in dashes(from, to, dash, gap) {
+                assert!(b - a >= 2.0, "{a}..{b} from dashes({from}, {to}, {dash}, {gap})");
+                assert!(a >= from && b <= to, "{a}..{b} leaves {from}..{to}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dashed_path_is_measured_through_its_corners() {
+        // An L, 10 px right then 10 px down, dashes of 5 every 9: 0-5, 9-14 (over the corner at
+        // 10), and 18-20 (a 2 px stub, the minimum).
+        let l = [Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0), Pos2::new(10.0, 10.0)];
+        let pieces = dash_pieces(&l, 5.0, 4.0);
+        assert_eq!(
+            pieces,
+            vec![
+                vec![Pos2::new(0.0, 0.0), Pos2::new(5.0, 0.0)],
+                vec![Pos2::new(9.0, 0.0), Pos2::new(10.0, 0.0), Pos2::new(10.0, 4.0)],
+                vec![Pos2::new(10.0, 8.0), Pos2::new(10.0, 10.0)],
+            ]
+        );
+        // Asked for 1 px dashes, it paints 2 px ones.
+        let flat = [Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0)];
+        assert!(dash_pieces(&flat, 1.0, 1.0).iter().all(|p| (p[p.len() - 1] - p[0]).length() >= 2.0));
+        assert!(dash_pieces(&flat[..1], 5.0, 4.0).is_empty(), "one point draws nothing");
     }
 
     #[test]

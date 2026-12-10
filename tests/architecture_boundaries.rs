@@ -3,6 +3,8 @@
 //! - The UI (`src/ui/**`) never reaches into storage or the MetaTrader 5 bridge: no `crate::db`,
 //!   `crate::mt5`, `rusqlite` or `reqwest`, and it never writes engine state directly
 //!   (`.state.write()`); it takes shared data from `crate::model` and acts through `Engine` methods.
+//! - Every dashed line in the UI goes through `overlays/draw.rs`, which never draws a dash too
+//!   short to reach the screen: no egui `dashed_line*` anywhere else.
 //! - `src/model/money.rs` and `src/order_math.rs` use nothing but `std`, `serde` and the money
 //!   types, because `tests/compile_fail` includes them as they are.
 //!
@@ -168,6 +170,16 @@ fn probe_file_violations(text: &str) -> Vec<String> {
     found
 }
 
+/// egui's own dashed lines (`dashed_line`, `dashed_line_many`, `dashed_line_with_offset`, ...),
+/// which draw any dash length, even one that never reaches the screen.
+fn dash_violations(text: &str) -> Vec<String> {
+    let code = without_comments(text);
+    code.match_indices("dashed_line")
+        .filter(|(i, _)| !code[..*i].chars().next_back().is_some_and(is_ident))
+        .map(|(i, _)| format!("line {}: egui's dashed line (use overlays::draw::hdash, vdash or dashed_polyline)", line_of(&code, i)))
+        .collect()
+}
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -199,6 +211,20 @@ fn the_ui_never_reaches_into_storage_or_the_bridge() {
         failures.extend(ui_violations(&text).into_iter().map(|v| format!("{name} {v}")));
     }
     report(failures, "the UI must take shared data from crate::model and act through Engine methods");
+}
+
+#[test]
+fn every_dashed_line_in_the_ui_goes_through_the_draw_helpers() {
+    let mut files = Vec::new();
+    rust_files(&root().join("src/ui"), &mut files);
+    let helpers = root().join("src/ui/chart/overlays/draw.rs");
+    let mut failures = Vec::new();
+    for file in files.into_iter().filter(|f| *f != helpers) {
+        let text = fs::read_to_string(&file).unwrap();
+        let name = file.strip_prefix(root()).unwrap().display().to_string();
+        failures.extend(dash_violations(&text).into_iter().map(|v| format!("{name} {v}")));
+    }
+    report(failures, "dashes shorter than 2 px never reach the screen (the news stems vanished that way)");
 }
 
 #[test]
@@ -241,6 +267,14 @@ fn the_ui_scanner_catches_every_spelling_and_ignores_comments() {
         assert_eq!(ui_violations(spelling).len(), 1, "{spelling}");
     }
     assert_eq!(ui_violations("let u = \"https://example.test\"; use crate::db;").len(), 1, "a URL's // is not a comment");
+}
+
+#[test]
+fn the_dash_scanner_catches_egui_dashed_lines() {
+    assert_eq!(dash_violations("f.painter.extend(Shape::dashed_line(&pts, s, 5.0, 4.0));").len(), 1);
+    assert_eq!(dash_violations("let v = egui::Shape::dashed_line_many(&p, s, 2.0, 2.0, &mut out);").len(), 1);
+    assert!(dash_violations("draw::dashed_polyline(&p, &pts, 5.0, 4.0, s); // not Shape::dashed_line").is_empty());
+    assert!(dash_violations("let my_dashed_line = 1;").is_empty());
 }
 
 #[test]
