@@ -975,4 +975,15 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
 - Moved, not dropped: "Closes at" is the Now marker; the stop level is the Stop marker; the way
   to the target ("67%") is the track's tooltip; the old "If stopped" / "If hit" figures sit by
   the Stop and Target markers.
+- The controls, "Accented" (Mulla's pick of three, 2026-12-11): the count and total chips are dark
+  cells with a colour edge (green for open, grey for waiting, the total's sign); the bulk closes and
+  the row buttons are outlined in their colour, a light wash while armed, and a dashed outline in
+  their colour, faded, while they cannot act (`accent_chip`, `outline_button`, `decorate`). The
+  row buttons carry painted icons (check, plus, cross) and centred words (`centred_child`).
+- Title Case on the controls (Mulla: "let's use capitalize lowercase for the text"): "3 Open",
+  "2 Waiting", "Close Losers 0", "Close Winners 3", "Close All 5". "Stop to entry" is now
+  "Breakeven" and "+SL −$35" is "Add Stop −$35" (`BREAKEVEN`, `plus_sl_label`); what they do and
+  their tooltips' reasons are unchanged. The tooltips, notices and track labels keep their case.
+- The right block's floor is 296 px so the three labelled buttons fit at the 1,100 px window; the
+  track there is about 180 px, so its top labels show the prices without "Entry" / "Now".
 - No order path changed: the buttons call the same engine functions with the same guards.

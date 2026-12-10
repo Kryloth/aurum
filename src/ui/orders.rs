@@ -11,7 +11,7 @@ use crate::ui::chart::ChartFocus;
 use crate::ui::cockpit::CockpitState;
 use crate::ui::theme;
 use crate::ui::widgets::{self, slot};
-use egui::{Align2, Color32, CornerRadius, FontId, Id, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
 
 /// The header on one line, when the dock is at least `HEAD_ONE_LINE_W` wide.
@@ -188,13 +188,14 @@ impl Bulk {
         }
     }
 
-    /// "Close losers 2" / "Close winners 1" / "Close all 5".
+    /// "Close Losers 2" / "Close Winners 1" / "Close All 5".
+
     pub fn label(&self) -> String {
         let n = self.tickets.len();
         match self.job {
-            CloseJob::Losers => format!("Close losers {n}"),
-            CloseJob::Winners => format!("Close winners {n}"),
-            _ => format!("Close all {n}"),
+            CloseJob::Losers => format!("Close Losers {n}"),
+            CloseJob::Winners => format!("Close Winners {n}"),
+            _ => format!("Close All {n}"),
         }
     }
 
@@ -213,6 +214,15 @@ impl Bulk {
             format!("Close {n} {} {noun} at {}", self.word(), theme::fmt_signed_money(self.sum))
         }
     }
+}
+
+/// The words on the count chips and the stop-to-entry button (Title Case on the controls).
+pub const COUNT_WORDS: [&str; 2] = ["Open", "Waiting"];
+pub const BREAKEVEN: &str = "Breakeven";
+
+/// "Add Stop −$35": sets the default emergency stop on a position that has none.
+pub fn plus_sl_label(dollars: Dollars) -> String {
+    format!("Add Stop \u{2212}${:.0}", dollars.get())
 }
 
 /// "Buy 0.05", "Sell Limit 0.02": the side with each word capitalised, and the lots.
@@ -489,9 +499,66 @@ fn tip(ui: &egui::Ui, rect: Rect, id: impl std::hash::Hash, text: &str) {
     ui.interact(rect, ui.id().with(id), Sense::hover()).on_hover_text(text);
 }
 
-/// A chip in the header: a small rounded cell with a border.
-fn chip(painter: &Painter, rect: Rect, fill: Color32, stroke: Color32) {
-    painter.rect(rect, CornerRadius::same(theme::RADIUS_S), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+/// A chip in the header, Accented: a dark cell with a colour edge at its left.
+fn accent_chip(painter: &Painter, rect: Rect, edge: Color32) {
+    painter.rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: theme::RADIUS_S, se: theme::RADIUS_S }, theme::BG_BASE);
+    painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, edge);
+}
+
+/// A dashed outline: the mark of a control that cannot act now.
+fn dashed_outline(painter: &Painter, rect: Rect, color: Color32) {
+    let r = rect.shrink(0.5);
+    let points = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    crate::ui::chart::overlays::draw::dashed_polyline(painter, &points, 4.0, 3.0, Stroke::new(1.0_f32, color));
+}
+
+/// The small icons painted on the row buttons (shapes, never font glyphs).
+#[derive(Clone, Copy)]
+enum Icon {
+    Check,
+    Plus,
+    Cross,
+}
+
+/// The room left of a button's words for its icon.
+const ICON_ROOM: f32 = 16.0;
+
+/// An outlined button, Accented: its colour on the outline and the words, a light wash while
+/// armed, and no outline while it cannot act (`decorate` dashes it).
+fn outline_button<'a>(label: &str, color: Color32, enabled: bool, armed: bool, icon: bool) -> egui::Button<'a> {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(label, if icon { ICON_ROOM } else { 0.0 }, egui::TextFormat::simple(theme::font(theme::FONT_SMALL), color));
+    egui::Button::new(job)
+        .wrap_mode(egui::TextWrapMode::Truncate)
+        .fill(if armed { faded(color, 0.16) } else { Color32::TRANSPARENT })
+        .stroke(if enabled { Stroke::new(1.0_f32, color) } else { Stroke::NONE })
+        .corner_radius(CornerRadius::same(theme::RADIUS_S))
+}
+
+/// After an outlined button is drawn: its icon in the room left of the (centred) words, and a
+/// dashed outline while it cannot act.
+fn decorate(painter: &Painter, rect: Rect, label: &str, color: Color32, enabled: bool, icon: Option<Icon>) {
+    if !enabled {
+        dashed_outline(painter, rect, faded(color, 0.4));
+    }
+    let Some(icon) = icon else { return };
+    let w = painter.layout_no_wrap(label.to_string(), theme::font(theme::FONT_SMALL), color).size().x + ICON_ROOM;
+    let c = Pos2::new(rect.center().x - w / 2.0 + 6.0, rect.center().y);
+    let s = Stroke::new(1.5_f32, if enabled { color } else { faded(color, 0.45) });
+    let v = Vec2::new;
+    let lines: [[Vec2; 2]; 2] = match icon {
+        Icon::Check => [[v(-4.0, 0.0), v(-1.5, 3.0)], [v(-1.5, 3.0), v(4.0, -3.5)]],
+        Icon::Plus => [[v(-4.0, 0.0), v(4.0, 0.0)], [v(0.0, -4.0), v(0.0, 4.0)]],
+        Icon::Cross => [[v(-3.5, -3.5), v(3.5, 3.5)], [v(-3.5, 3.5), v(3.5, -3.5)]],
+    };
+    for [p, q] in lines {
+        painter.line_segment([c + p, c + q], s);
+    }
+}
+
+/// A child of `ui` over `rect` whose widgets centre their words and never move `ui`'s cursor.
+fn centred_child(ui: &mut egui::Ui, rect: Rect) -> egui::Ui {
+    ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)))
 }
 
 /// A colour at a share of its strength, for tinted borders.
@@ -534,11 +601,11 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
     let one_line = rect.height() <= HEAD_H + 0.5;
     let (x0, y) = (rect.left() + 12.0, if one_line { rect.center().y } else { rect.top() + 20.0 });
 
-    // The counts, each in a chip of its own: "3 open", "2 waiting" (muted at none).
+    // The counts, each in a chip of its own: "3 Open" (green edge), "2 Waiting" (grey edge).
     let mut x = x0;
-    for (n, word, w) in [(book.positions.len(), "open", OPEN_CHIP_W), (book.orders.len(), "waiting", WAITING_CHIP_W)] {
+    for (n, word, w, edge) in [(book.positions.len(), COUNT_WORDS[0], OPEN_CHIP_W, theme::UP), (book.orders.len(), COUNT_WORDS[1], WAITING_CHIP_W, theme::TEXT_MUTED)] {
         let r = Rect::from_min_size(Pos2::new(x, y - CHIP_H / 2.0), Vec2::new(w, CHIP_H));
-        chip(&painter, r, theme::BG_BASE, theme::BORDER);
+        accent_chip(&painter, r, if n > 0 { edge } else { theme::BORDER });
         let num = if n > 0 { theme::TEXT } else { theme::TEXT_MUTED };
         let g = galley(&painter, &[seg(format!("{n} "), theme::font_semibold(theme::FONT_BODY), num), seg(word, small(), theme::TEXT_MUTED)]);
         painter.galley(Pos2::new(r.left() + 10.0, y - g.size().y / 2.0), g, theme::TEXT);
@@ -546,18 +613,18 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
     }
     tip(ui, Rect::from_min_max(Pos2::new(x0, y - CHIP_H / 2.0), Pos2::new(x - 8.0, y + CHIP_H / 2.0)), "counts", &count_text(book.positions.len(), book.orders.len()));
 
-    // The floating total and its share of equity, tinted by its sign.
+    // The floating total and its share of equity, its edge coloured by its sign.
     let r = Rect::from_min_size(Pos2::new(x, y - CHIP_H / 2.0), Vec2::new(FLOAT_CHIP_W, CHIP_H));
     if book.positions.is_empty() {
-        chip(&painter, r, theme::BG_BASE, theme::BORDER);
+        accent_chip(&painter, r, theme::BORDER);
         text(&painter, Pos2::new(r.left() + 10.0, y), Align2::LEFT_CENTER, theme::PLACEHOLDER, theme::font_numbers(theme::FONT_BODY), theme::TEXT_MUTED);
     } else {
         let floating: f64 = book.positions.iter().map(|t| book.profit(t)).sum();
-        let (color, tint) = if floating >= 0.0 { (theme::UP, theme::UP_BG) } else { (theme::DOWN, theme::DOWN_BG) };
-        chip(&painter, r, tint, faded(color, 0.35));
+        let color = if floating >= 0.0 { theme::UP } else { theme::DOWN };
+        accent_chip(&painter, r, color);
         let mut segs = vec![seg(theme::fmt_signed_money(floating), theme::font_numbers(theme::FONT_BODY), color)];
         if let Some(p) = of_equity(floating, book.equity) {
-            segs.push(seg(format!("  {p}"), nums(), faded(color, 0.8)));
+            segs.push(seg(format!("  {p}"), nums(), theme::TEXT_MUTED));
         }
         let g = galley(&painter, &segs);
         painter.galley(Pos2::new(r.left() + 10.0, y - g.size().y / 2.0), g, color);
@@ -578,14 +645,13 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
         let enabled = can_close && !bulk.tickets.is_empty();
         let winners = bulk.job == CloseJob::Winners;
         let id = Id::new(("bulk_close", i));
-        let (resp, confirmed) = widgets::two_step_button(ui, r, id, enabled, |armed| {
+        let color = if winners { theme::UP } else { theme::DOWN };
+        let mut bulk_ui = centred_child(ui, r);
+        let (resp, confirmed) = widgets::two_step_button(&mut bulk_ui, r, id, enabled, |armed| {
             let label = if running { "Closing\u{2026}".to_string() } else if armed { "Confirm?".into() } else { bulk.label() };
-            let color = if winners { theme::UP } else { theme::DOWN };
-            egui::Button::new(RichText::new(label).size(theme::FONT_SMALL).color(color))
-                .fill(if armed { theme::BG_RAISED } else { theme::BG_BASE })
-                .stroke(Stroke::new(1.0_f32, if enabled { faded(color, 0.4) } else { theme::BORDER }))
-                .corner_radius(CornerRadius::same(theme::RADIUS_S))
+            outline_button(&label, color, enabled, armed, false)
         });
+        decorate(&painter, r, "", color, enabled, None);
         let tooltip = bulk.tooltip(state.close_unlocked);
         if widgets::two_step_is_armed(ui.data(|d| d.get_temp::<Option<f64>>(id).flatten()), ui.input(|i| i.time)) {
             let mut c = tooltip.chars();
@@ -625,7 +691,7 @@ pub fn fact_columns(w: f32) -> (f32, f32) {
 /// buttons) and the gaps around the track between them. They grow with the dock's width, each
 /// between a floor and a ceiling, never with data.
 pub fn row_columns(w: f32) -> (f32, f32, f32) {
-    ((w * 0.17).clamp(160.0, 230.0), (w * 0.27).clamp(270.0, 340.0), (w * 0.03).clamp(16.0, 36.0))
+    ((w * 0.17).clamp(150.0, 230.0), (w * 0.27).clamp(296.0, 340.0), (w * 0.03).clamp(16.0, 36.0))
 }
 
 /// A marker on a row's track and its label: one line of runs, or two (the level, then what it
@@ -797,21 +863,19 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
 
     let by = rect.top() + 44.0;
     let room = right_w - 12.0;
-    let be_r = Rect::from_min_size(lr(rx, by), Vec2::new(room * 0.42, BUTTON_H));
-    let sl_r = Rect::from_min_size(lr(be_r.right() + 6.0, by), Vec2::new(room * 0.30, BUTTON_H));
+    let be_r = Rect::from_min_size(lr(rx, by), Vec2::new(room * 0.33, BUTTON_H));
+    let sl_r = Rect::from_min_size(lr(be_r.right() + 6.0, by), Vec2::new(room * 0.40, BUTTON_H));
     let close_r = Rect::from_min_max(lr(sl_r.right() + 6.0, by), lr(right, by + BUTTON_H));
-    let small_button = |label: String, color: Color32| {
-        egui::Button::new(RichText::new(label).size(theme::FONT_SMALL).color(color)).wrap_mode(egui::TextWrapMode::Truncate).corner_radius(CornerRadius::same(theme::RADIUS_S))
-    };
 
     let be = stop_to_entry(t, f.pl);
     // Both stay in place and look disabled when they do not apply; the tooltip says why.
     // The buttons live in a child of the card, so placing them never moves the list's cursor
     // (the next card starts ROW_GAP under this one, whatever the buttons' height).
-    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    let resp = put_enabled(&mut inner, be_r, be.is_ok(), small_button("Stop to entry".into(), theme::TEXT).min_size(be_r.size()));
+    let mut inner = centred_child(ui, rect);
+    let resp = put_enabled(&mut inner, be_r, be.is_ok(), outline_button(BREAKEVEN, theme::GOLD, be.is_ok(), false, true).min_size(be_r.size()));
+    decorate(&painter, be_r, BREAKEVEN, theme::GOLD, be.is_ok(), Some(Icon::Check));
     let resp = match be {
-        Ok(()) => resp.on_hover_text("Moves the stop just past your entry price (0.05 on the winning side)."),
+        Ok(()) => resp.on_hover_text("Moves the stop just past your entry price (0.05 on the winning side), so this trade can no longer lose."),
         Err(why) => resp.on_disabled_hover_text(why),
     };
     if be.is_ok() && resp.clicked() {
@@ -822,8 +886,9 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
 
     let dollars = snap.config.discipline.default_emergency_sl;
     let plus = plus_sl(book, t, dollars);
-    let label = format!("+SL \u{2212}${:.0}", dollars.get());
-    let resp = put_enabled(&mut inner, sl_r, plus.is_ok(), small_button(label, theme::TEXT).min_size(sl_r.size()));
+    let label = plus_sl_label(dollars);
+    let resp = put_enabled(&mut inner, sl_r, plus.is_ok(), outline_button(&label, theme::WARNING, plus.is_ok(), false, true).min_size(sl_r.size()));
+    decorate(&painter, sl_r, &label, theme::WARNING, plus.is_ok(), Some(Icon::Plus));
     let resp = match &plus {
         Ok(level) => resp.on_hover_text(plus_sl_tooltip(book, t, *level)),
         Err(why) => resp.on_disabled_hover_text(why.as_str()),
@@ -837,10 +902,11 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let job = CloseJob::One { ticket, title: side_title(&t.side, t.volume.get()), pending: !position };
     let busy_here = snap.busy_trade && state.closing.as_ref().is_some_and(|(j, _)| *j == job);
     let can_close = state.close_unlocked && !snap.busy_trade;
-    let (resp, confirmed) = widgets::two_step_button(&mut inner, close_r, Id::new(("close_row", ticket)), can_close, |armed| {
-        let label = if busy_here { "\u{2026}" } else if armed { "Confirm?" } else if position { "Close" } else { "Cancel" };
-        small_button(label.into(), theme::DOWN)
-    });
+    let close_id = Id::new(("close_row", ticket));
+    let close_label = |armed: bool| if busy_here { "\u{2026}" } else if armed { "Confirm?" } else if position { "Close" } else { "Cancel" };
+    let (resp, confirmed) = widgets::two_step_button(&mut inner, close_r, close_id, can_close, |armed| outline_button(close_label(armed), theme::DOWN, can_close, armed, !busy_here));
+    let armed_now = widgets::two_step_is_armed(ui.data(|d| d.get_temp::<Option<f64>>(close_id).flatten()), ui.input(|i| i.time));
+    decorate(&painter, close_r, close_label(armed_now), theme::DOWN, can_close, (!busy_here).then_some(Icon::Cross));
     resp.on_disabled_hover_text(if state.close_unlocked { "Busy with another order." } else { "Unlock the list to close orders" });
     if confirmed {
         state.closing = Some((job.clone(), now * 1000));
@@ -992,7 +1058,10 @@ mod tests {
         let book = Book::new(&snap);
         let [losers, winners, all] = book.bulk();
         assert_eq!((losers.tickets.clone(), winners.tickets.clone(), all.tickets.clone()), (vec![2], vec![1], vec![1, 2, 3]));
-        assert_eq!((losers.label(), winners.label(), all.label()), ("Close losers 1".into(), "Close winners 1".into(), "Close all 3".into()));
+        // Title Case on the controls (Mulla, 2026-12-11).
+        assert_eq!((losers.label(), winners.label(), all.label()), ("Close Losers 1".into(), "Close Winners 1".into(), "Close All 3".into()));
+        assert_eq!(plus_sl_label(Dollars::new(35.0)), "Add Stop \u{2212}$35");
+        assert_eq!((COUNT_WORDS, BREAKEVEN), (["Open", "Waiting"], "Breakeven"));
         assert_eq!(losers.tooltip(true), "Close 1 losing position at \u{2212}$36.00");
         assert_eq!(all.tooltip(true), "Close all 3 at \u{2212}$18.70");
         assert_eq!(all.tooltip(false), "Unlock the list to close orders");
@@ -1114,16 +1183,17 @@ mod tests {
     fn the_row_columns_grow_with_the_dock_and_leave_the_track_room() {
         // The narrowest dock (600), the 1,100 px window's (about 700), the default window's
         // (about 1,120) and a wide one: the track grows the most, and keeps at least 120 px
-        // from the 1,100 px window up (100 at the narrowest dock).
+        // from the 1,100 px window up (80 at the narrowest dock, where the right block keeps the
+        // room its three labelled buttons need).
         let mut last = (0.0, 0.0, 0.0, 0.0);
         for w in [600.0, 700.0, 1120.0, 1600.0] {
             let (l, r, g) = row_columns(w);
             let track = w - 28.0 - l - r - 2.0 * g;
-            assert!(track >= if w < 700.0 { 100.0 } else { 120.0 }, "width {w}: the track is only {track} px");
+            assert!(track >= if w < 700.0 { 80.0 } else { 120.0 }, "width {w}: the track is only {track} px");
             assert!(l >= last.0 && r >= last.1 && g >= last.2 && track > last.3, "width {w}: a column shrank");
             last = (l, r, g, track);
         }
-        assert_eq!(row_columns(600.0), (160.0, 270.0, 18.0));
+        assert_eq!(row_columns(600.0), (150.0, 296.0, 18.0));
         assert_eq!(row_columns(1600.0), (230.0, 340.0, 36.0));
     }
 
@@ -1134,8 +1204,8 @@ mod tests {
         assert_eq!(ROW_H, 74.0);
         // The facts' two columns: "To target" / "To stop", then "Per $1 · spread" / "Swap",
         // which needs the wider one.
-        let (c1, c2) = fact_columns(270.0);
-        assert!(c1 >= 96.0 && c2 >= 150.0 && c1 + 14.0 + c2 <= 270.0 + 0.01, "{c1} + {c2}");
+        let (c1, c2) = fact_columns(296.0);
+        assert!(c1 >= 96.0 && c2 >= 150.0 && c1 + 14.0 + c2 <= 296.0 + 0.01, "{c1} + {c2}");
         let engine = Engine::demo(demo::snapshot(DemoState::Normal, NOW), demo::candle_store(NOW));
         let snap = engine.state.read().clone();
         for w in [600.0, 1120.0] {
