@@ -433,21 +433,39 @@ class Bridge:
             def cost(d) -> float:
                 return float(d.profit) + float(d.commission) + float(d.swap) + float(getattr(d, "fee", 0.0) or 0.0)
 
-            # Today's result, which the Iron Guard reads, counts only what was closed today: a
-            # closed position belongs to the day it closed, whenever it opened (Mulla, 2026-12-10).
-            # A position closed in parts counts each part on the day that part closed, with its
-            # share of the opening costs by volume, so a part closed yesterday stays in yesterday.
-            closed_today = []
+            # Today's result, which the Iron Guard reads, is MT5's own: every trade deal made today
+            # (opens, closes, close-bys, reversals) summed as MT5 records it, the same total as its
+            # History for today and the balance's move (Mulla, 2026-12-10: "pull the history from
+            # MT5 ... and just sum it all up"). Nothing is computed or shared out here.
+            todays = sorted((d for d in deals if d.type in tt and day_start <= int(d.time) - off <= now + 120),
+                            key=lambda d: int(d.time))
+            closing = (mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_OUT_BY, mt5.DEAL_ENTRY_INOUT)
+            running = 0.0
+            for d in todays:
+                value = round(cost(d), 2)
+                running = round(running + value, 2)
+                at = int(d.time) - off
+                # Each closing deal is one result in MT5's History: wins, losses and the streak.
+                if int(d.entry) in closing:
+                    closed_count_today += 1
+                    if value > 0.005:
+                        wins_today += 1
+                        consecutive_losses = 0
+                    elif value < -0.005:
+                        losses_today += 1
+                        last_loss_utc = at
+                        consecutive_losses += 1
+                intraday_points.append({"time_utc": at, "cum_pnl": running, "trade_pnl": value})
+            realized_today = running
+
+            # Positions held over midnight, for the account's value at midnight (display only).
             for pid, grp in pos_groups.items():
                 outs = [d for d in grp if int(d.entry) in (mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_OUT_BY) and float(d.volume) > 0]
                 today_outs = [d for d in outs if day_start <= int(d.time) - off <= now + 120]
                 if not today_outs:
                     continue
-                close_utc = max(int(d.time) for d in today_outs) - off
                 ins = [d for d in grp if int(d.entry) == mt5.DEAL_ENTRY_IN]
                 if not ins:  # opened before the week the desk reads
-                    # Only for the midnight figure: a failed read must never stop the day's result,
-                    # which the Iron Guard reads.
                     try:
                         ins = [d for d in (mt5.history_deals_get(position=pid) or ()) if int(d.entry) == mt5.DEAL_ENTRY_IN]
                     except Exception:
@@ -457,28 +475,7 @@ class Bridge:
                     carried_known = False
                 elif int(entry.time) - off < day_start:
                     # Only what was still open at midnight: closes from midnight on.
-                    carried.extend((str(entry.symbol), int(entry.type), float(d.volume), float(entry.price))
-                                   for d in outs if int(d.time) - off >= day_start)
-                opened = sum(float(d.volume) for d in ins)
-                closed = sum(float(d.volume) for d in today_outs)
-                share = min(closed / opened, 1.0) if opened > 0 else 0.0
-                net = sum(cost(d) for d in today_outs) + share * sum(cost(d) for d in ins)
-                closed_today.append((close_utc, round(net, 2)))
-
-            closed_today.sort(key=lambda x: x[0])
-            running = 0.0
-            for close_utc, net in closed_today:
-                running = round(running + net, 2)
-                closed_count_today += 1
-                if net > 0.005:
-                    wins_today += 1
-                    consecutive_losses = 0
-                elif net < -0.005:
-                    losses_today += 1
-                    last_loss_utc = close_utc
-                    consecutive_losses += 1
-                intraday_points.append({"time_utc": close_utc, "cum_pnl": running, "trade_pnl": net})
-            realized_today = running
+                    carried.extend((str(entry.symbol), int(entry.type), float(d.volume), float(entry.price)) for d in today_outs)
 
         start_balance = round(float(acct.balance) - realized_today - moved_cash_today, 2)
         floating_at_start = None

@@ -296,7 +296,8 @@ class DeskDayTests(unittest.TestCase):
 
     def test_carried_positions_are_marked_to_the_close_before_midnight(self):
         a = self.account()
-        # Realized: position 2, 20.00 - 0.35 - 0.35 = 19.30. Moved: +500.
+        # Realized, MT5's deals made today: position 2's close 20.00 - 0.35, and position 3's
+        # opening commission -0.35 (its entry yesterday stays in yesterday): 19.30. Moved: +500.
         self.assertEqual((a["realized_today"], a["moved_cash_today"]), (19.3, 500.0))
         # At the 3,700.00 close before midnight: the open buy (3700 - 3690) x 0.10 x 100 = +100.00,
         # the sell closed today (3710 - 3700) x 0.05 x 100 = +50.00; the buy opened today does not count.
@@ -323,18 +324,16 @@ class DeskDayTests(unittest.TestCase):
         mt5.history_deals_get = lambda *a, **k: boom() if "position" in k else [
             x for x in self.deals if x.time >= self.day_start - 7 * 86400]
         a = self.account()
-        # With the entry outside the week read, its $0.35 commission is not in the sum: 20 - 0.35.
-        self.assertEqual(a["realized_today"], 19.65)
+        # Today's deals are the same whatever happened to the old entry: 19.30.
+        self.assertEqual(a["realized_today"], 19.3)
         self.assertIsNone(a["floating_at_start"])
 
-    # The day's result, which the Iron Guard reads (Mulla, 2026-12-10: only what is closed, and a
-    # closed position belongs to the day it closed, whenever it opened). A position closed in parts
-    # counts each part on the day that part closed, with its share of the opening costs.
+    # The day's result, which the Iron Guard reads, is exactly MT5's (Mulla, 2026-12-10: "pull the
+    # history from MT5, check for yesterday and just sum it all up"): every trade deal made today.
 
     def test_a_part_closed_yesterday_stays_out_of_today(self):
         # Mulla's example: a buy of 0.10 opened yesterday ($0.70 commission), half closed yesterday
-        # for +$100, the rest closed today for -$80. Today: -80 - 0.35 (this close's commission)
-        # - 0.35 (half the opening commission) = -80.70, not +100 - 80 - 1.40 = +18.60.
+        # for +$100, the rest closed today for -$80 ($0.35 commission). Today's deal: -80.35.
         d = self.day_start
         self.positions = ()
         self.deals = [
@@ -346,27 +345,41 @@ class DeskDayTests(unittest.TestCase):
                commission=-0.35, swap=0.0, fee=0.0, symbol="XAUUSD247"),
         ]
         a = self.account()
-        self.assertEqual(a["realized_today"], -80.7)
+        self.assertEqual(a["realized_today"], -80.35)
         self.assertEqual((a["closed_count_today"], a["losses_today"], a["wins_today"]), (1, 1, 0))
         self.assertEqual(a["last_loss_utc"], d + 600)
 
-    def test_a_part_closed_today_of_a_position_still_open_counts_today(self):
-        # 0.10 opened yesterday ($0.70 commission); 0.04 of it closed today for +$10 ($0.28
-        # commission), the rest still open. Today: 10 - 0.28 - 0.70 x 0.4 = 9.44.
+    def test_a_netting_reversal_counts_its_loss_today(self):
+        # A netting account: a buy from yesterday reversed today by one deal that closes it for
+        # -$500 ($1.40 commission), then the new sell closed later ($1.40 commission).
         d = self.day_start
         self.positions = ()
         self.deals = [
-            NS(position_id=8, type=0, entry=0, volume=0.10, price=3700.0, time=d - 5_000, profit=0.0,
-               commission=-0.70, swap=0.0, fee=0.0, symbol="XAUUSD247"),
-            NS(position_id=8, type=1, entry=1, volume=0.04, price=3725.0, time=d + 300, profit=10.0,
-               commission=-0.28, swap=0.0, fee=0.0, symbol="XAUUSD247"),
+            NS(position_id=9, type=0, entry=0, volume=1.0, price=3700.0, time=d - 3_000, profit=0.0,
+               commission=-1.40, swap=0.0, fee=0.0, symbol="XAUUSD247"),
+            NS(position_id=9, type=1, entry=2, volume=2.0, price=3695.0, time=d + 600, profit=-500.0,
+               commission=-1.40, swap=0.0, fee=0.0, symbol="XAUUSD247"),
+            NS(position_id=9, type=0, entry=1, volume=1.0, price=3695.0, time=d + 1_200, profit=0.0,
+               commission=-1.40, swap=0.0, fee=0.0, symbol="XAUUSD247"),
         ]
-        self.assertEqual(self.account()["realized_today"], 9.44)
+        a = self.account()
+        # Today's deals: -500 - 1.40 and -1.40 = -502.80; two closing deals, both losses.
+        self.assertEqual(a["realized_today"], -502.8)
+        self.assertEqual((a["closed_count_today"], a["losses_today"], a["consecutive_losses"]), (2, 2, 2))
 
-    def test_a_position_opened_yesterday_and_closed_today_counts_whole_today(self):
-        # Position 2 of the base case: opened before midnight, closed today for +$20, $0.35
-        # commission each way: all of it today, 19.30, whenever it opened.
-        self.assertEqual(self.account()["realized_today"], 19.3)
+    def test_a_close_exactly_at_midnight_is_today_and_a_second_before_is_not(self):
+        d = self.day_start
+        self.positions = ()
+        self.deals = [
+            NS(position_id=4, type=1, entry=1, volume=0.05, price=3700.0, time=d - 1, profit=-30.0,
+               commission=0.0, swap=0.0, fee=0.0, symbol="XAUUSD247"),
+            NS(position_id=5, type=1, entry=1, volume=0.05, price=3700.0, time=d, profit=12.0,
+               commission=0.0, swap=-0.5, fee=0.0, symbol="XAUUSD247"),
+        ]
+        a = self.account()
+        # Only the second, with its swap: 12.00 - 0.50.
+        self.assertEqual(a["realized_today"], 11.5)
+        self.assertEqual(a["closed_count_today"], 1)
 
     def test_the_broker_stop_out_mode_is_reported(self):
         for mode, pct in ((0, True), (1, False)):
@@ -396,8 +409,9 @@ class DeskDayTests(unittest.TestCase):
         self.deals = [x for x in self.deals if x.position_id not in (1, 2)]
         a = self.account()
         self.assertEqual(a["floating_at_start"], 0.0)
-        # 10,000 less today's $500 deposit: 9,500 at midnight, nothing closed, nothing carried.
-        self.assertEqual(a["start_equity"], 9_500.0)
+        # Nothing carried. Today's only trade deal is position 3's opening commission (-0.35), so
+        # midnight was 10,000 + 0.35 - 500 (today's deposit) = 9,500.35.
+        self.assertEqual(a["start_equity"], 9_500.35)
 
     # Review of 1fc0797.
 

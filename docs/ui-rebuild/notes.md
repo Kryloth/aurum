@@ -668,10 +668,12 @@ Plan: `phase-5-plan.md`. Built by Eurielle part by part, a fresh review after ea
 
 ### Things to know
 
-- **Iron Guard input, fixed here with Mulla's yes (2026-12-10):** `realized_today` used to add
-  every deal of a position closed today, so a part closed before midnight (and its profit) counted
-  today too. Now only closes made today count, each with its share of the opening costs by
-  volume: a closed position belongs to the day it closed, whenever it opened. The live app
-  (`gold-mcp`, a817b51) still has the old sum until this branch is merged.
+- **Iron Guard input, fixed here with Mulla's yes (2026-12-10):** `realized_today` is now exactly
+  MT5's: every trade deal made since the day's start (opens, closes, close-bys, netting reversals),
+  summed as MT5 records it, the same total as its History for the day and the balance's move.
+  Mulla's rule: "we should not calculate anything on our own, and if we do calculate it should be
+  based on MT5 data". Each closing deal is one result for wins, losses and the streak. It used to
+  add every deal of a position whose last close was today, so a part closed before midnight counted
+  today too. The live app (`gold-mcp`, a817b51) still has the old sum until this branch is merged.
 - Non-USD account figures ("2,542.10 EUR") are wider than a 76 px account cell and will clip.
 - The Open cell names its count in the label ("Open 3") so the floating total fits under it.
