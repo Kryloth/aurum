@@ -96,31 +96,69 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 // Pop-overs and Esc
 // =============================================================================================
 
-fn open_popover_id() -> Id {
-    Id::new("aurum.open_popover")
+fn open_popovers_id() -> Id {
+    Id::new("aurum.open_popovers")
 }
 
-/// The id of the open pop-over, if any. At most one is open at a time.
+fn popover_rects_id() -> Id {
+    Id::new("aurum.popover_rects")
+}
+
+fn popover_parent_id() -> Id {
+    Id::new("aurum.popover_parent")
+}
+
+/// The open pop-overs, outermost first: one, or a pop-over and those opened from inside it.
+pub fn open_popovers(ctx: &egui::Context) -> Vec<String> {
+    ctx.data(|d| d.get_temp::<Vec<String>>(open_popovers_id())).unwrap_or_default()
+}
+
+fn set_open_popovers(ctx: &egui::Context, ids: Vec<String>) {
+    ctx.data_mut(|d| d.insert_temp(open_popovers_id(), ids));
+}
+
+/// The innermost open pop-over, if any.
+#[cfg(test)]
 pub fn open_popover(ctx: &egui::Context) -> Option<String> {
-    ctx.data(|d| d.get_temp::<Option<String>>(open_popover_id()).flatten())
+    open_popovers(ctx).pop()
 }
 
+/// Opens `id` alone, or closes every pop-over.
 pub fn set_open_popover(ctx: &egui::Context, id: Option<&str>) {
-    ctx.data_mut(|d| d.insert_temp(open_popover_id(), id.map(str::to_string)));
+    set_open_popovers(ctx, id.map(|i| vec![i.to_string()]).unwrap_or_default());
 }
 
+/// Where pop-over `id` was last drawn.
+pub fn popover_rect(ctx: &egui::Context, id: &str) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<std::collections::HashMap<String, Rect>>(popover_rects_id())).and_then(|m| m.get(id).copied())
+}
+
+/// Opens or closes `id`. Called while a pop-over's content is drawn (a chip inside "More"), it
+/// opens `id` on top of that pop-over, which stays open; otherwise `id` replaces whatever was open.
+/// Closing a pop-over closes the ones opened from inside it.
 pub fn toggle_popover(ctx: &egui::Context, id: &str) {
-    let next = if open_popover(ctx).as_deref() == Some(id) { None } else { Some(id) };
-    set_open_popover(ctx, next);
+    let mut open = open_popovers(ctx);
+    if let Some(at) = open.iter().position(|o| o == id) {
+        open.truncate(at);
+    } else {
+        let parent = ctx.data(|d| d.get_temp::<Option<String>>(popover_parent_id())).flatten();
+        match parent.and_then(|p| open.iter().position(|o| *o == p)) {
+            Some(at) => open.truncate(at + 1),
+            None => open.clear(),
+        }
+        open.push(id.to_string());
+    }
+    set_open_popovers(ctx, open);
 }
 
 /// Shows pop-over `id` if it is open: a floating card anchored under `anchor` (it never pushes
-/// content). A press outside it and outside the anchor closes it; Esc closes it through
-/// `handle_escape`.
+/// content). A press outside it, its anchor and any pop-over opened from inside it closes it (and
+/// those); Esc closes the innermost through `handle_escape`.
 pub fn popover(ctx: &egui::Context, id: &str, anchor: Rect, width: f32, add: impl FnOnce(&mut Ui)) {
-    if open_popover(ctx).as_deref() != Some(id) {
-        return;
-    }
+    let open = open_popovers(ctx);
+    let Some(at) = open.iter().position(|o| o == id) else { return };
+    let outer = ctx.data(|d| d.get_temp::<Option<String>>(popover_parent_id())).flatten();
+    ctx.data_mut(|d| d.insert_temp(popover_parent_id(), Some(id.to_string())));
     let area = egui::Area::new(Id::new(("aurum.popover", id)))
         .order(Order::Foreground)
         .fixed_pos(anchor.left_bottom() + Vec2::new(0.0, theme::SPACE_XS))
@@ -136,14 +174,26 @@ pub fn popover(ctx: &egui::Context, id: &str, anchor: Rect, width: f32, add: imp
                     add(ui)
                 });
         });
+    ctx.data_mut(|d| d.insert_temp(popover_parent_id(), outer));
+    let rect = area.response.rect;
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::HashMap<String, Rect>>(popover_rects_id())
+            .insert(id.to_string(), rect)
+    });
+    // Pop-overs opened from inside this one count as inside it.
+    let children: Vec<Rect> = open[at + 1..].iter().filter_map(|c| popover_rect(ctx, c)).collect();
     let pressed_outside = ctx.input(|i| {
         i.pointer.any_pressed()
             && i.pointer
                 .interact_pos()
-                .is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p))
+                .is_some_and(|p| !rect.contains(p) && !anchor.contains(p) && !children.iter().any(|c| c.contains(p)))
     });
     if pressed_outside {
-        set_open_popover(ctx, None);
+        let mut now = open_popovers(ctx);
+        if let Some(at) = now.iter().position(|o| o == id) {
+            now.truncate(at);
+            set_open_popovers(ctx, now);
+        }
     }
 }
 
@@ -164,8 +214,9 @@ pub fn handle_escape(ctx: &egui::Context) -> Escape {
         return Escape::NotPressed;
     }
     let consumed = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    if open_popover(ctx).is_some() {
-        set_open_popover(ctx, None);
+    let mut open = open_popovers(ctx);
+    if open.pop().is_some() {
+        set_open_popovers(ctx, open);
         consumed();
         Escape::ClosedPopover
     } else if ctx.memory(|m| m.any_popup_open()) {
@@ -651,6 +702,59 @@ mod tests {
             h.press_key(egui::Key::Escape, |ui| outcomes.push(handle_escape(ui.ctx())));
         }
         assert_eq!(outcomes, vec![Escape::ClosedPopover, Escape::Unhandled]);
+    }
+
+    /// The "More" pop-over holds a chip that opens another pop-over: a press inside the child
+    /// keeps both open (Phase 1 review), a press outside both closes both, and Esc closes the child
+    /// first.
+    #[test]
+    fn a_popover_opened_inside_another_keeps_its_parent_open() {
+        let mut h = Harness::new(Vec2::new(800.0, 600.0));
+        let anchor = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(80.0, 20.0));
+        fn draw(ui: &mut Ui, anchor: Rect) -> Rect {
+            let mut chip = Rect::NOTHING;
+            popover(ui.ctx(), "more", anchor, 200.0, |ui| {
+                let r = ui.button("Spread");
+                if r.clicked() {
+                    toggle_popover(ui.ctx(), "spread");
+                }
+                chip = r.rect;
+                popover(ui.ctx(), "spread", r.rect, 220.0, |ui| {
+                    ui.label("The spread is normal right now.");
+                    ui.add_space(60.0);
+                });
+            });
+            chip
+        }
+        set_open_popover(&h.ctx, Some("more"));
+        h.frame(|ui| {
+            draw(ui, anchor);
+        });
+        h.click_after(|ui| draw(ui, anchor).center());
+        assert_eq!(open_popovers(&h.ctx), ["more", "spread"]);
+
+        // Inside the child, below its text: both stay.
+        let child = popover_rect(&h.ctx, "spread").expect("the child was drawn");
+        h.click_after(|ui| {
+            draw(ui, anchor);
+            child.center_bottom() - Vec2::new(0.0, 20.0)
+        });
+        assert_eq!(open_popovers(&h.ctx), ["more", "spread"]);
+
+        // Esc closes the child only.
+        h.press_key(egui::Key::Escape, |ui| {
+            handle_escape(ui.ctx());
+            draw(ui, anchor);
+        });
+        assert_eq!(open_popovers(&h.ctx), ["more"]);
+
+        // Opened again, a press outside both closes both.
+        h.click_after(|ui| draw(ui, anchor).center());
+        h.click_after(|ui| {
+            draw(ui, anchor);
+            Pos2::new(780.0, 580.0)
+        });
+        assert!(open_popovers(&h.ctx).is_empty());
     }
 
     #[test]
