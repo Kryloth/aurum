@@ -193,9 +193,10 @@ file and line (try once, then revert).
 - Axis tags (`src/ui/chart/labels.rs`, test module): for 1,000 seeded sets (a small LCG in the
   test, no crate) of 1-12 `AxisTag`s with random `y` in an axis 200-900 px tall, weights drawn from
   `WEIGHT_TAG`, `WEIGHT_PRICE`, `WEIGHT_HELD`, `WEIGHT_POINTER`, and some two-line tags:
-  `resolve_axis` returns rects where every pair is at least 0.999 px apart vertically (`stack`
-  merges blocks with a `1e-3` slack), and when the tags' heights plus a 1 px gap between each
-  pair fit the axis, every rect lies inside it.
+  when the tags' heights plus a 1 px gap between each pair fit the axis, `resolve_axis` returns
+  rects at least 0.999 px apart vertically (`stack` merges blocks with a `1e-3` slack), every one
+  inside the axis. (Corrected while building: tags that do not fit are clamped onto the axis by
+  `tag_rect` and must overlap, so that case is left out; at least 800 of the 1,000 cases fit.)
 - Dashes (`src/ui/chart/overlays/draw.rs`, test module): for 1,000 seeded `(from, to, dash, gap)`
   including `dash` below 1, `dashes` returns no segment shorter than `MIN_DASH_PX` (2.0) and none
   outside `from..to`.
