@@ -15,6 +15,7 @@
 use crate::config::UiState;
 use crate::engine::{Engine, LiveSnapshot};
 use crate::model::Dollars;
+use crate::ui::account::{self, ACCOUNT_POPOVERS};
 use crate::ui::chart::{self, ChartState, OrderPreview};
 use crate::ui::cockpit::{self, CockpitState, DeskTab};
 use crate::ui::release_desk::{self, DeskAction, DeskState};
@@ -192,7 +193,7 @@ impl Shell {
     fn right_panel(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let w = ui.available_width();
-        slot(ui, "panel.account", Vec2::new(w, theme::ACCOUNT_STRIP_H), |ui| account_strip(ui, snap));
+        slot(ui, "panel.account", Vec2::new(w, theme::ACCOUNT_STRIP_H), |ui| account::account_strip(ui, snap, &mut self.dock_tab));
         slot(ui, "panel.tabs", Vec2::new(w, theme::TAB_BAR_H), |ui| tab_bar(ui, &mut self.cockpit.tab));
         let body_h = ui.available_height();
         slot(ui, "panel.body", Vec2::new(w, body_h), |ui| {
@@ -367,108 +368,6 @@ fn tab_bar(ui: &mut egui::Ui, active: &mut DeskTab) {
         }
     }
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
-}
-
-// ---------------------------------------------------------------------------------------------
-// Account strip (Phase 5 gives each cell its full pop-over, B1.8a-e)
-// ---------------------------------------------------------------------------------------------
-
-/// Pop-over ids of the account strip cells, in order.
-pub const ACCOUNT_POPOVERS: [&str; 5] = ["balance", "equity", "margin", "today", "open"];
-
-fn account_strip(ui: &mut egui::Ui, snap: &LiveSnapshot) {
-    let rect = ui.max_rect();
-    let acct = snap.desk.as_ref().and_then(|d| d.account.as_ref());
-    let desk = snap.desk.as_ref();
-    let money = |f: fn(&crate::model::AccountInfo) -> f64| acct.map(|a| theme::fmt_money(f(a))).unwrap_or_else(|| theme::PLACEHOLDER.into());
-    let positions = desk.map(|d| d.positions.len()).unwrap_or(0);
-    let floating = acct.map(|a| a.floating);
-    let sign_color = |v: Option<f64>| match v {
-        Some(v) if v > 0.0 => theme::UP,
-        Some(v) if v < 0.0 => theme::DOWN,
-        _ => theme::TEXT,
-    };
-    let cells: [(&str, String, egui::Color32); 5] = [
-        ("Balance", money(|a| a.balance), theme::TEXT),
-        ("Equity", money(|a| a.equity), theme::TEXT),
-        ("Free margin", money(|a| a.margin_free), theme::TEXT),
-        (
-            "Today P/L",
-            acct.map(|a| theme::fmt_signed_money(a.realized_today)).unwrap_or_else(|| theme::PLACEHOLDER.into()),
-            sign_color(acct.map(|a| a.realized_today)),
-        ),
-        (
-            "Open",
-            match (desk, floating) {
-                (Some(_), Some(f)) => format!("{positions} · {}", theme::fmt_signed_money(f)),
-                _ => theme::PLACEHOLDER.into(),
-            },
-            sign_color(floating),
-        ),
-    ];
-    let cell_w = rect.width() / cells.len() as f32;
-    ui.spacing_mut().item_spacing.x = 0.0;
-    ui.horizontal(|ui| {
-        for ((label, value, color), id) in cells.into_iter().zip(ACCOUNT_POPOVERS) {
-            let resp = slot(ui, &format!("panel.account.{id}"), Vec2::new(cell_w, rect.height()), |ui| {
-                widgets::stat_cell(ui, Vec2::new(cell_w, rect.height()), label, &value, color)
-            });
-            if resp.clicked() {
-                widgets::toggle_popover(ui.ctx(), id);
-            }
-            widgets::popover(ui.ctx(), id, resp.rect, 240.0, |ui| account_popover(ui, id, snap));
-        }
-    });
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
-}
-
-/// The facts `AccountInfo` already holds, behind each account cell.
-fn account_popover(ui: &mut egui::Ui, id: &str, snap: &LiveSnapshot) {
-    let Some(a) = snap.desk.as_ref().and_then(|d| d.account.as_ref()) else {
-        ui.label(RichText::new("No account data yet.").color(theme::TEXT_MUTED));
-        return;
-    };
-    let pct = |v: Option<f64>| v.map(|v| format!("{v:.1}%")).unwrap_or_else(|| theme::PLACEHOLDER.into());
-    let rows: Vec<(&str, String)> = match id {
-        "balance" => vec![
-            ("Balance", theme::fmt_money(a.balance)),
-            ("Start of day", theme::fmt_money(a.start_balance)),
-            ("Deposits and withdrawals today", theme::fmt_signed_money(a.moved_cash_today)),
-        ],
-        "equity" => vec![
-            ("Equity", theme::fmt_money(a.equity)),
-            ("Floating", theme::fmt_signed_money(a.floating)),
-            ("Balance", theme::fmt_money(a.balance)),
-        ],
-        "margin" => vec![
-            ("Free margin", theme::fmt_money(a.margin_free)),
-            ("Used margin", theme::fmt_money(a.margin_used)),
-            ("Margin level", pct(a.margin_level)),
-            ("Stop out at", format!("{:.0}%", a.stop_out)),
-        ],
-        "today" => vec![
-            ("Closed today", theme::fmt_signed_money(a.realized_today)),
-            ("Today", pct(a.today_pct)),
-            ("Trades", format!("{} ({} won, {} lost)", a.closed_count_today, a.wins_today, a.losses_today)),
-        ],
-        _ => {
-            let desk = snap.desk.as_ref();
-            vec![
-                ("Positions", desk.map(|d| d.positions.len()).unwrap_or(0).to_string()),
-                ("Pending orders", desk.map(|d| d.orders.len()).unwrap_or(0).to_string()),
-                ("Floating", theme::fmt_signed_money(a.floating)),
-            ]
-        }
-    };
-    egui::Grid::new(("account_popover", id)).num_columns(2).spacing([theme::SPACE_M, 6.0]).show(ui, |ui| {
-        for (k, v) in rows {
-            ui.label(RichText::new(k).color(theme::TEXT_SECONDARY));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(v).font(theme::font_numbers(theme::FONT_BODY)));
-            });
-            ui.end_row();
-        }
-    });
 }
 
 // ---------------------------------------------------------------------------------------------

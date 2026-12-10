@@ -306,6 +306,14 @@ class DeskDayTests(unittest.TestCase):
         self.assertEqual(a["today_pct"], 0.2)
         # Unchanged: the balance at the start of the day.
         self.assertEqual(a["start_balance"], 9480.7)
+        # The fake account reports no stop-out mode: unknown, not guessed.
+        self.assertIsNone(a["stop_mode_pct"])
+
+    def test_the_broker_stop_out_mode_is_reported(self):
+        for mode, pct in ((0, True), (1, False)):
+            info = mt5.account_info()
+            mt5.account_info = lambda info=info, mode=mode: NS(**{**vars(info), "margin_so_mode": mode})
+            self.assertIs(self.account()["stop_mode_pct"], pct)
 
     def test_an_entry_older_than_the_week_read_is_looked_up_by_position(self):
         # Position 2's entry deal falls outside the 7-day window the desk reads.

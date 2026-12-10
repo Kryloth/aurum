@@ -443,6 +443,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         floating_at_start: Some(12.40),
         start_equity: Some(2_512.40),
         today_pct: Some(realized / 2_512.40 * 100.0),
+        stop_mode_pct: Some(true),
         closed_count_today: 4,
         wins_today: 2,
         losses_today: 2,

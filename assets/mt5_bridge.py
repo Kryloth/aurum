@@ -483,6 +483,8 @@ class Bridge:
             "margin_used": round(float(acct.margin), 2),
             "margin_level": round(float(acct.margin_level), 1) if acct.margin_level else None,
             "margin_call": float(acct.margin_so_call),
+            # ACCOUNT_STOPOUT_MODE_PERCENT is 0: the call and stop-out levels are percents.
+            "stop_mode_pct": (int(acct.margin_so_mode) == 0) if getattr(acct, "margin_so_mode", None) is not None else None,
             "stop_out": float(acct.margin_so_so),
             "realized_today": round(realized_today, 2),
             "moved_cash_today": round(moved_cash_today, 2),

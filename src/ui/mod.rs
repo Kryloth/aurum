@@ -1,3 +1,4 @@
+pub mod account;
 pub mod chart;
 pub mod cockpit;
 pub mod fonts;

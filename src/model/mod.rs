@@ -112,6 +112,9 @@ pub struct AccountInfo {
     pub start_equity: Option<f64>,
     /// Today against `start_equity`, or against `start_balance` when that is unknown.
     pub today_pct: Option<f64>,
+    /// The broker sets margin call and stop-out as margin-level percents (`None`: not reported).
+    #[serde(default)]
+    pub stop_mode_pct: Option<bool>,
     pub closed_count_today: i32,
     pub wins_today: i32,
     pub losses_today: i32,
