@@ -265,13 +265,13 @@ class Bridge:
         self._profit_cache[key] = got
         return got
 
-    def _price_at_midnight(self, day_start_utc: int) -> float | None:
-        """The last M1 close before `day_start_utc` (cached per day): what carried positions are
-        marked to for the account's value at midnight. A read, never an order."""
-        key = (self.symbol, day_start_utc)
+    def _price_at_midnight(self, symbol: str, day_start_utc: int) -> float | None:
+        """`symbol`'s last M1 close before `day_start_utc` (cached per symbol and day): what carried
+        positions are marked to for the account's value at midnight. A read, never an order."""
+        key = (symbol, day_start_utc)
         if key in self._midnight:
             return self._midnight[key]
-        bars = mt5.copy_rates_from(self.symbol, mt5.TIMEFRAME_M1, srv_dt(day_start_utc + self.server_offset - 1), 1)
+        bars = mt5.copy_rates_from(symbol, mt5.TIMEFRAME_M1, srv_dt(day_start_utc + self.server_offset - 1), 1)
         if bars is None or not len(bars):
             return None
         price = float(bars[-1]["close"])
@@ -392,9 +392,11 @@ class Bridge:
         intraday_points = []
         last_loss_utc = 0
         consecutive_losses = 0
-        # Positions that were open at midnight, as (deal or position type, volume, entry price):
-        # what the account held then, marked to the close before midnight below (B1.8d).
+        # Positions that were open at midnight, as (symbol, deal or position type, volume, entry
+        # price): what the account held then, marked to each symbol's close before midnight below
+        # (B1.8d). `carried_known` turns false when a position's entry cannot be read.
         carried = []
+        carried_known = True
 
         if day_start > 0:
             now = int(time.time())
@@ -422,8 +424,12 @@ class Bridge:
                 if not ins:  # opened before the week the desk reads
                     ins = [d for d in (mt5.history_deals_get(position=pid) or ()) if int(d.entry) == mt5.DEAL_ENTRY_IN]
                 entry = min(ins, key=lambda d: int(d.time), default=None)
-                if entry is not None and int(entry.time) - off < day_start:
-                    carried.extend((int(entry.type), float(d.volume), float(entry.price)) for d in outs)
+                if entry is None:
+                    carried_known = False
+                elif int(entry.time) - off < day_start:
+                    # Only what was still open at midnight: closes from midnight on.
+                    carried.extend((str(entry.symbol), int(entry.type), float(d.volume), float(entry.price))
+                                   for d in outs if int(d.time) - off >= day_start)
                 net = sum(float(d.profit) + float(d.commission) + float(d.swap) + float(getattr(d, "fee", 0.0) or 0.0) for d in grp)
                 closed_today.append((close_utc, round(net, 2)))
 
@@ -445,13 +451,13 @@ class Bridge:
         start_balance = round(float(acct.balance) - realized_today - moved_cash_today, 2)
         floating_at_start = None
         if day_start > 0:
-            carried.extend((int(p.type), float(p.volume), float(p.price_open)) for p in positions_raw
+            carried.extend((str(p.symbol), int(p.type), float(p.volume), float(p.price_open)) for p in positions_raw
                            if int(p.time) - off < day_start)
-            floating_at_start = 0.0
-            mark = self._price_at_midnight(day_start) if carried else None
-            for kind, volume, opened_at in carried:
+            floating_at_start = 0.0 if carried_known else None
+            for symbol, kind, volume, opened_at in carried if carried_known else ():
                 action = mt5.ORDER_TYPE_SELL if kind == 1 else mt5.ORDER_TYPE_BUY
-                value = mt5.order_calc_profit(action, self.symbol, volume, opened_at, mark) if mark is not None else None
+                mark = self._price_at_midnight(symbol, day_start)
+                value = mt5.order_calc_profit(action, symbol, volume, opened_at, mark) if mark is not None else None
                 if value is None:
                     floating_at_start = None
                     break

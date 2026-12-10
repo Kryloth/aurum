@@ -274,7 +274,7 @@ class DeskDayTests(unittest.TestCase):
                       deal(2, 0, 1, 0.05, 3706.0, d + 600, profit=20.0), deal(3, 0, 0, 0.05, 3705.0, d + 900),
                       NS(position_id=0, type=2, entry=0, volume=0.0, price=0.0, time=d + 1200, profit=500.0,
                          commission=0.0, swap=0.0, fee=0.0, symbol="")]
-        self.closes = [{"close": self.MIDNIGHT_CLOSE}]
+        self.closes = {"XAUUSD247": [{"close": self.MIDNIGHT_CLOSE}], "EURUSD": [{"close": 1.08}]}
         mt5.terminal_info = lambda: NS(trade_allowed=True)
         mt5.account_info = lambda: NS(login=1, server="Demo", currency="USD", trade_allowed=True, balance=10_000.0,
                                       equity=10_120.0, profit=120.0, margin_free=9_000.0, margin=1_120.0,
@@ -282,7 +282,7 @@ class DeskDayTests(unittest.TestCase):
         mt5.positions_get = lambda **k: self.positions
         mt5.orders_get = lambda **k: ()
         mt5.history_deals_get = lambda *a, **k: [x for x in self.deals if k.get("position") in (None, x.position_id)]
-        mt5.copy_rates_from = lambda symbol, tf, when, count: self.closes
+        mt5.copy_rates_from = lambda symbol, tf, when, count: (self.closes or {}).get(symbol)
         mt5.symbol_info = lambda s: NS(point=0.01, trade_contract_size=100.0, digits=2, trade_tick_size=0.01,
                                        volume_step=0.01, volume_min=0.01, volume_max=100.0, trade_stops_level=0)
         mt5.symbol_info_tick = lambda s: NS(bid=3773.46, ask=3773.6, time=int(clock.time()))
@@ -331,6 +331,43 @@ class DeskDayTests(unittest.TestCase):
         self.assertEqual(a["floating_at_start"], 0.0)
         # 10,000 less today's $500 deposit: 9,500 at midnight, nothing closed, nothing carried.
         self.assertEqual(a["start_equity"], 9_500.0)
+
+    # Review of 1fc0797.
+
+    def test_each_carried_symbol_is_marked_to_its_own_close(self):
+        # A EURUSD buy of 0.10 at 1.07 held over midnight, at that symbol's 1.08 close:
+        # (1.08 - 1.07) x 0.10 x 100 = 0.10 in the fake terminal, not 0.10 lots of gold at 3,700.
+        eur = Row(ticket=5, symbol="EURUSD", type=0, volume=0.10, price_open=1.07, sl=0.0, tp=0.0, profit=0.0,
+                  swap=0.0, time=self.day_start - 600, reason=0, magic=0, comment="")
+        self.positions = self.positions + (eur,)
+        self.assertEqual(self.account()["floating_at_start"], 150.1)
+
+    def test_a_part_closed_before_midnight_was_not_held_at_midnight(self):
+        # Position 2 sold 0.05; 0.02 of it closed before midnight, 0.03 today. Only 0.03 was held
+        # at midnight: (3710 - 3700) x 0.03 x 100 = 30, so 100 + 30 = 130.
+        d = self.day_start
+        self.deals[2] = NS(**{**vars(self.deals[2]), "volume": 0.03})
+        self.deals.append(NS(position_id=2, type=0, entry=1, volume=0.02, price=3712.0, time=d - 1800, profit=0.0,
+                             commission=0.0, swap=0.0, fee=0.0, symbol="XAUUSD247"))
+        self.assertEqual(self.account()["floating_at_start"], 130.0)
+
+    def test_a_carried_position_whose_entry_cannot_be_read_makes_the_figure_unknown(self):
+        # Position 2's entry is older than the week read and the lookup by position fails.
+        self.deals[1] = NS(**{**vars(self.deals[1]), "time": self.day_start - 10 * 86400})
+        mt5.history_deals_get = lambda *a, **k: None if "position" in k else [
+            x for x in self.deals if x.time >= self.day_start - 7 * 86400]
+        a = self.account()
+        self.assertIsNone(a["floating_at_start"])
+        self.assertIsNone(a["start_equity"])
+
+    def test_the_percent_is_against_the_value_at_midnight(self):
+        # A $1,000 account: midnight value 1,000 - 19.30 - 500 + 150 = 630.70, today 19.30 / 630.70 =
+        # 3.06% (against the 480.70 start balance it would be 4.01%).
+        mt5.account_info = lambda: NS(login=1, server="Demo", currency="USD", trade_allowed=True, balance=1_000.0,
+                                      equity=1_120.0, profit=120.0, margin_free=900.0, margin=220.0,
+                                      margin_level=509.1, margin_so_call=100.0, margin_so_so=50.0)
+        a = self.account()
+        self.assertEqual((a["start_equity"], a["today_pct"]), (630.7, 3.06))
 
 
 if __name__ == "__main__":
