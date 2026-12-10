@@ -154,6 +154,7 @@ impl Shell {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::BG_BASE))
             .show(ctx, |ui| self.chart_column(ui, engine, &snap));
+        widgets::close_undrawn_popovers(ctx);
 
         if let Some(state) = self.saver.poll(self.ui_state(), ctx.input(|i| i.time)) {
             save_ui_state(engine, &state);

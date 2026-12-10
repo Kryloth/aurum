@@ -171,7 +171,7 @@ fn price(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) {
             ui.vertical(|ui| {
                 ui.add_space(6.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(theme::fmt_price(tick.bid)).font(theme::font_numbers(theme::FONT_PRICE)).color(theme::TEXT))
+                ui.label(RichText::new(format!("${}", theme::fmt_price(tick.bid))).font(theme::font_numbers(theme::FONT_PRICE)).color(theme::TEXT))
                     .on_hover_text("Gold price in US dollars per ounce, from your MetaTrader 5 broker");
                 ui.label(RichText::new(format!("Ask {}", theme::fmt_price(tick.ask))).font(theme::font_numbers(theme::FONT_SMALL)).color(theme::TEXT_SECONDARY));
             });
@@ -181,7 +181,7 @@ fn price(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) {
             ui.vertical(|ui| {
                 ui.add_space(6.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let shown = last_close.map(theme::fmt_price).unwrap_or_else(|| theme::PLACEHOLDER.into());
+                let shown = last_close.map(|p| format!("${}", theme::fmt_price(p))).unwrap_or_else(|| theme::PLACEHOLDER.into());
                 ui.label(RichText::new(shown).font(theme::font_numbers(theme::FONT_PRICE)).color(theme::TEXT_MUTED));
                 if ui.add(egui::Button::new(RichText::new("Open MT5").size(theme::FONT_SMALL).color(theme::GOLD)).frame(false))
                     .on_hover_text("MT5 is offline. Launch the MetaTrader 5 terminal")
@@ -291,8 +291,8 @@ fn spread_card(ui: &mut egui::Ui, s: &SpreadView, snap: &LiveSnapshot) {
         ("Cost on 0.01 lot", theme::fmt_money(spread * per_lot * 0.01)),
         ("Cost on 0.10 lot", theme::fmt_money(spread * per_lot * 0.10)),
     ]);
-    card_note(ui, "The chart draws the bid. A buy opens at the ask and closes at the bid; a sell opens at the bid and closes at the ask, so a sell's target needs the ask to reach it.");
-    card_tip(ui, "Set sell targets at least one spread past the level you expect. The spread widens at big news and at the daily rollover (about 7 AM your time), so avoid opening then.");
+    card_note(ui, "The gap between the buy price and the sell price. Every trade starts this much in the loss. The chart draws the bid. A buy opens at the ask and closes at the bid. A sell opens at the bid and closes at the ask, so its target needs the ask to get there.");
+    card_tip(ui, "On a sell, set the target at least one spread past the level you expect, because the candle can touch it while the ask is still short. The spread widens around big news and at the daily rollover (about 7 AM your time). Avoid opening trades then.");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -336,7 +336,7 @@ pub fn traders_read(long_pct: f64) -> &'static str {
     if long_pct >= 70.0 {
         "Most traders are long. Crowded longs often get shaken out, so watch for drops."
     } else if long_pct <= 30.0 {
-        "Most traders are short. Crowded shorts often get squeezed, so watch for jumps."
+        "Most traders are short. Crowded shorts often get squeezed, so watch for spikes up."
     } else if long_pct >= 58.0 {
         "The crowd leans long, but not to an extreme."
     } else if long_pct <= 42.0 {
@@ -372,17 +372,16 @@ fn pressure_cell(ui: &mut egui::Ui, snap: &LiveSnapshot) {
         ui.painter().text(inner.left_bottom(), Align2::LEFT_BOTTOM, theme::PLACEHOLDER, theme::font(theme::FONT_BODY), theme::TEXT_MUTED);
         return;
     };
-    let mut label = "Pressure 5m".to_string();
+    let label = ui.painter().text(inner.left_top(), Align2::LEFT_TOP, "Pressure 5m", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
     if let Some(a) = flow.activity {
-        let word = match pace(a) {
-            Pace::Busy => "busy",
-            Pace::Normal => "normal",
-            Pace::Quiet => "quiet",
+        // The pace pill: busy in amber, quiet in grey (B1.9a).
+        let (word, color) = match pace(a) {
+            Pace::Busy => ("busy", theme::WARNING),
+            Pace::Normal => ("normal", theme::TEXT_SECONDARY),
+            Pace::Quiet => ("quiet", theme::TEXT_MUTED),
         };
-        label = format!("Pressure 5m · {word} {a:.1}×");
+        ui.painter().text(Pos2::new(label.right() + 6.0, label.top()), Align2::LEFT_TOP, format!("{word} {a:.1}×"), theme::font_semibold(theme::FONT_SMALL), color);
     }
-    let label_color = if flow.activity.map(pace) == Some(Pace::Busy) { theme::WARNING } else { theme::TEXT_MUTED };
-    ui.painter().text(inner.left_top(), Align2::LEFT_TOP, label, theme::font(theme::FONT_SMALL), label_color);
     let buy = flow.buy_pct;
     split_bar(ui, inner, &format!("Buy {buy:.0}%"), buy, &format!("{:.0}% Sell", 100.0 - buy));
     if resp.clicked() {
@@ -402,8 +401,8 @@ fn pressure_card(ui: &mut egui::Ui, flow: &TickFlow) {
         ("Ticks a minute now", format!("{:.1}", flow.per_min)),
         ("Ticks a minute last hour", format!("{:.1}", flow.typical_per_min)),
     ]);
-    card_note(ui, "Counts every price change in the last 5 minutes. A tick up means buyers paid more, a tick down that sellers took less. Your broker shares price changes only, not real volume.");
-    card_tip(ui, "60% or more one way in a busy market often means a move. Near 50% the price chops. Confirm on the chart.");
+    card_note(ui, "Counted from every price tick in the last 5 minutes from MetaTrader 5. A tick up means buyers paid more; a tick down means sellers accepted less. Your broker shares price changes only, so this shows who is pushing, and the order sizes stay hidden.");
+    card_tip(ui, "Strong pressure (60% or more one way) during a busy market often means a move is underway. Near 50% the price usually chops. Confirm it on the chart before acting.");
 }
 
 fn traders_cell(ui: &mut egui::Ui, snap: &LiveSnapshot) {
@@ -417,7 +416,7 @@ fn traders_cell(ui: &mut egui::Ui, snap: &LiveSnapshot) {
         ui.painter().text(inner.left_bottom(), Align2::LEFT_BOTTOM, theme::PLACEHOLDER, theme::font(theme::FONT_BODY), theme::TEXT_MUTED);
         return;
     };
-    split_bar(ui, inner, &format!("Long {:.0}%", r.long_pct), r.long_pct, &format!("Short {:.0}%", r.short_pct));
+    split_bar(ui, inner, &format!("Long {:.0}%", r.long_pct), r.long_pct, &format!("{:.0}% Short", r.short_pct));
     if resp.clicked() {
         widgets::toggle_popover(ui.ctx(), "traders");
     }
@@ -432,13 +431,13 @@ fn traders_card(ui: &mut egui::Ui, r: &RetailSentiment, tz: i32) {
     brokers.sort_by(|a, b| b.1.total_cmp(&a.1));
     let rows_: Vec<(&str, String)> = brokers.iter().map(|(name, pct)| (name.as_str(), format!("{pct:.0}% long"))).collect();
     rows(ui, "traders_rows", &rows_);
+    let updated = if r.formed_utc > 0 { format!(" Updated {}.", clock(r.formed_utc, tz)) } else { String::new() };
     card_note(ui, &format!(
-        "Share of retail traders holding gold long, averaged by {} across {} brokers. Updated {}.",
+        "Share of retail traders holding gold long (betting up) vs short (betting down), averaged by {} across {} brokers.{updated}",
         r.source,
         r.brokers.len(),
-        clock(r.formed_utc, tz)
     ));
-    card_tip(ui, "Above 70% long, price tends to fall; below 30%, to rise. Treat it as a warning sign, not an entry signal.");
+    card_tip(ui, "The crowd is often wrong at extremes. Above 70% long, price tends to fall and shake them out. Above 70% short, it tends to rise. Treat it as a warning sign, and keep it out of the entry signal.");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -537,8 +536,8 @@ fn more_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, hidden: &[Item], span: &mut
         widgets::toggle_popover(ui.ctx(), "more");
     }
     let tz = snap.config.timezone_offset_mins;
-    let anchor = Rect::from_min_max(Pos2::new(rect.right() - 260.0, rect.top()), rect.max);
-    widgets::popover(ui.ctx(), "more", anchor, 240.0, |ui| {
+    // Anchored on the button itself; the card is kept on screen, so it opens leftwards.
+    widgets::popover(ui.ctx(), "more", rect, 240.0, |ui| {
         // The hidden items, in strip order, each in a row of the strip's height.
         let order = [Item::Week, Item::Pressure, Item::Traders, Item::Countdown, Item::Mcp];
         for item in order.into_iter().filter(|i| hidden.contains(i)) {

@@ -108,6 +108,23 @@ fn popover_parent_id() -> Id {
     Id::new("aurum.popover_parent")
 }
 
+fn popover_drawn_id() -> Id {
+    Id::new("aurum.popover_drawn")
+}
+
+/// Closes every open pop-over that was not drawn this frame (its cell hid, or its data went
+/// away), so none stays open unseen, swallowing Esc and coming back later. Call once a frame,
+/// after everything is drawn.
+pub fn close_undrawn_popovers(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    let drawn = ctx.data(|d| d.get_temp::<(u64, Vec<String>)>(popover_drawn_id())).filter(|(p, _)| *p == pass).map(|(_, ids)| ids).unwrap_or_default();
+    let open = open_popovers(ctx);
+    let kept: Vec<String> = open.iter().take_while(|id| drawn.contains(id)).cloned().collect();
+    if kept.len() != open.len() {
+        set_open_popovers(ctx, kept);
+    }
+}
+
 /// The open pop-overs, outermost first: one, or a pop-over and those opened from inside it.
 pub fn open_popovers(ctx: &egui::Context) -> Vec<String> {
     ctx.data(|d| d.get_temp::<Vec<String>>(open_popovers_id())).unwrap_or_default()
@@ -157,6 +174,14 @@ pub fn toggle_popover(ctx: &egui::Context, id: &str) {
 pub fn popover(ctx: &egui::Context, id: &str, anchor: Rect, width: f32, add: impl FnOnce(&mut Ui)) {
     let open = open_popovers(ctx);
     let Some(at) = open.iter().position(|o| o == id) else { return };
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let drawn = d.get_temp_mut_or_default::<(u64, Vec<String>)>(popover_drawn_id());
+        if drawn.0 != pass {
+            *drawn = (pass, Vec::new());
+        }
+        drawn.1.push(id.to_string());
+    });
     let outer = ctx.data(|d| d.get_temp::<Option<String>>(popover_parent_id())).flatten();
     ctx.data_mut(|d| d.insert_temp(popover_parent_id(), Some(id.to_string())));
     let area = egui::Area::new(Id::new(("aurum.popover", id)))
@@ -754,6 +779,28 @@ mod tests {
             draw(ui, anchor);
             Pos2::new(780.0, 580.0)
         });
+        assert!(open_popovers(&h.ctx).is_empty());
+    }
+
+    /// Review of 40bbc36: a pop-over whose cell is not drawn (More at a wide window, a card whose
+    /// data went away) closes instead of staying open unseen.
+    #[test]
+    fn a_popover_that_is_not_drawn_closes() {
+        let mut h = Harness::new(Vec2::new(600.0, 400.0));
+        let anchor = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(80.0, 20.0));
+        set_open_popover(&h.ctx, Some("more"));
+        h.run(Vec::new(), |ctx| {
+            popover(ctx, "more", anchor, 200.0, |ui| {
+                ui.label("More");
+            });
+            close_undrawn_popovers(ctx);
+        });
+        assert_eq!(open_popovers(&h.ctx), ["more"], "drawn: stays open");
+        h.run(Vec::new(), close_undrawn_popovers);
+        assert!(open_popovers(&h.ctx).is_empty(), "not drawn: closed");
+        // A child whose parent is gone goes with it.
+        set_open_popovers(&h.ctx, vec!["more".into(), "spread".into()]);
+        h.run(Vec::new(), close_undrawn_popovers);
         assert!(open_popovers(&h.ctx).is_empty());
     }
 
