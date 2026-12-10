@@ -937,3 +937,8 @@ Left for Mulla (minor, from the final review and earlier "final pass" notes):
   half; the legend drops items that do not fit at 1,520 px on 1m/5m; an auto-detected symbol
   change deletes candles inside the desk loop; the spike note can name a release not yet out
   at the exact candle close; shrinking the window overwrites the saved dock height.
+- After the fix pass's re-check: with nothing priced (no symbol details, as while MT5 is
+  disconnected) the chart's grips are cleared and any drag in progress ends, so Esc works again
+  (the fix pass had returned before that clean-up). No Harness test drives a disconnect mid-drag.
+- Left for Mulla (minor): at 1,100 px the toolbar's Sessions, News and Legend are reached by
+  scrolling it sideways, and nothing hints that it scrolls.

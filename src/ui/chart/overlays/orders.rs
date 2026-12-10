@@ -286,7 +286,13 @@ fn drop(f: &ChartFrame, book: &Book, grip: &Grip, price: Price) -> Option<ChartA
 /// The grips: drag a tag to move its line; Esc while dragging cancels.
 pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> Option<ChartAction> {
     let trades = trades(f);
-    let book = book(f, &trades)?;
+    // Nothing priced (no symbol details, as while MT5 is disconnected): no grips, so a drag in
+    // progress ends here, as it does when its grip goes away, and Esc works again.
+    let Some(book) = book(f, &trades) else {
+        state.grips.clear();
+        state.drag = None;
+        return None;
+    };
     // Esc cancels a drag (egui may also end the drag on that frame, so cancel first).
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) && matches!(state.drag, Some(Drag::Line { .. } | Drag::Pressed { .. })) {
         state.drag = Some(Drag::Cancelled);
