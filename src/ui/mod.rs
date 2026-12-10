@@ -7,6 +7,7 @@ pub mod shell;
 pub mod theme;
 pub mod ticket;
 pub mod topbar;
+pub mod trade;
 pub mod widgets;
 
 #[cfg(test)]

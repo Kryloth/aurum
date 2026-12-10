@@ -4,7 +4,6 @@
 use crate::config::ConfigDraft;
 use crate::discipline::GuardStateKind;
 use crate::engine::{Engine, LiveSnapshot};
-use crate::indicators::{SetupVerdict, TrendDir};
 use crate::model::{AccountTrade, Dollars, Lots, Price};
 use crate::sound::{self, SoundKind};
 use crate::order_math::{amount_at, Level};
@@ -239,97 +238,8 @@ pub fn render_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, 
     }
 }
 
-fn render_trade_tab(
-    ui: &mut egui::Ui,
-    engine: &Arc<Engine>,
-    snap: &LiveSnapshot,
-    state: &mut CockpitState,
-) {
-    // 1. SETUP RADAR CARD
-    if let Some(ref radar) = snap.radar {
-        let (accent, bg) = match radar.verdict {
-            SetupVerdict::BuyDip => (theme::UP, theme::UP_BG),
-            SetupVerdict::SellBounce => (theme::DOWN, theme::DOWN_BG),
-            SetupVerdict::AlignedUp | SetupVerdict::AlignedDown => (theme::EMA20, Color32::from_rgb(13, 28, 44)),
-            SetupVerdict::Chasing | SetupVerdict::Chop => (theme::WARNING, theme::WARNING_BG),
-            SetupVerdict::DangerSession => (theme::DOWN, theme::DOWN_BG),
-        };
-        tinted_frame(bg, accent.gamma_multiply(0.55)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("SETUP RADAR").size(theme::FONT_SMALL).strong().color(theme::TEXT_MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("Score {}/100", radar.quality_score))
-                            .monospace()
-                            .size(theme::FONT_SMALL)
-                            .strong()
-                            .color(accent),
-                    );
-                });
-            });
-            ui.label(RichText::new(&radar.headline).color(accent).strong().size(theme::FONT_BODY));
-            ui.add_space(4.0);
-
-            // MTF trend pills (1m, 5m, 15m, 1h, 4h)
-            ui.horizontal_wrapped(|ui| {
-                for tf in &radar.mtf {
-                    let (arrow, col) = match tf.dir {
-                        TrendDir::Up => ("UP", theme::UP),
-                        TrendDir::Down => ("DN", theme::DOWN),
-                        TrendDir::Flat => ("--", theme::TEXT_MUTED),
-                    };
-                    let lbl = match tf.tf.as_str() {
-                        "M1" => "1m",
-                        "M5" => "5m",
-                        "M15" => "15m",
-                        "H1" => "1h",
-                        "H4" => "4h",
-                        x => x,
-                    };
-                    widgets::pill(ui, &format!("{lbl} {arrow}"), col, theme::BG_BASE);
-                }
-                if let Some(m1) = radar.mtf.first() {
-                    if let Some(rsi) = m1.rsi14 {
-                        let rcol = if rsi >= 70.0 {
-                            theme::DOWN
-                        } else if rsi <= 30.0 {
-                            theme::UP
-                        } else {
-                            theme::TEXT_MUTED
-                        };
-                        ui.label(RichText::new(format!("RSI {rsi:.0}")).monospace().size(theme::FONT_SMALL).color(rcol));
-                    }
-                }
-                if let Some(st) = radar.stretch_atr {
-                    let scol = if st.abs() >= 1.5 { theme::WARNING } else { theme::TEXT_MUTED };
-                    ui.label(RichText::new(format!("ATR {st:+.1}×")).monospace().size(theme::FONT_SMALL).color(scol));
-                }
-            });
-
-            if !radar.cautions.is_empty() {
-                ui.add_space(3.0);
-                for c in &radar.cautions {
-                    ui.label(RichText::new(format!("[!] {c}")).size(theme::FONT_SMALL).color(theme::WARNING));
-                }
-            }
-        });
-        ui.add_space(6.0);
-    }
-
-    // 2. Guard soft warnings (Part B turns these into the one status line).
-    if let Some(ref g) = snap.guard {
-        for w in g.warnings.iter().filter(|_| g.can_trade) {
-            tinted_frame(theme::WARNING_BG, theme::WARNING).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("[!] {w}")).color(theme::GOLD).size(theme::FONT_SMALL));
-            });
-            ui.add_space(4.0);
-        }
-    }
-
-    // 3. The order ticket, with the guard's lock over it when trading is blocked.
-    crate::ui::ticket::render(ui, engine, snap, state);
+fn render_trade_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) {
+    crate::ui::trade::render(ui, engine, snap, state, chrono::Utc::now().timestamp());
 }
 
 /// The Orders dock's body: open positions with closing and stop controls (as they were in the

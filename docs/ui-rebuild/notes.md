@@ -699,3 +699,19 @@ Plan: `phase-6-plan.md`. Built by Eurielle part by part, a fresh review after ea
   is recorded inside `place_orders`; the call to the bridge is unchanged (a deliberate addition).
 - `widgets::StepUnit::Count` and `StepRule::count()` (1-20) for "Any".
 - `--demo-open ticket-many`: the ticket armed with Any and 7 orders, for screenshots.
+- `src/ui/trade.rs`: the Trade tab (Part B) as five named slots, `trade.radar`, `trade.status`,
+  `trade.ticket`, `trade.tiles`, `trade.today`, required by the shell's slot test on that tab.
+  Pure parts: `shown_cautions` (all cautions up to three; past three, two and "+N more
+  cautions"), `status_text` (the guard's soft warnings take turns, five seconds each, only while
+  trading is open; otherwise the state in a few words), `book_tiles` (D3.15-D3.16, the chart
+  symbol's positions only).
+
+### Things to know
+
+- The radar card is 128 px, not the plan's 112: three caution lines need 127 at the narrowest
+  panel. Every radar row is one line, cut with "…" and shown in full on hover; a test renders
+  long text with 0-5 cautions and checks it stays inside the card.
+- The four account tiles keep their places with "-" while no account is connected. The old app
+  hid them, which would move every tile below (the fixed-slot rule wins).
+- egui grows a Ui's max rect along with its content, so a "does it fit" check compares against
+  the rect taken before drawing, never `ui.max_rect()` afterwards.

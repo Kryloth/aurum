@@ -550,7 +550,12 @@ mod tests {
             for dock_tab in [DockTab::Orders, DockTab::ReleaseDesk] {
                 let reference = slots(DemoState::Normal, Data::Sample, tab, dock_tab);
                 let names: Vec<&str> = reference.names().collect();
-                for name in expected_slots {
+                // The tab's own slots (Phase 6 Part B: the Trade tab).
+                let tab_slots: &[&str] = match tab {
+                    DeskTab::Trade => &["trade.radar", "trade.status", "trade.ticket", "trade.tiles", "trade.today"],
+                    _ => &[],
+                };
+                for &name in expected_slots.iter().chain(tab_slots) {
                     assert!(names.contains(&name), "{tab:?}: slot {name} missing; have {names:?}");
                 }
                 for state in [DemoState::Normal, DemoState::Cooldown, DemoState::Locked] {
