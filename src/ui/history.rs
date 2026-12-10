@@ -39,7 +39,7 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, focu
             }
         }
     });
-    let ready = snap.history_status == HistoryStatus::Ready;
+    let ready = matches!(snap.history_status, HistoryStatus::Ready | HistoryStatus::Stale);
     let stats = snap.history_stats.as_ref().filter(|_| ready);
     let tiles = stat_tiles(stats.map(|s| &s.total), stats.and_then(|s| s.best), stats.and_then(|s| s.worst));
     let rows = tiles.len().div_ceil(TILES_PER_ROW);
@@ -53,6 +53,9 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, focu
         let tz = snap.config.timezone_offset_mins as i64 * 60;
         egui::ScrollArea::vertical().id_salt("history_list").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
+            if let Some(note) = stale_note(snap.history_status) {
+                ui.label(egui::RichText::new(note).size(theme::FONT_SMALL).color(theme::WARNING));
+            }
             let (shown, total) = latest(&snap.history_trades);
             for group in day_groups(&shown, tz, now) {
                 day_header(ui, &group);
@@ -78,9 +81,14 @@ pub fn status_text(status: HistoryStatus, empty: bool) -> Option<&'static str> {
         HistoryStatus::Loading => Some("Loading..."),
         HistoryStatus::Failed => Some("Could not load the trade history."),
         HistoryStatus::NotConnected => Some("MetaTrader 5 is not connected."),
-        HistoryStatus::Ready if empty => Some("No closed trades in this period."),
-        HistoryStatus::Ready => None,
+        HistoryStatus::Ready | HistoryStatus::Stale if empty => Some("No closed trades in this period."),
+        HistoryStatus::Ready | HistoryStatus::Stale => None,
     }
+}
+
+/// The note over rows that a failed refresh left in place.
+pub fn stale_note(status: HistoryStatus) -> Option<&'static str> {
+    (status == HistoryStatus::Stale).then_some("Could not load the trade history. These are the last trades loaded.")
 }
 
 /// The newest trades first, at most `MAX_ROWS`, and how many there are in all.
@@ -399,6 +407,10 @@ mod tests {
         assert_eq!(status_text(HistoryStatus::Ready, true), Some("No closed trades in this period."));
         assert_eq!(status_text(HistoryStatus::NotConnected, false), Some("MetaTrader 5 is not connected."));
         assert_eq!(status_text(HistoryStatus::Ready, false), None);
+        // Stale: the rows stay, under a note that says so.
+        assert_eq!(status_text(HistoryStatus::Stale, false), None);
+        assert_eq!(stale_note(HistoryStatus::Stale), Some("Could not load the trade history. These are the last trades loaded."));
+        assert_eq!(stale_note(HistoryStatus::Ready), None);
     }
 
     #[test]

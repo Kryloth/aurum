@@ -486,7 +486,7 @@ fn progress_row(ui: &mut egui::Ui, label: &str, pct: f64, color: Color32) {
     ui.add_space(3.0);
 }
 
-/// A click on a closed trade shows it on the chart (C2.23, E4.6); again clears it.
+/// The Market tab: market flow and crowd, the Outlook (Phase 7 rebuilds it).
 fn render_market_tab(ui: &mut egui::Ui, snap: &LiveSnapshot) {
     // 1. Live Flow & Crowd Sentiment
     card_frame().show(ui, |ui| {

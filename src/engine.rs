@@ -726,6 +726,12 @@ impl Engine {
             day_start - (days - 1) * 86400
         };
         let result = self.bridge.fetch_history(from);
+        // The figures are worked out first, so the status, the trades and their figures change
+        // together under one lock (no frame shows one without the others).
+        let stats = match &result {
+            Ok(Some(trades)) => Some(analyze_history(trades, &self.db.get_candles("M15", Some(from - 100 * 900), None, 6000))),
+            _ => None,
+        };
         let mut st = self.state.write();
         if st.history_days != days {
             return; // The range changed while this one loaded; its own load follows.
@@ -733,14 +739,8 @@ impl Engine {
         st.history_status = HistoryStatus::after(st.history_status, &result);
         match result {
             Ok(Some(trades)) => {
-                drop(st);
-                let m15 = self.db.get_candles("M15", Some(from - 100 * 900), None, 6000);
-                let stats = analyze_history(&trades, &m15);
-                let mut st = self.state.write();
-                if st.history_days == days {
-                    st.history_trades = trades;
-                    st.history_stats = Some(stats);
-                }
+                st.history_trades = trades;
+                st.history_stats = stats;
             }
             Ok(None) => {
                 st.history_trades.clear();
@@ -1136,6 +1136,8 @@ pub enum HistoryStatus {
     /// Nothing loaded for this range yet ("Loading...").
     Loading,
     Ready,
+    /// A refresh failed after data was shown: the last trades stay, marked as stale.
+    Stale,
     /// "MetaTrader 5 is not connected."
     NotConnected,
     /// "Could not load the trade history."
@@ -1143,13 +1145,13 @@ pub enum HistoryStatus {
 }
 
 impl HistoryStatus {
-    /// The status after a load: a failed refresh keeps trades already shown (the next refresh
-    /// tries again); a failure before any data says so.
+    /// The status after a load: a failed refresh keeps trades already shown but marks them
+    /// stale (the next refresh tries again); a failure before any data says so.
     pub fn after<T>(prev: HistoryStatus, result: &Result<Option<T>, String>) -> HistoryStatus {
         match result {
             Ok(Some(_)) => HistoryStatus::Ready,
             Ok(None) => HistoryStatus::NotConnected,
-            Err(_) if prev == HistoryStatus::Ready => HistoryStatus::Ready,
+            Err(_) if matches!(prev, HistoryStatus::Ready | HistoryStatus::Stale) => HistoryStatus::Stale,
             Err(_) => HistoryStatus::Failed,
         }
     }
@@ -1220,7 +1222,11 @@ mod tests {
         let err: Result<Option<()>, String> = Err("timeout".into());
         assert_eq!(HistoryStatus::after(HistoryStatus::Loading, &ok), HistoryStatus::Ready);
         assert_eq!(HistoryStatus::after(HistoryStatus::Ready, &off), HistoryStatus::NotConnected);
-        assert_eq!(HistoryStatus::after(HistoryStatus::Ready, &err), HistoryStatus::Ready);
+        // A failed refresh after data keeps the trades but says they are stale; the next good
+        // load clears it.
+        assert_eq!(HistoryStatus::after(HistoryStatus::Ready, &err), HistoryStatus::Stale);
+        assert_eq!(HistoryStatus::after(HistoryStatus::Stale, &err), HistoryStatus::Stale);
+        assert_eq!(HistoryStatus::after(HistoryStatus::Stale, &ok), HistoryStatus::Ready);
         assert_eq!(HistoryStatus::after(HistoryStatus::Loading, &err), HistoryStatus::Failed);
         assert_eq!(HistoryStatus::after(HistoryStatus::NotConnected, &err), HistoryStatus::Failed);
     }

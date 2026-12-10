@@ -786,3 +786,9 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
 - The bridge sends at most 1,500 closed trades, so on a busy 30 days "of M" and the tiles count
   at most 1,500. The bridge's cap is unchanged.
 - In `--demo` the range does not switch (the demo engine refuses every action).
+- Fixed after the Part A review: a failed refresh after data marks the history `Stale` (the
+  rows stay under "Could not load the trade history. These are the last trades loaded."), and
+  the status, trades and figures change together under one lock.
+- Left from the Part A review (minor): the bridge's history rows carry no magic number, so an
+  EA trade's tooltip says "Expert Advisor" without it (the bridge is unchanged); no test drives
+  the stale-range guard or a row's fit at the narrowest panel.
