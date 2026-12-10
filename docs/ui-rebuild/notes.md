@@ -749,3 +749,14 @@ Plan: `phase-6-plan.md`. Built by Eurielle part by part, a fresh review after ea
   `order_math::level_for_amount`, on the broker's tick (it was a hand formula, rounded to 3 dp).
 - Stop to entry and +SL are not behind the closing lock (they only add protection), as before.
 - The dock tab's count stays the open positions ("Orders 3"); waiting orders show in the header.
+- Fixed after the Part C review: below an 880 px dock the header takes two lines (the bulk
+  closes on the second), so no button sits over the closing lock (egui lets a click on a
+  disabled button fall through to what is under it); the list takes only what is left of the
+  dock, so the last row's buttons scroll into view at the 160 px minimum; a single partial close
+  says only the bridge's warning; +SL's tooltip prices the snapped level ($35 on 0.03 lots is
+  −$35.01). A test checks the header and the list at the smallest dock.
+- Left from the Part C review (minor): Stop to entry is not gated on the symbol or the broker's
+  stop distance (the broker refuses, and the notice says so); a sell stop limit shows a BUY badge,
+  because the bridge names both stop-limit types "order" (the bridge stays unchanged); "To stop
+  reached" and the progress clamp at 0 have no test; the header is tinted while closing is Live,
+  not while Locked as D3.12 says (Live is the state to notice).

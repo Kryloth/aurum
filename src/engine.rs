@@ -1123,7 +1123,8 @@ pub enum CloseJob {
 /// The notice for a close request of `wanted` tickets, as the old app worded it: "Closed 3
 /// losing positions." / "Closed 2 of 5 winning positions. {error}" / "Closed all 4." / "Closed 3
 /// of 4. {error}" / "Closed Sell 0.01 at 4,123.456." / "Cancelled Buy Limit 0.10.". A partial
-/// close's warning from the bridge is added and makes it an error notice.
+/// close's warning from the bridge makes it an error notice: for one row it is the whole notice,
+/// for a bulk close it follows the count.
 pub fn close_notice(job: &CloseJob, wanted: usize, done: &crate::mt5::CloseTradesResult) -> (String, bool) {
     let closed = done.closed.len();
     let warnings: Vec<&str> = done.closed.iter().filter_map(|c| c.warning.as_deref()).collect();
@@ -1149,7 +1150,9 @@ pub fn close_notice(job: &CloseJob, wanted: usize, done: &crate::mt5::CloseTrade
         },
     };
     let failed = error.is_some() || !warnings.is_empty();
-    let text = std::iter::once(text.as_str()).chain(warnings).collect::<Vec<_>>().join(" ");
+    // One row's partial close: only the warning, which says what did close.
+    let lead = if matches!(job, CloseJob::One { .. }) && !warnings.is_empty() { None } else { Some(text.as_str()) };
+    let text = lead.into_iter().chain(warnings).collect::<Vec<_>>().join(" ");
     (text, failed)
 }
 
@@ -1187,12 +1190,12 @@ mod tests {
         let order = CloseJob::One { ticket: 0, title: "Buy Limit 0.10".into(), pending: true };
         assert_eq!(n(&order, 1, &done(1, None, None)), ("Cancelled Buy Limit 0.10.".into(), false));
         assert_eq!(n(&one, 1, &done(0, Some("That order is already closed."), None)), ("That order is already closed.".into(), true));
-        // A partial close is said, and it is an error notice.
+        // A single partial close says only the warning (the old app's way): "Closed Sell 0.02"
+        // would be untrue. A bulk close adds it to its count, as an error notice.
         let partial = "Position #0 only partially closed (0.01 of 0.02 lots). Check MT5.";
-        assert_eq!(
-            n(&one, 1, &done(1, None, Some(partial))),
-            (format!("Closed Sell 0.01 at 4,123.456. {partial}"), true)
-        );
+        let one_02 = CloseJob::One { ticket: 0, title: "Sell 0.02".into(), pending: false };
+        assert_eq!(n(&one_02, 1, &done(1, None, Some(partial))), (partial.to_string(), true));
+        assert_eq!(n(&CloseJob::All, 2, &done(2, None, Some(partial))), (format!("Closed all 2. {partial}"), true));
     }
 
     #[test]

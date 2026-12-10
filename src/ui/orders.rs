@@ -4,7 +4,7 @@
 
 use crate::engine::{CloseJob, Engine, LiveSnapshot};
 use crate::model::{AccountTrade, Dollars, Price, SymbolSpec};
-use crate::order_math::{check_stop_distance, level_for_amount, Level};
+use crate::order_math::{amount_at, check_stop_distance, level_for_amount, Level};
 use crate::ui::account::live_account;
 use crate::ui::chart::overlays::order_lines::{is_position, live_profit};
 use crate::ui::chart::ChartFocus;
@@ -14,7 +14,12 @@ use crate::ui::widgets::{self, slot};
 use egui::{Align2, Color32, CornerRadius, FontId, Id, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
 
+/// The header on one line, when the dock is at least `HEAD_ONE_LINE_W` wide.
 pub const HEAD_H: f32 = 40.0;
+/// The header on two lines (the bulk closes under the rest) on a narrower dock. Its height
+/// follows the window's width, never the data.
+pub const HEAD_TWO_LINES_H: f32 = 72.0;
+const HEAD_ONE_LINE_W: f32 = 880.0;
 pub const ROW_H: f32 = 92.0;
 const ROW_GAP: f32 = 4.0;
 const BULK_W: f32 = 132.0;
@@ -25,10 +30,18 @@ const STOP_TO_ENTRY_FROM: f64 = 1.5;
 const STOP_TO_ENTRY_PAST: f64 = 0.05;
 
 /// Where the dock's controls were drawn, for tests.
-#[derive(Default)]
 pub struct OrdersOutput {
     pub close: Vec<(i64, Rect)>,
     pub bulk: Vec<Rect>,
+    pub switch: Rect,
+    pub head: Rect,
+    pub list: Rect,
+}
+
+impl Default for OrdersOutput {
+    fn default() -> Self {
+        OrdersOutput { close: Vec::new(), bulk: Vec::new(), switch: Rect::NOTHING, head: Rect::NOTHING, list: Rect::NOTHING }
+    }
 }
 
 pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState, focus: &mut Option<ChartFocus>, now: i64) -> OrdersOutput {
@@ -40,9 +53,15 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
     }
     let w = ui.available_width();
     ui.spacing_mut().item_spacing.y = theme::SPACE_S;
-    slot(ui, "orders.head", Vec2::new(w, HEAD_H), |ui| header(ui, engine, snap, &book, state, now_ms, &mut out));
-    let list_h = ui.available_height().max(ROW_H);
+    let head_h = if w >= HEAD_ONE_LINE_W { HEAD_H } else { HEAD_TWO_LINES_H };
+    slot(ui, "orders.head", Vec2::new(w, head_h), |ui| {
+        out.head = ui.max_rect();
+        header(ui, engine, snap, &book, state, now_ms, &mut out)
+    });
+    // What is left of the dock, however little: the rows scroll inside it.
+    let list_h = ui.available_height().max(0.0);
     slot(ui, "orders.list", Vec2::new(w, list_h), |ui| {
+        out.list = ui.max_rect();
         let Some(empty) = book.empty_text() else {
             egui::ScrollArea::vertical().id_salt("orders_list").auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = ROW_GAP;
@@ -322,6 +341,16 @@ pub fn row_figures(book: &Book, t: &AccountTrade) -> RowFigures {
     }
 }
 
+/// What +SL's tooltip says: the level, and what that snapped level loses if it is hit.
+pub fn plus_sl_tooltip(book: &Book, t: &AccountTrade, level: Price) -> String {
+    let buy = !t.side.starts_with("sell");
+    let lose = book.value_per_lot(t).map(|v| amount_at(buy, t.volume, t.price, level, v).round_cents().get());
+    match lose {
+        Some(d) => format!("Sets a stop at {}: {} if it is hit.", theme::fmt_level(level.get()), theme::fmt_signed_money(d)),
+        None => format!("Sets a stop at {}.", theme::fmt_level(level.get())),
+    }
+}
+
 /// Whether "Stop to entry" applies, or why not (it stays in place, disabled).
 pub fn stop_to_entry(t: &AccountTrade, pl: Option<f64>) -> Result<(), &'static str> {
     if !is_position(t) {
@@ -409,7 +438,8 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
     let bg = if state.close_unlocked { theme::DOWN_BG } else { theme::BG_CARD };
     ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_M), bg);
     let painter = ui.painter_at(rect);
-    let (x0, y) = (rect.left() + 12.0, rect.center().y);
+    let one_line = rect.height() <= HEAD_H + 0.5;
+    let (x0, y) = (rect.left() + 12.0, if one_line { rect.center().y } else { rect.top() + 20.0 });
     text(&painter, Pos2::new(x0, y), Align2::LEFT_CENTER, &count_text(book.positions.len(), book.orders.len()), theme::font_semibold(theme::FONT_BODY), theme::TEXT);
     if !book.positions.is_empty() {
         let floating: f64 = book.positions.iter().map(|t| book.profit(t)).sum();
@@ -422,16 +452,22 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
         let _ = r;
     }
     // The closing lock: locked each time the app starts, and again on Esc (D3.12).
-    let sw = Rect::from_center_size(Pos2::new(x0 + 340.0, y), Vec2::new(32.0, 18.0));
+    // On one line the lock follows the totals; on two it sits at the right of the first line.
+    let sw_x = if one_line { x0 + 340.0 } else { rect.right() - 12.0 - 56.0 - 16.0 };
+    let sw = Rect::from_center_size(Pos2::new(sw_x, y), Vec2::new(32.0, 18.0));
+    out.switch = sw;
     let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(sw), |ui| widgets::switch(ui, &mut state.close_unlocked)).inner;
     resp.on_hover_text(if state.close_unlocked { "Lock closing" } else { "Unlock closing" });
     let label = if state.close_unlocked { "Live" } else { "Locked" };
     text(&painter, Pos2::new(sw.right() + 8.0, y), Align2::LEFT_CENTER, label, small(), if state.close_unlocked { theme::DOWN } else { theme::TEXT_MUTED });
 
     let can_close = state.close_unlocked && !snap.busy_trade;
+    // One line: the three at the right; two lines: the three across the second line.
+    let bulk_w = if one_line { BULK_W } else { ((rect.width() - 24.0 - 12.0) / 3.0).min(BULK_W) };
+    let bulk_y = if one_line { y } else { rect.bottom() - 20.0 };
     for (i, bulk) in book.bulk().into_iter().rev().enumerate() {
-        let right = rect.right() - 12.0 - i as f32 * (BULK_W + 6.0);
-        let r = Rect::from_min_size(Pos2::new(right - BULK_W, y - 13.0), Vec2::new(BULK_W, 26.0));
+        let right = rect.right() - 12.0 - i as f32 * (bulk_w + 6.0);
+        let r = Rect::from_min_size(Pos2::new(right - bulk_w, bulk_y - 13.0), Vec2::new(bulk_w, 26.0));
         out.bulk.push(r);
         let running = snap.busy_trade && state.closing.as_ref().is_some_and(|(j, _)| *j == bulk.job);
         let enabled = can_close && !bulk.tickets.is_empty();
@@ -585,7 +621,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let label = format!("+SL \u{2212}${:.0}", dollars.get());
     let resp = put_enabled(ui, sl_r, plus.is_ok(), egui::Button::new(RichText::new(label).size(theme::FONT_SMALL)));
     let resp = match &plus {
-        Ok(level) => resp.on_hover_text(format!("Sets a stop at {}: {} if it is hit.", theme::fmt_level(level.get()), theme::fmt_signed_money(-dollars.get()))),
+        Ok(level) => resp.on_hover_text(plus_sl_tooltip(book, t, *level)),
         Err(why) => resp.on_disabled_hover_text(why.as_str()),
     };
     if let (Ok(level), true) = (&plus, resp.clicked()) {
@@ -755,6 +791,13 @@ mod tests {
         // sit above the bid 3,773.46.
         let deep = pos(6, "buy", 0.05, 3782.0, 0.0, 0.0);
         assert_eq!(plus_sl(&book, &deep, Dollars::new(35.0)), Err("That stop is on the wrong side of the price, so MetaTrader 5 would refuse it.".into()));
+        // The tooltip prices the snapped level, not the setting: a sell of 0.03 from 3,779.85
+        // moves 35 / 3 = 11.667 to 3,791.516..., which the 0.01 tick makes 3,791.52, and that
+        // stop loses 11.67 x 3 = $35.01.
+        let sell = pos(7, "sell", 0.03, 3779.85, 0.0, 0.0);
+        let level = plus_sl(&book, &sell, Dollars::new(35.0)).unwrap();
+        assert_eq!(level, Price::new(3791.52));
+        assert_eq!(plus_sl_tooltip(&book, &sell, level), "Sets a stop at 3,791.520: \u{2212}$35.01 if it is hit.");
         let mut other = fresh.clone();
         other.symbol = "EURUSD".into();
         assert!(plus_sl(&book, &other, Dollars::new(35.0)).unwrap_err().starts_with("Only for "));
@@ -790,7 +833,39 @@ mod tests {
             } else {
                 assert_eq!(fired, None, "locked: nothing is sent");
             }
-            assert_eq!(focus, None, "a click on Close never selects the row");
+            if unlocked {
+                // A locked (disabled) button lets clicks through to the row, so only the enabled
+                // one says anything here.
+                assert_eq!(focus, None, "a click on an enabled Close never selects the row");
+            }
+        }
+    }
+
+    /// At the smallest window the app allows (1100 px wide, the panel at its widest 480), the
+    /// closing lock is never under a bulk button, everything stays in the header, and the list
+    /// never reaches past what is visible, even at the dock's 160 px minimum.
+    #[test]
+    fn the_header_and_the_list_fit_the_smallest_dock() {
+        use crate::ui::test_support::Harness;
+        let engine = Engine::demo(demo::snapshot(DemoState::Normal, NOW), demo::candle_store(NOW));
+        let snap = engine.state.read().clone();
+        // Dock widths: the narrowest (1100 - 480 - margins) and the default window's.
+        for (w, h) in [(600.0, 108.0), (600.0, 400.0), (1120.0, 108.0), (1120.0, 400.0)] {
+            let mut state = CockpitState::default();
+            let mut focus = None;
+            let mut out = OrdersOutput::default();
+            let mut h = Harness::new(Vec2::new(w + 16.0, h + 16.0));
+            h.frame(|ui| {
+                widgets::SlotRegistry::begin_frame(ui.ctx());
+                out = render(ui, &engine, &snap, &mut state, &mut focus, NOW);
+            });
+            let screen = h.ctx.screen_rect();
+            for b in &out.bulk {
+                assert!(!b.intersects(out.switch.expand(8.0)), "width {w}: a bulk button covers the closing lock");
+                assert!(out.head.contains_rect(*b), "width {w}: a bulk button leaves the header");
+            }
+            assert!(out.head.contains_rect(out.switch), "width {w}: the lock leaves the header");
+            assert!(out.list.bottom() <= screen.bottom() + 0.5, "width {w}: the list runs {} px past the dock", out.list.bottom() - screen.bottom());
         }
     }
 }
