@@ -533,6 +533,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         outlook_4h: Some(outlook(4.0, 3758.0, 3791.0, 14.0, 2)),
         outlook_12h: Some(outlook(12.0, 3747.0, 3803.0, 24.0, 3)),
         history_days: 7,
+        history_status: crate::engine::HistoryStatus::Ready,
         history_trades,
         history_stats,
         service_status: "Demo mode: MetaTrader 5 services are not checked.".into(),

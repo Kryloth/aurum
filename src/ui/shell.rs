@@ -559,6 +559,7 @@ mod tests {
                 // The tab's own slots (Phase 6 Part B: the Trade tab).
                 let tab_slots: &[&str] = match tab {
                     DeskTab::Trade => &["trade.radar", "trade.status", "trade.ticket", "trade.tiles", "trade.today"],
+                    DeskTab::History => &["history.range", "history.tiles", "history.scorecard", "history.list"],
                     _ => &[],
                 };
                 let dock_slots: &[&str] = match dock_tab {

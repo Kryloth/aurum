@@ -94,6 +94,8 @@ pub struct LiveSnapshot {
     pub outlook_4h: Option<SwingEstimate>,
     pub outlook_12h: Option<SwingEstimate>,
     pub history_days: i64,
+    /// Where the History tab's data stands (E4.2).
+    pub history_status: HistoryStatus,
     pub history_trades: Vec<ClosedTrade>,
     pub history_stats: Option<HistoryAnalytics>,
     pub service_status: String,
@@ -200,6 +202,7 @@ impl Engine {
             last_order: None,
             outlook_12h: estimate_swing(&db, 12.0, None),
             history_days: 7,
+            history_status: HistoryStatus::Loading,
             history_trades: Vec::new(),
             history_stats: None,
             service_status: "Checking MT5 services…".into(),
@@ -722,12 +725,28 @@ impl Engine {
         } else {
             day_start - (days - 1) * 86400
         };
-        if let Ok(trades) = self.bridge.fetch_history(from) {
-            let m15 = self.db.get_candles("M15", Some(from - 100 * 900), None, 6000);
-            let stats = analyze_history(&trades, &m15);
-            let mut st = self.state.write();
-            st.history_trades = trades;
-            st.history_stats = Some(stats);
+        let result = self.bridge.fetch_history(from);
+        let mut st = self.state.write();
+        if st.history_days != days {
+            return; // The range changed while this one loaded; its own load follows.
+        }
+        st.history_status = HistoryStatus::after(st.history_status, &result);
+        match result {
+            Ok(Some(trades)) => {
+                drop(st);
+                let m15 = self.db.get_candles("M15", Some(from - 100 * 900), None, 6000);
+                let stats = analyze_history(&trades, &m15);
+                let mut st = self.state.write();
+                if st.history_days == days {
+                    st.history_trades = trades;
+                    st.history_stats = Some(stats);
+                }
+            }
+            Ok(None) => {
+                st.history_trades.clear();
+                st.history_stats = None;
+            }
+            Err(_) => {}
         }
     }
 
@@ -741,7 +760,13 @@ impl Engine {
 
     pub fn set_history_days(self: &Arc<Self>, days: i64) -> Result<(), String> {
         self.ensure_live()?;
-        self.state.write().history_days = days;
+        {
+            let mut st = self.state.write();
+            st.history_days = days;
+            st.history_status = HistoryStatus::Loading;
+            st.history_trades.clear();
+            st.history_stats = None;
+        }
         let me = self.clone();
         self.rt.spawn_blocking(move || me.refresh_history_sync());
         Ok(())
@@ -1105,6 +1130,31 @@ fn sltp_notice(sl: Option<f64>, tp: Option<f64>, results: &[(i64, Result<(), Str
     }
 }
 
+/// Where the History tab's data stands (E4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryStatus {
+    /// Nothing loaded for this range yet ("Loading...").
+    Loading,
+    Ready,
+    /// "MetaTrader 5 is not connected."
+    NotConnected,
+    /// "Could not load the trade history."
+    Failed,
+}
+
+impl HistoryStatus {
+    /// The status after a load: a failed refresh keeps trades already shown (the next refresh
+    /// tries again); a failure before any data says so.
+    pub fn after<T>(prev: HistoryStatus, result: &Result<Option<T>, String>) -> HistoryStatus {
+        match result {
+            Ok(Some(_)) => HistoryStatus::Ready,
+            Ok(None) => HistoryStatus::NotConnected,
+            Err(_) if prev == HistoryStatus::Ready => HistoryStatus::Ready,
+            Err(_) => HistoryStatus::Failed,
+        }
+    }
+}
+
 /// What a close request was for: it shapes the notice that reports it (D3.13, D3.21). The
 /// call to the bridge is the same for all of them.
 #[derive(Debug, Clone, PartialEq)]
@@ -1161,6 +1211,19 @@ mod tests {
     use super::sltp_notice;
     use super::{close_notice, CloseJob};
     use crate::mt5::{CloseTradesResult, ClosedOrderResult};
+    use super::HistoryStatus;
+
+    #[test]
+    fn a_failed_refresh_keeps_the_history_shown_but_a_first_failure_says_so() {
+        let ok: Result<Option<()>, String> = Ok(Some(()));
+        let off: Result<Option<()>, String> = Ok(None);
+        let err: Result<Option<()>, String> = Err("timeout".into());
+        assert_eq!(HistoryStatus::after(HistoryStatus::Loading, &ok), HistoryStatus::Ready);
+        assert_eq!(HistoryStatus::after(HistoryStatus::Ready, &off), HistoryStatus::NotConnected);
+        assert_eq!(HistoryStatus::after(HistoryStatus::Ready, &err), HistoryStatus::Ready);
+        assert_eq!(HistoryStatus::after(HistoryStatus::Loading, &err), HistoryStatus::Failed);
+        assert_eq!(HistoryStatus::after(HistoryStatus::NotConnected, &err), HistoryStatus::Failed);
+    }
 
     fn done(n: usize, error: Option<&str>, warning: Option<&str>) -> CloseTradesResult {
         let one = |i: usize| ClosedOrderResult {

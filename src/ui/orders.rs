@@ -409,19 +409,6 @@ fn nums() -> FontId {
     theme::font_numbers(theme::FONT_SMALL)
 }
 
-fn pill_at(painter: &Painter, rect: Rect, s: &str, fg: Color32, bg: Color32) {
-    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), bg);
-    painter.text(rect.center(), Align2::CENTER_CENTER, s, theme::font_semibold(theme::FONT_SMALL), fg);
-}
-
-/// A right-pointing arrow painted as a shape (design: arrows are shapes, not glyphs).
-fn arrow(painter: &Painter, at: Pos2, color: Color32) {
-    let s = Stroke::new(1.2_f32, color);
-    painter.line_segment([at - Vec2::new(6.0, 0.0), at + Vec2::new(5.0, 0.0)], s);
-    painter.line_segment([at + Vec2::new(5.0, 0.0), at + Vec2::new(1.5, -3.5)], s);
-    painter.line_segment([at + Vec2::new(5.0, 0.0), at + Vec2::new(1.5, 3.5)], s);
-}
-
 /// A widget in `rect`, enabled or greyed out.
 fn put_enabled(ui: &mut egui::Ui, rect: Rect, enabled: bool, widget: impl egui::Widget) -> egui::Response {
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| ui.add_enabled(enabled, widget)).inner
@@ -521,16 +508,16 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
 
     // Line 1: side, lots, kind, symbol, OVERHELD | P/L and its share of equity.
     let (fg, pill_bg) = if sell { (theme::DOWN, theme::DOWN_BG) } else { (theme::UP, theme::UP_BG) };
-    pill_at(&painter, Rect::from_min_size(lr(x0, ys[0] - 9.0), Vec2::new(40.0, 18.0)), if sell { "SELL" } else { "BUY" }, fg, pill_bg);
+    widgets::pill_in(&painter, Rect::from_min_size(lr(x0, ys[0] - 9.0), Vec2::new(40.0, 18.0)), if sell { "SELL" } else { "BUY" }, fg, pill_bg);
     text(&painter, lr(x0 + 48.0, ys[0]), Align2::LEFT_CENTER, &format!("{:.2}", t.volume.get()), theme::font_numbers(theme::FONT_BODY), theme::TEXT);
     if !position {
-        pill_at(&painter, Rect::from_min_size(lr(x0 + 96.0, ys[0] - 9.0), Vec2::new(76.0, 18.0)), &kind_text(&t.side), theme::TEXT_SECONDARY, theme::BG_RAISED);
+        widgets::pill_in(&painter, Rect::from_min_size(lr(x0 + 96.0, ys[0] - 9.0), Vec2::new(76.0, 18.0)), &kind_text(&t.side), theme::TEXT_SECONDARY, theme::BG_RAISED);
     }
     if t.symbol != book.symbol {
-        pill_at(&painter, Rect::from_min_size(lr(x0 + 176.0, ys[0] - 9.0), Vec2::new(72.0, 18.0)), &t.symbol, theme::TEXT_SECONDARY, theme::BG_RAISED);
+        widgets::pill_in(&painter, Rect::from_min_size(lr(x0 + 176.0, ys[0] - 9.0), Vec2::new(72.0, 18.0)), &t.symbol, theme::TEXT_SECONDARY, theme::BG_RAISED);
     }
     if overheld {
-        pill_at(&painter, Rect::from_min_size(lr(x0 + 252.0, ys[0] - 9.0), Vec2::new(80.0, 18.0)), "OVERHELD", theme::DOWN, theme::DOWN_BG);
+        widgets::pill_in(&painter, Rect::from_min_size(lr(x0 + 252.0, ys[0] - 9.0), Vec2::new(80.0, 18.0)), "OVERHELD", theme::DOWN, theme::DOWN_BG);
     }
     match f.pl {
         Some(pl) => {
@@ -548,7 +535,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     // Line 2: entry -> target, if stopped, if hit, the way to the target.
     text(&painter, lr(x0, ys[1]), Align2::LEFT_CENTER, if position { "Entry" } else { "Waits at" }, small(), theme::TEXT_MUTED);
     text(&painter, lr(x0 + 54.0, ys[1]), Align2::LEFT_CENTER, &theme::fmt_level(t.price.get()), nums(), theme::TEXT);
-    arrow(&painter, lr(x0 + 136.0, ys[1]), theme::TEXT_MUTED);
+    widgets::arrow_right(&painter, lr(x0 + 136.0, ys[1]), theme::TEXT_MUTED);
     text(&painter, lr(x0 + 150.0, ys[1]), Align2::LEFT_CENTER, "Target", small(), theme::TEXT_MUTED);
     let target = if t.tp > Price::ZERO { theme::fmt_level(t.tp.get()) } else { "None".into() };
     text(&painter, lr(x0 + 196.0, ys[1]), Align2::LEFT_CENTER, &target, nums(), theme::TEXT);

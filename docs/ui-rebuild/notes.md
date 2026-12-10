@@ -760,3 +760,29 @@ Plan: `phase-6-plan.md`. Built by Eurielle part by part, a fresh review after ea
   because the bridge names both stop-limit types "order" (the bridge stays unchanged); "To stop
   reached" and the progress clamp at 0 have no test; the header is tinted while closing is Live,
   not while Locked as D3.12 says (Live is the state to notice).
+
+## Phase 7
+
+Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after each.
+
+### Where things live
+
+- `src/ui/history.rs`: the History tab (Part A) as four slots, `history.range`,
+  `history.tiles` (nine, always), `history.scorecard`, `history.list` (460 px, scrolls inside).
+  Pure parts: `status_text` (E4.2), `latest` (newest first, at most 1000, and the count),
+  `day_groups` and `day_label` (close day in the configured zone), `held_text`, `reason`,
+  `extra`, `stat_tiles` (win rate leaves flat trades out; "No losses" for the profit factor
+  without a loss), `bucket_text` (the scorecard rows).
+- Engine: `HistoryStatus` (Loading, Ready, NotConnected, Failed) in `LiveSnapshot`;
+  `HistoryStatus::after` keeps trades already shown when a refresh fails. A range switch clears
+  the list and shows "Loading..."; a load for a range that has since changed is dropped.
+  `Mt5Bridge::fetch_history` reads the bridge's `connected` flag (`Ok(None)` when it is false).
+  The bridge is unchanged.
+- `widgets::pill_in` and `widgets::arrow_right`: a painted pill and arrow, shared by the dock and
+  the History rows.
+
+### Things to know
+
+- The bridge sends at most 1,500 closed trades, so on a busy 30 days "of M" and the tiles count
+  at most 1,500. The bridge's cap is unchanged.
+- In `--demo` the range does not switch (the demo engine refuses every action).

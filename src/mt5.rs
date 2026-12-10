@@ -630,13 +630,17 @@ impl Mt5Bridge {
         serde_json::from_value(flow_val.clone()).ok()
     }
 
-    pub fn fetch_history(&self, from_utc: i64) -> Result<Vec<ClosedTrade>, String> {
+    /// Closed trades since `from_utc`, or `None` when MetaTrader 5 is not connected.
+    pub fn fetch_history(&self, from_utc: i64) -> Result<Option<Vec<ClosedTrade>>, String> {
         let val = self.call("history", json!({ "from_utc": from_utc }))?;
+        if val.get("connected").and_then(Value::as_bool) == Some(false) {
+            return Ok(None);
+        }
         let arr = val
             .get("trades")
             .cloned()
             .unwrap_or_else(|| Value::Array(vec![]));
-        serde_json::from_value(arr).map_err(|e| e.to_string())
+        serde_json::from_value(arr).map(Some).map_err(|e| e.to_string())
     }
 
     pub fn place_orders(

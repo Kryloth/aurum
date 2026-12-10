@@ -491,6 +491,21 @@ pub fn two_step_button<'a>(ui: &mut Ui, rect: Rect, id: Id, enabled: bool, butto
 // Display
 // =============================================================================================
 
+/// A pill painted in `rect` (a badge or a tag in a painted row).
+pub fn pill_in(painter: &egui::Painter, rect: Rect, s: &str, fg: Color32, bg: Color32) {
+    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), bg);
+    painter.text(rect.center(), Align2::CENTER_CENTER, s, theme::font_semibold(theme::FONT_SMALL), fg);
+}
+
+/// A right-pointing arrow painted as a shape, centred at `at` (design: arrows are shapes, not
+/// font glyphs).
+pub fn arrow_right(painter: &egui::Painter, at: Pos2, color: Color32) {
+    let s = Stroke::new(1.2_f32, color);
+    painter.line_segment([at - Vec2::new(6.0, 0.0), at + Vec2::new(5.0, 0.0)], s);
+    painter.line_segment([at + Vec2::new(5.0, 0.0), at + Vec2::new(1.5, -3.5)], s);
+    painter.line_segment([at + Vec2::new(5.0, 0.0), at + Vec2::new(1.5, 3.5)], s);
+}
+
 /// A fixed-size cell: a 12 px label over a value in the numbers font. Clickable (for pop-overs).
 pub fn stat_cell(ui: &mut Ui, size: Vec2, label: &str, value: &str, value_color: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
