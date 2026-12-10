@@ -26,19 +26,6 @@ fn without_comments(text: &str) -> String {
         .join("\n")
 }
 
-/// `crate :: db` and `crate::db` read the same.
-fn tight(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find("::") {
-        out.push_str(rest[..i].trim_end_matches([' ', '\t']));
-        out.push_str("::");
-        rest = rest[i + 2..].trim_start_matches([' ', '\t']);
-    }
-    out.push_str(rest);
-    out
-}
-
 fn line_of(text: &str, offset: usize) -> usize {
     text[..offset].matches('\n').count() + 1
 }
@@ -47,68 +34,134 @@ fn is_ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// Every place `needle` appears as a whole path segment or word (not inside a longer name).
-fn word_hits(text: &str, needle: &str) -> Vec<usize> {
-    let mut hits = Vec::new();
-    let mut from = 0;
-    while let Some(i) = text[from..].find(needle).map(|i| i + from) {
-        let before_ok = !text[..i].chars().next_back().is_some_and(is_ident);
-        let after_ok = !text[i + needle.len()..].chars().next().is_some_and(is_ident);
-        if before_ok && after_ok {
-            hits.push(i);
+/// The offset after any whitespace (newlines too) from `i`.
+fn skip_ws(s: &str, i: usize) -> usize {
+    i + s[i..].len() - s[i..].trim_start().len()
+}
+
+/// The identifier starting at `i`, if one does.
+fn ident_at(s: &str, i: usize) -> Option<&str> {
+    let len = s[i..].find(|c: char| !is_ident(c)).unwrap_or(s.len() - i);
+    (len > 0).then(|| &s[i..i + len])
+}
+
+/// After `::` (whitespace allowed around it) at `i`: the offset past it.
+fn after_colons(s: &str, i: usize) -> Option<usize> {
+    let j = skip_ws(s, i);
+    s[j..].starts_with("::").then(|| skip_ws(s, j + 2))
+}
+
+/// Every place `word` stands alone (not inside a longer name).
+fn word_hits(text: &str, word: &str) -> Vec<usize> {
+    text.match_indices(word)
+        .map(|(i, _)| i)
+        .filter(|&i| {
+            !text[..i].chars().next_back().is_some_and(is_ident) && !text[i + word.len()..].chars().next().is_some_and(is_ident)
+        })
+        .collect()
+}
+
+/// The first name of each top-level item in the `{..}` group opening at `open`, with its offset:
+/// `{a::{b}, db as d}` gives `a` and `db`.
+fn group_heads(s: &str, open: usize) -> Vec<(usize, &str)> {
+    let mut heads = Vec::new();
+    let (mut depth, mut expect_head) = (0, true);
+    for (i, c) in s[open..].char_indices().map(|(k, c)| (open + k, c)) {
+        match c {
+            '{' => {
+                depth += 1;
+                expect_head = depth == 1;
+            }
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            ',' if depth == 1 => expect_head = true,
+            c if expect_head && depth == 1 && is_ident(c) => {
+                heads.extend(ident_at(s, i).map(|name| (i, name)));
+                expect_head = false;
+            }
+            _ => {}
         }
-        from = i + needle.len();
     }
-    hits
+    heads
+}
+
+/// Where each `crate::<first>` path starts, whether its first segment is a `{..}` group, and that
+/// segment's names: one, or the group's.
+fn crate_paths(code: &str) -> Vec<(usize, bool, Vec<(usize, &str)>)> {
+    let mut paths = Vec::new();
+    for at in word_hits(code, "crate") {
+        let Some(j) = after_colons(code, at + "crate".len()) else { continue };
+        if code[j..].starts_with('{') {
+            paths.push((at, true, group_heads(code, j)));
+        } else if let Some(name) = ident_at(code, j) {
+            paths.push((at, false, vec![(j, name)]));
+        }
+    }
+    paths
 }
 
 /// The UI rule, for one file's text: each violation as "line N: what".
 fn ui_violations(text: &str) -> Vec<String> {
-    let code = tight(&without_comments(text));
+    let code = without_comments(text);
     let mut found = Vec::new();
-    for needle in ["crate::db", "crate::mt5", "rusqlite", "reqwest"] {
-        for at in word_hits(&code, needle) {
-            found.push((at, format!("uses `{needle}`")));
+    for (at, grouped, heads) in crate_paths(&code) {
+        for (_, name) in heads.into_iter().filter(|(_, n)| ["db", "mt5"].contains(n)) {
+            found.push((at, if grouped { format!("imports `{name}` in a `crate::{{..}}` group") } else { format!("uses `crate::{name}`") }));
         }
     }
-    // `use crate::{config, db};` and its multi-line forms.
-    let mut from = 0;
-    while let Some(start) = code[from..].find("crate::{").map(|i| i + from) {
-        let end = code[start..].find('}').map_or(code.len(), |i| start + i);
-        let group = &code[start..end];
-        for name in ["db", "mt5"] {
-            if !word_hits(group, name).is_empty() {
-                found.push((start, format!("imports `{name}` in a `crate::{{..}}` group")));
-            }
-        }
-        from = start + 1;
+    for needle in ["rusqlite", "reqwest"] {
+        found.extend(word_hits(&code, needle).into_iter().map(|at| (at, format!("uses `{needle}`"))));
     }
-    for (i, _) in code.match_indices(".state") {
-        let rest = code[i + ".state".len()..].trim_start();
-        if rest.starts_with('.') && rest[1..].trim_start().starts_with("write") {
-            found.push((i, "writes engine state directly (use an Engine method)".to_string()));
+    // `.state.write()`, with any whitespace around the dots.
+    for at in word_hits(&code, "state") {
+        let dot_before = code[..at].trim_end().ends_with('.');
+        let j = skip_ws(&code, at + "state".len());
+        let writes = code[j..].starts_with('.') && {
+            let k = skip_ws(&code, j + 1);
+            ident_at(&code, k) == Some("write") && code[skip_ws(&code, k + "write".len())..].starts_with('(')
+        };
+        if dot_before && writes {
+            found.push((at, "writes engine state directly (use an Engine method)".to_string()));
         }
     }
     found.sort();
     found.into_iter().map(|(at, what)| format!("line {}: {what}", line_of(&code, at))).collect()
 }
 
-/// The rule for the two files the compile-fail probe includes.
+/// The rule for the two files the compile-fail probe includes: `use` only `std`, `serde`,
+/// `super::*` and the money types, and no other `crate::` path anywhere.
 fn probe_file_violations(text: &str) -> Vec<String> {
-    let code = tight(&without_comments(text));
+    let code = without_comments(text);
     let mut found = Vec::new();
-    for (n, line) in code.lines().enumerate() {
-        let t = line.trim_start();
-        if let Some(path) = t.strip_prefix("use ") {
-            let ok = ["std::", "serde::", "crate::model::money::", "super::"].iter().any(|p| path.starts_with(p));
-            if !ok {
-                found.push(format!("line {}: `{}` (only std, serde, crate::model::money and super)", n + 1, t));
-            }
+    for at in word_hits(&code, "use") {
+        let j = skip_ws(&code, at + "use".len());
+        let ok = match ident_at(&code, j) {
+            Some("std" | "serde" | "crate") => true,
+            Some("super") => after_colons(&code, j + "super".len()).is_some_and(|k| code[k..].starts_with('*')),
+            _ => false,
+        };
+        if !ok {
+            let what: String = code[j..].chars().take_while(|&c| c != ';' && c != '\n').collect();
+            found.push(format!("line {}: `use {what}` (only std, serde, super::* and crate::model::money)", line_of(&code, at)));
         }
-        for (i, _) in line.match_indices("crate::") {
-            if !line[i..].starts_with("crate::model::money::") {
-                found.push(format!("line {}: reaches `{}`", n + 1, line[i..].split_whitespace().next().unwrap_or("")));
-            }
+    }
+    for (at, _, heads) in crate_paths(&code) {
+        let money = heads.iter().all(|&(i, name)| {
+            name == "model"
+                && after_colons(&code, i + "model".len()).is_some_and(|k| {
+                    if code[k..].starts_with('{') {
+                        group_heads(&code, k).iter().all(|&(_, n)| n == "money")
+                    } else {
+                        ident_at(&code, k) == Some("money")
+                    }
+                })
+        });
+        if heads.is_empty() || !money {
+            found.push(format!("line {}: reaches outside crate::model::money", line_of(&code, at)));
         }
     }
     found
@@ -175,6 +228,13 @@ fn the_ui_scanner_catches_every_spelling_and_ignores_comments() {
     assert!(ui_violations("// use crate::db;\nuse crate::model::Candle; // not crate::mt5").is_empty());
     assert!(ui_violations("use crate::dbx;\nlet my_crate::db = 1;\nuse crate::{config, model};").is_empty());
     assert!(ui_violations("let s = engine.state.read();").is_empty(), "reading is fine");
+    // Review of f60e0c0: nested groups and paths split across lines.
+    assert_eq!(ui_violations("use crate::{a::{b}, db};"), ["line 1: imports `db` in a `crate::{..}` group"]);
+    assert_eq!(ui_violations("use crate::{engine::{X, Y}, mt5::Tick};"), ["line 1: imports `mt5` in a `crate::{..}` group"]);
+    assert_eq!(ui_violations("use crate::\n    db::X;"), ["line 1: uses `crate::db`"]);
+    assert_eq!(ui_violations("x;\nuse crate\n    ::mt5::Tick;"), ["line 2: uses `crate::mt5`"]);
+    assert_eq!(ui_violations("e . state . write().x = 1;"), ["line 1: writes engine state directly (use an Engine method)"]);
+    assert!(ui_violations("use crate::{model::{Candle, Tick}, engine};").is_empty());
     assert_eq!(ui_violations("let u = \"https://example.test\"; use crate::db;").len(), 1, "a URL's // is not a comment");
 }
 
@@ -184,4 +244,9 @@ fn the_probe_file_scanner_allows_only_std_serde_money_and_super() {
     assert!(!probe_file_violations("use crate::config::AppConfig;").is_empty());
     assert_eq!(probe_file_violations("let x = crate::engine::NOW;").len(), 1);
     assert!(probe_file_violations("// use crate::db;").is_empty());
+    // Review of f60e0c0.
+    assert!(probe_file_violations("use crate::model::money;\nuse crate::model::{money::Price};").is_empty());
+    assert!(!probe_file_violations("use super::super::engine::X;").is_empty());
+    assert!(!probe_file_violations("mod t { use other::X; }").is_empty());
+    assert!(!probe_file_violations("use crate::\n    config::X;").is_empty());
 }
