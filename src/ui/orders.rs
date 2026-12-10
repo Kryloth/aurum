@@ -614,6 +614,15 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
     text(&painter, Pos2::new(sw.right() + 8.0, y), Align2::LEFT_CENTER, label, small(), if state.close_unlocked { theme::DOWN } else { theme::TEXT_MUTED });
 }
 
+/// The narrowest an order card gets: room for its three blocks and a track.
+pub const CARD_MIN_W: f32 = 640.0;
+
+/// An order card's width in a dock `w` wide: 70% of it (Mulla: "each order is too wide reduce
+/// them by 30%"), never under `CARD_MIN_W` nor over the dock.
+pub fn card_width(w: f32) -> f32 {
+    (w * 0.7).max(CARD_MIN_W).min(w)
+}
+
 /// The left block of a row (side, lots, P/L, who and when), its right block (facts and
 /// buttons) and the gaps around the track between them. They grow with the dock's width, each
 /// between a floor and a ceiling, never with data.
@@ -669,7 +678,7 @@ fn paint_labels(ui: &egui::Ui, painter: &Painter, bar: Rect, marks: &[&Mark], y:
 
 #[allow(clippy::too_many_arguments)]
 fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book, t: &AccountTrade, state: &mut CockpitState, focus: &mut Option<ChartFocus>, now: i64) -> Rect {
-    let w = ui.available_width();
+    let w = card_width(ui.available_width());
     let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
     let f = row_figures(book, t);
     let position = is_position(t);
@@ -1109,6 +1118,25 @@ mod tests {
         }
         assert_eq!(row_columns(600.0), (160.0, 250.0, 18.0));
         assert_eq!(row_columns(1600.0), (230.0, 330.0, 36.0));
+    }
+
+    #[test]
+    fn an_order_card_is_seventy_percent_of_the_dock_but_keeps_its_track() {
+        // The default window's dock (about 1,120): 70% = 784.
+        assert_eq!(card_width(1120.0), 784.0);
+        assert_eq!(card_width(1600.0), 1120.0);
+        // A narrow dock cannot lose 30% and keep a track: the card stops at CARD_MIN_W, or the
+        // whole dock when that is narrower.
+        assert_eq!(card_width(700.0), CARD_MIN_W);
+        assert_eq!(card_width(600.0), 600.0);
+        for w in [600.0, 700.0, 900.0, 1120.0, 1600.0] {
+            let c = card_width(w);
+            let (l, r, g) = row_columns(c);
+            assert!(c <= w && (c >= CARD_MIN_W.min(w)), "width {w}");
+            if c >= CARD_MIN_W {
+                assert!(c - 28.0 - l - r - 2.0 * g >= 120.0, "width {w}: the track is too short");
+            }
+        }
     }
 
     #[test]
