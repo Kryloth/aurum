@@ -1,48 +1,202 @@
-# Aurum — Native Gold (`XAUUSD`) Trading Desk & Iron Guard
+<p align="center">
+  <img src="icons/128x128.png" width="96" alt="Aurum">
+</p>
 
-**Aurum** is a 100% pure-Rust, GPU-accelerated native Windows desktop trading application built from first principles for Gold (`XAUUSD`) scalping on MetaTrader 5. Zero browser tabs, zero Electron/WebView, zero visible terminal windows — just a single standalone `Aurum.exe`.
+<h1 align="center">Aurum</h1>
 
-## Why Aurum Exists
+<p align="center">
+  A native Windows trading desk for gold (XAUUSD) on MetaTrader 5, with a discipline lock that stops you before your worst day does.
+</p>
 
-1. **Zero-Setup Single `.exe` Distribution & Clean Exit:**
-   - Send `Aurum.exe` to any Windows PC with MetaTrader 5 installed — on first launch it automatically sets up its private `MetaTrader5` bridge runtime (using system Python or downloading official portable Python 3.12 if Python isn't installed), discovers broker-branded MT5 folders via `origin.txt`, compiles & registers `AurumTickPush.ex5` + `AurumCalendar.ex5`, and auto-detects the broker's Gold symbol (`XAUUSD`, `XAUUSDm`, `XAUUSD247`, `GOLD`, etc.).
-   - Compiled as a native Windows GUI binary (`windows_subsystem = "windows"`). Closing Aurum automatically terminates its hidden MT5 bridge process via a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
-2. **Iron Guard Discipline Engine (Persisted & Frozen Per Day in SQLite):**
-   - **No Mid-Session Loosening:** At the start of each trading day, your active Iron Guard limits (`daily_loss_limit`, `peak_giveback_limit`, `peak_lock_arm_at`, `daily_profit_ceiling`, lot caps, `allow_override`) are frozen into SQLite (`discipline_days.effective_rules_json`). Any changes saved during the session are queued and only take effect on the **next trading day**.
-   - **Daily Profit Target Warning** & **Hard Daily Profit Ceiling Auto-Lock**
-   - **Peak Give-Back Lock** — once realized profit crosses the arm threshold, giving back more than your configured buffer from intraday peak automatically locks order entry for the rest of the day
-   - **Daily Loss Limit Auto-Lock** & **Post-Loss Cooldown Timer** (blocks revenge flipping)
-   - **Defense-in-Depth Security & Lot Caps** (ported from `harden/order-auth` `9cb4668` + `e07a675`):
-     - **Per-session 256-bit OS CSPRNG token** (`AURUM_SESSION_TOKEN`) required on all mutating bridge RPCs (`place_orders`, `modify_sltp`, `close_trades`) via constant-time `hmac.compare_digest`
-     - **Hard per-order & per-batch lot caps** (defaults `2.0` / `5.0` lots; zero/negative/`NaN` always fall back to safe defaults) checked **before and after** broker-step half-up rounding in both Rust and `mt5_bridge.py`
-     - **Hardened TCP tick push listener (`127.0.0.1:47331`)**: 64 KB line buffer ceiling, 10s first-line / 300s idle timeouts reset **only** by valid accepted tick lines (bare newlines/junk cannot hold the socket), max 4 concurrent clients
-   - **3-Minute Scalp Hold Alarm** — native Windows audio chime when a losing scalp crosses the hold-time warning threshold
-   - **"Done For Today"** — locks trading for the day, optionally closes MetaTrader 5, and exits cleanly
-3. **Decision-First Market Intelligence:**
-   - **60fps GPU Candlestick Chart** with pan/zoom, live tick bar updates, **EMA 20/50** (solid), **15m EMA 20/50 overlay** (dashed on 1m/5m), **Intraday Session VWAP**, **Yesterday/Today H/L levels**, **Asia/London/Overlap/NY session shading**, **on-chart news markers**, **open-position Entry/TP/SL + Combined Breakeven lines**, and **armed order TP/SL preview lines**
-   - **Setup Radar** — multi-timeframe trend matrix (`1m / 5m / 15m / 1h / 4h`), RSI(14), ATR stretch, WIB session quality badge, equity-scaled safe lot suggestion, and live setup verdict (`A+ Buy Dip`, `A+ Sell Bounce`, `Extended — Don't Chase`, `Chop`, `Danger Session`)
-   - **Fast Scalper Execution** — 1-click **Move SL → Breakeven**, 1-click **+SL Emergency Stop** on unprotected positions, 400ms anti-double-click guard on Close / Batch Close, half-up `Decimal` lot snapping, and automatic 1× requote retry on open & close
-   - **History & Leak Scorecard** — breaks down P&L by hold time (`0–10s`, `11s–3m`, `3m+`) and **With vs Counter 15m Trend**
-   - **News & Empirical Swing Outlooks** — MT5 economic calendar with forecast-only historical reactions, RSS gold headlines (word-boundary sentiment scoring), FXSSI retail positioning, and 1h/4h/12h empirical swing ranges
-   - **Built-in MCP Server (`Aurum.exe --mcp`)** — query Setup Radar, Iron Guard status, upcoming news, and swing outlooks from AI coding/chat clients over stdio JSON-RPC
+<p align="center">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2021-b7410e?logo=rust&logoColor=white">
+  <img alt="egui" src="https://img.shields.io/badge/UI-egui%200.31-4a5568">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-0078d6?logo=windows&logoColor=white">
+  <img alt="MetaTrader 5" src="https://img.shields.io/badge/broker-MetaTrader%205-2c6fb7">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
+</p>
 
-## Keyboard Shortcuts
+![Aurum: chart, order ticket, account and open orders](docs/screenshots/hero.png)
 
-- `1` – `7`: Switch timeframe (`1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1D`)
-- `R` or double-click chart: Reset chart zoom & snap to live
-- `Esc`: Disarm order ticket and re-lock quick-close controls
+Aurum is one standalone `Aurum.exe`, written in Rust: no browser, no Electron, no console
+window. It draws a TradingView-style chart, places and manages orders through your MetaTrader 5
+terminal, and puts an **Iron Guard** between you and the order button. The guard holds daily
+loss and profit limits, a peak give-back lock and a cooldown after a loss, and they freeze for
+the day, so you cannot loosen them in the heat of the moment.
 
-## Data & Config Locations
+## Contents
 
-- Config: `%LOCALAPPDATA%\Aurum\config.json`
-- SQLite DB: `%LOCALAPPDATA%\Aurum\aurum.db`
-- MT5 Services (auto-installed into MT5 data folder): `AurumTickPush.mq5` (1ms tick push on `127.0.0.1:47331`) & `AurumCalendar.mq5` (`aurum_calendar.json`)
+- [Features](#features)
+- [Screenshots](#screenshots)
+- [Getting started](#getting-started)
+- [The Iron Guard](#the-iron-guard)
+- [MCP server for AI clients](#mcp-server-for-ai-clients)
+- [Keyboard and mouse](#keyboard-and-mouse)
+- [Building and testing](#building-and-testing)
+- [Project layout](#project-layout)
+- [Safety](#safety)
+- [License](#license)
 
-## Building From Source
+## Features
+
+**Chart**
+- Candles from 1 minute to 1 day, live from every tick, with pan, zoom and a price scale you can
+  drag, like TradingView's.
+- EMA 20 and 50 with the 15-minute trend overlaid on short timeframes, session VWAP, yesterday's
+  and today's highs and lows, and the Sydney, Tokyo, London and New York sessions.
+- Economic releases on the chart. Click a marked candle to see what came out and how gold
+  usually reacts to it.
+- Your positions and pending orders as lines. Drag a target or stop line to move it on the
+  broker.
+
+**Trading**
+- A compact order ticket: buy or sell, lots, take profit and stop loss in dollars, with each
+  level's price and what it makes if hit, worked out from your broker's own contract values.
+- Batches of 1 to 20 orders, a safe lot size from your equity, and a switch that keeps the ticket
+  locked until you arm it.
+- An Orders dock with every position and pending order: live P/L, the path to target and stop,
+  "Stop to entry", "+SL" for a position without a stop, and two-click closing behind its own
+  lock.
+
+**Market**
+- A setup radar that reads the trend on five timeframes, RSI, stretch from the mean and the
+  session, and says in plain words whether the setup is worth taking.
+- An Outlook for the next hour, 4 hours or 12 hours: the range gold most likely stays in, how far
+  it swings, and which way it leans, from 60 days of its own history, widened for scheduled news.
+- A daily summary of the last seven days: what gold did, which release moved it and what the
+  news talked about.
+- Coming-up and past economic news from your terminal's calendar, with gold headlines from RSS.
+
+**Account and history**
+- Balance, equity, free margin, today's P/L and open P/L, live from your terminal.
+- Closed trades grouped by day, with win rate, profit factor and a "leak" scorecard by hold time
+  and by trading with or against the 15-minute trend.
+
+## Screenshots
+
+| Orders dock | Iron Guard lock |
+| :-: | :-: |
+| ![Orders dock with positions and pending orders](docs/screenshots/dock.png) | ![The order ticket under the Iron Guard's lock](docs/screenshots/locked.png) |
+
+The History, Market, News and Guard tabs:
+
+![History, Market, News and Guard tabs](docs/screenshots/panels.png)
+
+All screenshots come from Aurum's built-in demo (`Aurum.exe --demo`), so every figure in them is
+sample data.
+
+## Getting started
+
+You need Windows 10 or 11 and a MetaTrader 5 terminal logged in to your broker.
+
+1. Build `Aurum.exe` (see [Building and testing](#building-and-testing)) and run it.
+2. On first launch Aurum sets itself up: it prepares a private Python runtime for its
+   MetaTrader 5 bridge (it uses your Python, or fetches the official portable Python 3.12), finds
+   your terminal's data folder, installs two small MetaTrader 5 services (`AurumTickPush` for live
+   ticks and `AurumCalendar` for the economic calendar) and detects your broker's gold symbol
+   (`XAUUSD`, `XAUUSDm`, `XAUUSD247`, `GOLD` and the like).
+3. If MetaTrader 5 was open during setup, close it once and press **Install or verify the MT5
+   services** in Settings.
+
+Settings, rules and history are kept in `%LOCALAPPDATA%\Aurum` (`config.json`, `aurum.db`).
+Closing Aurum also ends its hidden bridge process.
+
+To look around without a broker, start it in demo mode. Nothing is sent anywhere, and every
+order action is refused.
 
 ```powershell
-cargo test
-cargo build --release
+.\Aurum.exe --demo
+.\Aurum.exe --demo --demo-state locked --tab guard
 ```
 
-The standalone executable is written to `target\release\Aurum.exe`.
+## The Iron Guard
+
+The guard is a soft daily check that reads your closed trades only. It adds up today's closed
+deals exactly as MetaTrader 5 reports them, and never looks at floating P/L.
+
+- **Daily loss limit:** trading locks for the day once today's closed result reaches it.
+- **Daily target and hard ceiling:** a warning at the target, a lock at the ceiling.
+- **Peak give-back lock:** once today's profit passes an arming level, giving back more than
+  your buffer from the day's peak locks trading.
+- **Cooldown:** a pause after a losing trade, against revenge trading.
+- **Lot caps:** per order, per batch and in total, checked before anything reaches the broker.
+- **Optional news block:** no new orders around big US releases.
+- **Done for today:** locks the day, and can close MetaTrader 5 and Aurum with it.
+
+The day's limits are frozen when the day starts. Changes you save apply from the next trading
+day, so a limit cannot be loosened mid-session. A lock never hides closing positions or moving
+stops.
+
+## MCP server for AI clients
+
+`Aurum.exe --mcp` runs a Model Context Protocol server over stdio that reads Aurum's own
+database. Settings has a button that copies the client configuration. Its tools:
+
+| Tool | Returns |
+| --- | --- |
+| `get_setup_radar` | The setup radar's verdict and its readings |
+| `get_iron_guard_status` | Today's rules and where the guard stands |
+| `get_upcoming_news` | Scheduled releases with gold's typical reaction to each |
+| `get_swing_outlook` | The Outlook for a horizon: range, swing, lean and the releases to watch |
+
+## Keyboard and mouse
+
+| Key or click | Does |
+| --- | --- |
+| `1` to `7` | Candle size: 1m, 5m, 15m, 30m, 1h, 4h, 1D |
+| `R` | Reset the chart view |
+| `A` | Price scale back to auto |
+| Double-click the chart | Go to the latest bar, keeping the zoom |
+| Double-click the price axis | Price scale back to auto |
+| `Esc` | Close a pop-over or menu; otherwise lock the ticket and closing |
+
+## Building and testing
+
+You need the stable Rust toolchain for Windows (MSVC).
+
+```powershell
+cargo build --release
+cargo test
+```
+
+The executable is written to `target\release\Aurum.exe`.
+
+`tools\verify-aurum.ps1` is the full check. It builds, runs the Rust and bridge tests, proves at
+compile time that prices, dollars and lots cannot be mixed up, and takes demo screenshots on a
+hidden desktop. It prints PASS or FAIL.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-aurum.ps1
+```
+
+The Outlook, the daily summary and the news explanations are checked against fixtures made from
+the original Python code (`tests/fixtures`; each generator says what it runs as it was).
+
+## Project layout
+
+| Path | What is there |
+| --- | --- |
+| `src/ui/` | The window: chart, order ticket, Orders dock and every tab |
+| `src/engine.rs` | Background work: market data, orders, history, news |
+| `src/discipline.rs` | The Iron Guard |
+| `src/mt5.rs`, `assets/mt5_bridge.py` | The MetaTrader 5 bridge |
+| `src/outlook.rs`, `src/digest.rs` | The Outlook and the daily summary |
+| `src/mcp.rs` | The MCP server |
+| `assets/*.mq5` | The two MetaTrader 5 services |
+| `docs/` | Design notes and feature notes |
+
+## Safety
+
+Aurum places, changes and closes **real orders with real money** through your MetaTrader 5
+terminal. Try it on a demo account first.
+
+- Orders go out only from an armed ticket, and closing sits behind its own lock and a
+  two-click confirm.
+- An order the broker refuses is never resent automatically.
+- The bridge only takes order commands that carry a secret token created for each session.
+
+The software is provided as is, with no warranty (see the license).
+
+## License
+
+[MIT](LICENSE)
