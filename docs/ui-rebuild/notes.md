@@ -589,3 +589,39 @@ Minor findings left (from the Phase 2 review):
 ## Phase 4 review (main session)
 
 Fix pass a528a25..d0461d9 verified (209 tests). Left for the final pass: the spike note can name a release that has not come out yet when it falls exactly at the candle close (fix4-next15); at 1100 px the chart toolbar is cut off after the News chip.
+
+## Checks before Phase 5
+
+Design: `checks-before-phase-5.md`. What later phases must know.
+
+### Where things live
+
+- `docs/features/`: one note per settled feature (sessions and overlays, draggable order lines,
+  order ticket and steppers, off-screen screenshots). Update the matching note when a phase
+  changes one of them.
+- `src/model/mod.rs`: the shared data (candles, calendar events, headlines, ticks, positions,
+  closed trades, account, desk, symbol spec, tick flow). The UI imports these from `crate::model`
+  only; `db.rs` and `mt5.rs` re-export them for their own callers.
+- `src/model/money.rs`: `Price`, `Dollars`, `Lots`. In with `new`, out with `get`. A dollar amount
+  becomes a price only in `order_math::level_for_amount`, a price becomes dollars only in
+  `order_math::amount_at`. `Dollars`: `+ - neg Sum max scale round_cents ratio`; `Lots`:
+  `+ - Sum times exceeds snap_half_up is_finite`; `Price` has no arithmetic. Each serializes as a
+  bare number.
+- Typed: order maths, `AccountTrade` and `ClosedTrade` levels and sizes, order lines, `ChartAction`
+  (`SetPositionSltp` prices, `SetTicketAmount` dollars), the ticket (`order_lots -> Lots`, amounts
+  `Dollars`), the engine's `place_orders`, `move_to_breakeven`, `set_positions_sltp`, the guard's
+  config limits, `check_order_allowed`, the lock triggers and `GuardSnapshot`'s money fields.
+  Plain `f64`: everything display or statistics, `AccountInfo`, `Tick`, candles, `max_spread_warn`.
+- Settings fields for typed limits use `cockpit::drag_typed` (a `DragValue` over the number inside).
+- `tests/fixtures/config/`: inputs and the exact files today's code writes; the test
+  `config_files_are_written_exactly_as_before` (config.rs) holds every config change to them.
+
+### Things to know
+
+- **Phase 6:** the "+SL -$N" button on an open position (cockpit.rs, marked) still turns dollars
+  into a stop price by hand, rounded to 3 dp, not through `level_for_amount` (tick-snapped). Kept
+  as it was in this refactor; rebuild it on `level_for_amount` when the dock is rebuilt.
+- The guard still checks orders against a volume step of 0.01 (`engine.rs`, `Lots::new(0.01)`),
+  not the symbol's own step; changing that changes the guard.
+- Demo screenshots follow the wall clock (`main.rs`), so two runs of one shot are never
+  pixel-identical; compare shots by eye, or by values.
