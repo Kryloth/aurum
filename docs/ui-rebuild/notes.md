@@ -966,9 +966,6 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   (labels centred on their ticks, kept inside, 16 px apart, `None` when they cannot fit, and then
   the key words are dropped), `row_columns` (the three blocks grow with the dock's width between
   floors and ceilings; Mulla asked for it to be responsive, not bunched).
-- Each card is 70% of the dock's width (Mulla: "each order is too wide reduce them by 30%"),
-  never under `CARD_MIN_W` (640) nor over the dock (`card_width`), left-aligned under the full-width
-  header. At the 1,100 px window the dock is about 700 px, so the cards stay at 640.
 - Fixed slots: `ROW_H` 106 (was 92), so the default 260 px dock shows a little under two rows. A
   track narrower than 420 px puts what a level makes under its price; that follows the width,
   never the data.
