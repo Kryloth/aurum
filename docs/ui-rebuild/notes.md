@@ -862,3 +862,10 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
 
 - A headline row's click does nothing beyond its link (the old row also centred the chart on
   its time; Aurum's chart has no "centre on a time" request outside releases and spans).
+- Left from the Part D review (minor): small reports (importance 1, under "All reports") get the
+  medium dot's colour, not the old grey; no test covers the 400 cap, the amber threshold, the
+  meta lines or the time zone; `all_news` lowercases every event's names each frame even with
+  an empty search; the reaction line has no thousands separator; `ChartState.visible` keeps the
+  last range if the chart stops drawing; a release click opens the Release desk (which brings
+  the chart to it) rather than only centring it; a very long plain name beside the countdown
+  was not tried at the narrowest panel.
