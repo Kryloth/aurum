@@ -2,7 +2,7 @@
 //! their new homes (design "Layout"). Later phases rebuild each one.
 
 use crate::config::ConfigDraft;
-use crate::discipline::{GuardStateKind, UNLOCK_PHRASE};
+use crate::discipline::GuardStateKind;
 use crate::engine::{Engine, LiveSnapshot};
 use crate::indicators::{SetupVerdict, TrendDir};
 use crate::model::{AccountTrade, Dollars, Lots, Price};
@@ -68,6 +68,10 @@ pub struct CockpitState {
     pub side_buy: bool,
     pub lots_str: String,
     pub count: usize,
+    /// "Any": the order count comes from its own stepper (1-20, D3.3).
+    pub count_any: bool,
+    /// When Go last sent, so the note line shows that send's result.
+    pub sent_at: Option<i64>,
     pub use_tp: bool,
     pub tp_str: String,
     pub use_sl: bool,
@@ -88,6 +92,8 @@ impl Default for CockpitState {
             side_buy: true,
             lots_str: "0.05".into(),
             count: 1,
+            count_any: false,
+            sent_at: None,
             use_tp: true,
             tp_str: "5".into(),
             use_sl: true,
@@ -114,6 +120,50 @@ impl CockpitState {
             Level::Target => (self.use_tp, self.tp_str) = (true, text),
             Level::Stop => (self.use_sl, self.sl_str) = (true, text),
         }
+    }
+
+    /// Whether the target or the stop band is on.
+    pub fn band_on(&self, level: Level) -> bool {
+        match level {
+            Level::Target => self.use_tp,
+            Level::Stop => self.use_sl,
+        }
+    }
+
+    /// Turns a band on or off. Turning the stop on starts it at the profit amount (D3.5).
+    pub fn set_band(&mut self, level: Level, on: bool) {
+        match level {
+            Level::Target => self.use_tp = on,
+            Level::Stop => {
+                if on && !self.use_sl && self.use_tp && self.amount(Level::Target).is_some() {
+                    self.sl_str = self.tp_str.clone();
+                }
+                self.use_sl = on;
+            }
+        }
+    }
+
+    /// The band's dollar amount as typed (at least $1 when it cannot be read).
+    pub fn amount_value(&self, level: Level) -> f64 {
+        let s = match level {
+            Level::Target => &self.tp_str,
+            Level::Stop => &self.sl_str,
+        };
+        s.trim().parse::<f64>().ok().filter(|v| *v > 0.0).unwrap_or(1.0)
+    }
+
+    /// A stepper moved a band to `dollars`: the band turns on (the stepper contract).
+    pub fn set_amount_value(&mut self, level: Level, dollars: f64) {
+        self.set_amount(level, Dollars::new(dollars));
+    }
+
+    /// The band's amount when it is on and a positive number.
+    pub fn amount(&self, level: Level) -> Option<Dollars> {
+        let (on, s) = match level {
+            Level::Target => (self.use_tp, &self.tp_str),
+            Level::Stop => (self.use_sl, &self.sl_str),
+        };
+        on.then(|| s.trim().parse::<f64>().ok()).flatten().filter(|v| *v > 0.0).map(Dollars::new)
     }
 
     /// The lots an order from the ticket goes out with: the typed lots snapped half up to the
@@ -254,307 +304,19 @@ fn render_trade_tab(
         ui.add_space(6.0);
     }
 
-    // 2. IRON GUARD LOCK OVERLAY OR ORDER TICKET
-    let guard_blocked = snap.guard.as_ref().map(|g| !g.can_trade).unwrap_or(false);
-    if guard_blocked {
-        if let Some(ref g) = snap.guard {
-            tinted_frame(theme::DOWN_BG, theme::DOWN).show(ui, |ui| {
+    // 2. Guard soft warnings (Part B turns these into the one status line).
+    if let Some(ref g) = snap.guard {
+        for w in g.warnings.iter().filter(|_| g.can_trade) {
+            tinted_frame(theme::WARNING_BG, theme::WARNING).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(if g.state == GuardStateKind::Locked {
-                        "IRON GUARD — TRADING LOCKED FOR TODAY"
-                    } else {
-                        "IRON GUARD — ANTI-TILT COOLDOWN"
-                    })
-                    .color(theme::DOWN)
-                    .strong()
-                    .size(theme::FONT_BODY),
-                );
-                if let Some(ref r) = g.lock_reason {
-                    ui.label(RichText::new(r).color(theme::TEXT).size(theme::FONT_SMALL));
-                } else if let Some(ref r) = g.cooldown_reason {
-                    ui.label(
-                        RichText::new(format!(
-                            "{r} ({} left)",
-                            theme::fmt_duration(g.cooldown_remaining_secs)
-                        ))
-                        .color(theme::TEXT)
-                        .size(theme::FONT_SMALL),
-                    );
-                }
-                if g.allow_override && g.override_count >= 1 {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("Already overridden once today. This lock holds until tomorrow.")
-                            .size(theme::FONT_SMALL)
-                            .color(theme::TEXT_MUTED),
-                    );
-                } else if g.allow_override {
-                    ui.add_space(6.0);
-                    ui.collapsing(
-                        RichText::new("Emergency Override (not recommended)").size(theme::FONT_SMALL).color(theme::TEXT_MUTED),
-                        |ui| {
-                            ui.label(
-                                RichText::new(format!("Type exact phrase: {UNLOCK_PHRASE}"))
-                                    .size(theme::FONT_SMALL)
-                                    .color(theme::WARNING),
-                            );
-                            ui.text_edit_singleline(&mut state.override_input);
-                            if let Some(ref err) = state.override_err {
-                                ui.label(RichText::new(err).color(theme::DOWN).size(theme::FONT_SMALL));
-                            }
-                            if ui.button("Unlock Override").clicked() {
-                                match engine.try_override_lock(&state.override_input) {
-                                    Ok(()) => {
-                                        state.override_input.clear();
-                                        state.override_err = None;
-                                    }
-                                    Err(e) => state.override_err = Some(e),
-                                }
-                            }
-                        },
-                    );
-                }
+                ui.label(RichText::new(format!("[!] {w}")).color(theme::GOLD).size(theme::FONT_SMALL));
             });
-        }
-    } else {
-        // Guard soft warnings (e.g. target hit!)
-        if let Some(ref g) = snap.guard {
-            for w in &g.warnings {
-                tinted_frame(theme::WARNING_BG, theme::WARNING).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(format!("[!] {w}")).color(theme::GOLD).size(theme::FONT_SMALL));
-                });
-                ui.add_space(4.0);
-            }
-        }
-
-        // Order Ticket Card
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("NEW ORDER").strong().size(theme::FONT_SMALL).color(theme::TEXT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let arm_lbl = if state.ticket_armed { "ARMED" } else { "LOCKED" };
-                    let arm_btn = egui::Button::new(
-                        RichText::new(arm_lbl)
-                            .size(theme::FONT_SMALL)
-                            .strong()
-                            .color(if state.ticket_armed { Color32::BLACK } else { theme::TEXT_MUTED }),
-                    )
-                    .fill(if state.ticket_armed { theme::GOLD } else { theme::BG_RAISED });
-                    if ui.add(arm_btn).clicked() {
-                        state.ticket_armed = !state.ticket_armed;
-                    }
-                });
-            });
-
             ui.add_space(4.0);
-            ui.add_enabled_ui(state.ticket_armed, |ui| {
-                // Buy / Sell toggle
-                ui.columns(2, |cols| {
-                    let sell_btn = egui::Button::new(
-                        RichText::new("SELL")
-                            .strong()
-                            .size(theme::FONT_BODY)
-                            .color(if !state.side_buy { Color32::WHITE } else { theme::DOWN }),
-                    )
-                    .fill(if !state.side_buy { theme::DOWN } else { theme::BG_RAISED })
-                    .min_size(Vec2::new(cols[0].available_width(), 30.0));
-                    if cols[0].add(sell_btn).clicked() {
-                        state.side_buy = false;
-                    }
-
-                    let buy_btn = egui::Button::new(
-                        RichText::new("BUY")
-                            .strong()
-                            .size(theme::FONT_BODY)
-                            .color(if state.side_buy { Color32::BLACK } else { theme::UP }),
-                    )
-                    .fill(if state.side_buy { theme::UP } else { theme::BG_RAISED })
-                    .min_size(Vec2::new(cols[1].available_width(), 30.0));
-                    if cols[1].add(buy_btn).clicked() {
-                        state.side_buy = true;
-                    }
-                });
-
-                // Counter-trend / chasing pre-trade warning!
-                if snap.config.discipline.warn_counter_trend {
-                    if let Some(ref radar) = snap.radar {
-                        if let Some(ref fav) = radar.favored_side {
-                            let chosen = if state.side_buy { "buy" } else { "sell" };
-                            if fav != chosen {
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(format!(
-                                        "[!] COUNTER-TREND: 15m favours {} — you selected {}.",
-                                        fav.to_uppercase(),
-                                        chosen.to_uppercase()
-                                    ))
-                                    .color(theme::WARNING)
-                                    .size(theme::FONT_SMALL)
-                                    .strong(),
-                                );
-                            }
-                        }
-                    }
-                }
-
-                ui.add_space(5.0);
-                // Lots row + presets
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Lots").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
-                    ui.add(egui::TextEdit::singleline(&mut state.lots_str).desired_width(54.0));
-                    for preset in ["0.01", "0.03", "0.05", "0.10"] {
-                        if ui.small_button(preset).clicked() {
-                            state.lots_str = preset.into();
-                        }
-                    }
-                    if let Some(ref radar) = snap.radar {
-                        if ui
-                            .small_button(format!("Safe {:.2}", radar.suggested_lot))
-                            .on_hover_text("Auto-scaled to your current equity")
-                            .clicked()
-                        {
-                            state.lots_str = format!("{:.2}", radar.suggested_lot);
-                        }
-                    }
-                });
-
-                // Order count
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Orders").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
-                    for n in 1..=5 {
-                        let on = state.count == n;
-                        let b = egui::Button::new(
-                            RichText::new(format!("{n}"))
-                                .size(theme::FONT_SMALL)
-                                .color(if on { Color32::BLACK } else { theme::TEXT_SECONDARY }),
-                        )
-                        .fill(if on { theme::GOLD } else { theme::BG_RAISED });
-                        if ui.add(b).clicked() {
-                            state.count = n;
-                        }
-                    }
-                });
-
-                // Take profit
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut state.use_tp, "TP $");
-                    ui.add_enabled(
-                        state.use_tp,
-                        egui::TextEdit::singleline(&mut state.tp_str).desired_width(50.0),
-                    );
-                    for p in ["2", "5", "10", "20"] {
-                        if ui.small_button(format!("${p}")).clicked() {
-                            state.use_tp = true;
-                            state.tp_str = p.into();
-                        }
-                    }
-                });
-
-                // Emergency Stop Loss
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut state.use_sl, "SL $");
-                    ui.add_enabled(
-                        state.use_sl,
-                        egui::TextEdit::singleline(&mut state.sl_str).desired_width(50.0),
-                    );
-                    for s in ["25", "40", "60"] {
-                        if ui.small_button(format!("-${s}")).clicked() {
-                            state.use_sl = true;
-                            state.sl_str = s.into();
-                        }
-                    }
-                    if !state.use_sl {
-                        ui.label(RichText::new("NO STOP").color(theme::WARNING).size(theme::FONT_SMALL).strong());
-                    }
-                });
-
-                // Parse & snap volume identically to backend half-up rounding
-                let step = snap
-                    .desk
-                    .as_ref()
-                    .and_then(|d| d.spec.as_ref())
-                    .map(|s| s.volume_step)
-                    .unwrap_or(0.01);
-                let per_lot = snap
-                    .desk
-                    .as_ref()
-                    .and_then(|d| d.spec.as_ref())
-                    .map(|s| s.value_per_lot)
-                    .unwrap_or(100.0);
-                let snapped_vol = state.order_lots(step).unwrap_or(Lots::ZERO);
-                let tp_val = if state.use_tp {
-                    state.tp_str.trim().parse::<f64>().ok().filter(|&v| v > 0.0).map(Dollars::new)
-                } else {
-                    None
-                };
-                let sl_val = if state.use_sl {
-                    state.sl_str.trim().parse::<f64>().ok().filter(|&v| v > 0.0).map(Dollars::new)
-                } else {
-                    None
-                };
-                let valid = snapped_vol > Lots::ZERO
-                    && (!state.use_tp || tp_val.is_some())
-                    && (!state.use_sl || sl_val.is_some())
-                    && snap.tick.is_some()
-                    && !snap.busy_trade;
-
-                // Spread cost & live entry line
-                if let Some(ref tick) = snap.tick {
-                    let entry = if state.side_buy { tick.ask } else { tick.bid };
-                    let spread_cost = (tick.ask - tick.bid) * snapped_vol.get() * per_lot * state.count as f64;
-                    ui.label(
-                        RichText::new(format!(
-                            "Entry {:.3} · Spread cost -${:.2} · ${:.1}/$1 move",
-                            entry,
-                            spread_cost,
-                            snapped_vol.get() * per_lot * state.count as f64
-                        ))
-                        .monospace()
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_MUTED),
-                    );
-                }
-
-                ui.add_space(4.0);
-                let action_lbl = if snap.busy_trade {
-                    "Sending…".to_string()
-                } else {
-                    let side_w = if state.side_buy { "BUY" } else { "SELL" };
-                    let qty = if state.count > 1 {
-                        format!("{}× {:.2}L", state.count, snapped_vol)
-                    } else {
-                        format!("{:.2}L", snapped_vol)
-                    };
-                    let tp_t = tp_val
-                        .map(|v| format!("  +${:.0}", v.get() * state.count as f64))
-                        .unwrap_or_default();
-                    let sl_t = sl_val
-                        .map(|v| format!(" / -${:.0}", v.get() * state.count as f64))
-                        .unwrap_or_default();
-                    format!("{side_w} {qty}{tp_t}{sl_t}")
-                };
-
-                let submit_btn = egui::Button::new(
-                    RichText::new(action_lbl)
-                        .strong()
-                        .size(theme::FONT_BODY)
-                        .color(if state.side_buy { Color32::BLACK } else { Color32::WHITE }),
-                )
-                .fill(if state.side_buy { theme::UP } else { theme::DOWN })
-                .min_size(Vec2::new(ui.available_width(), 34.0));
-                if ui.add_enabled(valid, submit_btn).clicked() {
-                    let side = if state.side_buy { "buy" } else { "sell" }.to_string();
-                    let cnt = state.count;
-                    state.count = 1; // Safety reset back to 1 order after sending
-                    // A refusal is reported by the engine as a notice.
-                    let _ = engine.place_orders(side, snapped_vol, tp_val, sl_val, cnt);
-                }
-            });
-        });
+        }
     }
+
+    // 3. The order ticket, with the guard's lock over it when trading is blocked.
+    crate::ui::ticket::render(ui, engine, snap, state);
 }
 
 /// The Orders dock's body: open positions with closing and stop controls (as they were in the

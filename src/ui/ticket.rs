@@ -1,0 +1,463 @@
+//! The order ticket on the Trade tab (design "Order ticket", parity D3.1-D3.9): Sell | Buy with
+//! live prices, Lots / Take profit / Stop loss with `−5 −1 [value] +1 +5` steppers (plan.md's
+//! stepper contract), each band's price, distance and "if hit", the basis line, Orders 1-5 + Any,
+//! Safe lot, the armed switch, the counter-trend warning, the Go button and the note line. The
+//! levels and amounts come from `order_math` on the broker's value per lot and tick size (figures
+//! from MT5's data). Locked and Cooldown cover the ticket with the guard's overlay, which holds
+//! today's override controls. Every row has a fixed place: nothing moves with the data.
+
+use crate::discipline::{GuardStateKind, UNLOCK_PHRASE};
+use crate::engine::{Engine, LiveSnapshot};
+use crate::model::{Dollars, Lots, Price};
+use crate::order_math::{amount_at, level_for_amount, Level};
+use crate::ui::cockpit::CockpitState;
+use crate::ui::theme;
+use crate::ui::widgets::{self, StepRule};
+use egui::{Align2, Color32, CornerRadius, Pos2, RichText, Sense, Stroke, StrokeKind, Vec2};
+use std::sync::Arc;
+
+/// One band of the plan: where the level goes and what it is worth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Band {
+    pub price: Price,
+    /// How far the level sits from the entry, in price (always positive).
+    pub distance: f64,
+    /// What one order makes (target) or loses (stop, negative) at the snapped level.
+    pub amount: Dollars,
+}
+
+/// What the ticket would send, worked out on the live quote (D3.7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TicketPlan {
+    pub entry: Price,
+    pub target: Option<Band>,
+    pub stop: Option<Band>,
+    /// The spread paid on every order together.
+    pub spread_cost: Dollars,
+    /// What every order together makes or loses per $1 of gold move.
+    pub per_dollar: Dollars,
+}
+
+/// The plan for `count` orders of `lots` at the live quote: a buy enters at the ask, a sell at the
+/// bid; each band's level is where its amount puts it, snapped to the tick, and the amount shown
+/// is the snapped level's (D3.7).
+pub fn ticket_plan(buy: bool, lots: Lots, count: usize, target: Option<Dollars>, stop: Option<Dollars>, quote: (Price, Price), value_per_lot: f64, tick: f64) -> TicketPlan {
+    let (bid, ask) = quote;
+    let entry = if buy { ask } else { bid };
+    let band = |dollars: Option<Dollars>, level: Level| {
+        dollars.map(|d| {
+            let price = level_for_amount(buy, lots, entry, d, level, value_per_lot, tick);
+            Band { price, distance: (price.get() - entry.get()).abs(), amount: amount_at(buy, lots, entry, price, value_per_lot).round_cents() }
+        })
+    };
+    let all_lots = lots.times(count).get();
+    TicketPlan {
+        entry,
+        target: band(target, Level::Target),
+        stop: band(stop, Level::Stop),
+        spread_cost: Dollars::new((ask.get() - bid.get()) * all_lots * value_per_lot).round_cents(),
+        per_dollar: Dollars::new(all_lots * value_per_lot).round_cents(),
+    }
+}
+
+/// Whether the Go button may send: armed, a plan, not already sending, and the guard open.
+pub fn can_send(armed: bool, plan_valid: bool, busy: bool, guard_open: bool) -> bool {
+    armed && plan_valid && !busy && guard_open
+}
+
+/// The Go button's text (D3.8): `Sell 0.05 · +$5.00 / −$35.00`, `3 × Buy 0.05 · ...` with totals
+/// for every order, parts that are off left out; "Sending…" while busy, "Locked" while unarmed.
+pub fn go_label(buy: bool, lots: Lots, count: usize, plan: Option<&TicketPlan>, armed: bool, busy: bool) -> String {
+    if busy {
+        return "Sending…".into();
+    }
+    if !armed {
+        return "Locked".into();
+    }
+    let side = if buy { "Buy" } else { "Sell" };
+    let head = if count > 1 { format!("{count} × {side} {lots:.2}") } else { format!("{side} {lots:.2}") };
+    let n = count as f64;
+    let parts: Vec<String> = plan
+        .map(|p| {
+            [p.target, p.stop]
+                .into_iter()
+                .flatten()
+                .map(|b| theme::fmt_signed_money(b.amount.get() * n))
+                .collect()
+        })
+        .unwrap_or_default();
+    if parts.is_empty() {
+        head
+    } else {
+        format!("{head} · {}", parts.join(" / "))
+    }
+}
+
+/// The note line's hint when there is no recent result (D3.1, D3.9).
+pub fn note_hint(armed: bool, has_quote: bool, lots_valid: bool, any_band: bool) -> &'static str {
+    if !armed {
+        "Turn the switch on to place orders."
+    } else if !has_quote {
+        "Waiting for a price from MetaTrader 5."
+    } else if lots_valid && any_band {
+        "Fills at the market price. A target or stop that is on is set from the fill."
+    } else {
+        "Enter lots, and turn on the profit target, the stop, or both."
+    }
+}
+
+/// A band's second line (D3.4, D3.5): `3,778.600 · Up $5.000 · +$25.00 if hit`, `if all 3 hit`
+/// for several orders, or why it shows nothing.
+pub fn band_text(band: Option<&Band>, on: bool, level: Level, buy: bool, count: usize) -> String {
+    if !on {
+        return match level {
+            Level::Target => "Off · No take profit on this order.".into(),
+            Level::Stop => "Off · No stop loss on this order.".into(),
+        };
+    }
+    let Some(b) = band else { return theme::PLACEHOLDER.into() };
+    let up = match level {
+        Level::Target => buy,
+        Level::Stop => !buy,
+    };
+    let hit = if count > 1 { format!("if all {count} hit") } else { "if hit".into() };
+    format!(
+        "{} · {} ${:.3} · {} {hit}",
+        theme::fmt_level(b.price.get()),
+        if up { "Up" } else { "Down" },
+        b.distance,
+        theme::fmt_signed_money(b.amount.get() * count as f64)
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------------------------
+
+/// The ticket's fixed height.
+pub const TICKET_H: f32 = 388.0;
+const ROW_H: f32 = 30.0;
+/// The label column; with a stepper (176 px) and the Safe button a row fits the 380 px panel.
+const LABEL_W: f32 = 72.0;
+
+pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TICKET_H), Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
+    let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(theme::CARD_PADDING as f32)));
+    ticket_body(&mut body, engine, snap, state);
+
+    let guard_open = snap.guard.as_ref().is_none_or(|g| g.can_trade);
+    if !guard_open {
+        if let Some(g) = snap.guard.clone() {
+            widgets::overlay(ui, "ticket_lock", rect, |ui| lock_overlay(ui, engine, &g, state));
+        }
+    }
+}
+
+fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) {
+    ui.spacing_mut().item_spacing.y = 6.0;
+    let spec = snap.desk.as_ref().and_then(|d| d.spec.as_ref());
+    let step = spec.map_or(0.01, |s| s.volume_step);
+    let min = spec.map_or(0.01, |s| s.volume_min);
+    let value_per_lot = spec.map(|s| s.value_per_lot);
+    let tick = spec.map_or(0.01, |s| s.tick_size);
+    let cap = snap.guard.as_ref().map_or(snap.config.discipline.max_order_lots, |g| g.effective_rules.max_order_lots).get();
+    let quote = snap.tick.as_ref().map(|t| (Price::new(t.bid), Price::new(t.ask)));
+
+    // Header: title and the armed switch (starts locked).
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("New order").font(theme::font_semibold(theme::FONT_TITLE)).color(theme::TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::switch(ui, &mut state.ticket_armed).on_hover_text("Lock/Unlock new orders");
+            ui.label(RichText::new(if state.ticket_armed { "Live" } else { "Locked" }).size(theme::FONT_SMALL).color(if state.ticket_armed { theme::GOLD } else { theme::TEXT_MUTED }));
+        });
+    });
+
+    ui.add_enabled_ui(state.ticket_armed, |ui| {
+        // Sell | Buy with live prices.
+        let sell = quote.map_or_else(|| "Sell".to_string(), |(b, _)| format!("Sell {}", theme::fmt_price(b.get())));
+        let buy = quote.map_or_else(|| "Buy".to_string(), |(_, a)| format!("Buy {}", theme::fmt_price(a.get())));
+        let mut side = state.side_buy;
+        widgets::segmented(ui, Vec2::new(ui.available_width(), 36.0), &mut side, &[(false, sell.as_str()), (true, buy.as_str())]);
+        state.side_buy = side;
+
+        // The counter-trend warning keeps its line whether or not it shows.
+        let warning = snap
+            .config
+            .discipline
+            .warn_counter_trend
+            .then(|| snap.radar.as_ref().and_then(|r| r.favored_side.clone()))
+            .flatten()
+            .filter(|fav| fav != if state.side_buy { "buy" } else { "sell" })
+            .map(|fav| format!("[!] Counter-trend: 15m favours {}, you selected {}.", fav.to_uppercase(), if state.side_buy { "BUY" } else { "SELL" }));
+        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
+        if let Some(w) = warning {
+            ui.painter().text(line.left_center(), Align2::LEFT_CENTER, w, theme::font_semibold(theme::FONT_SMALL), theme::WARNING);
+        }
+
+        // Lots.
+        let rule = StepRule::lots(step, min, cap);
+        ui.horizontal(|ui| {
+            ui.set_height(ROW_H);
+            field_label(ui, "Lots");
+            let mut lots = state.lots_str.trim().parse::<f64>().unwrap_or(rule.min);
+            if widgets::stepper(ui, "lots", &rule, &mut lots, 48.0) {
+                state.lots_str = rule.format(lots);
+            }
+            if let Some(radar) = snap.radar.as_ref() {
+                if ui.small_button(format!("Safe {:.2}", radar.suggested_lot)).on_hover_text("Auto-scaled to your current equity").clicked() {
+                    state.lots_str = format!("{:.2}", radar.suggested_lot);
+                }
+            }
+        });
+
+        // Orders: 1-5 or Any (1-20).
+        ui.horizontal(|ui| {
+            ui.set_height(ROW_H);
+            field_label(ui, "Orders");
+            for n in 1..=5 {
+                let on = !state.count_any && state.count == n;
+                if ui.add(egui::Button::new(RichText::new(n.to_string()).size(theme::FONT_SMALL)).selected(on).min_size(Vec2::new(26.0, 24.0))).clicked() {
+                    (state.count_any, state.count) = (false, n);
+                }
+            }
+            if ui.add(egui::Button::new(RichText::new("Any").size(theme::FONT_SMALL)).selected(state.count_any).min_size(Vec2::new(36.0, 24.0))).clicked() && !state.count_any {
+                (state.count_any, state.count) = (true, 5);
+            }
+            if state.count_any {
+                let mut n = state.count as f64;
+                if widgets::stepper(ui, "count", &StepRule::count(), &mut n, 34.0) {
+                    state.count = n as usize;
+                }
+            }
+        });
+
+        let lots = state.order_lots(step);
+        let target = state.amount(Level::Target);
+        let stop = state.amount(Level::Stop);
+        let plan = match (lots, quote, value_per_lot) {
+            (Some(l), Some(q), Some(vpl)) => Some(ticket_plan(state.side_buy, l, state.count, target, stop, q, vpl, tick)),
+            _ => None,
+        };
+
+        // Take profit and stop loss.
+        for level in [Level::Target, Level::Stop] {
+            band_row(ui, state, level, plan.as_ref());
+        }
+
+        // The basis line (D3.6).
+        let basis = plan.map_or_else(
+            || theme::PLACEHOLDER.to_string(),
+            |p| format!("Entry now {} · Spread cost {} · {} per $1", theme::fmt_level(p.entry.get()), theme::fmt_signed_money(-p.spread_cost.get()), theme::fmt_money(p.per_dollar.get())),
+        );
+        ui.label(RichText::new(basis).font(theme::font_numbers(theme::FONT_SMALL)).color(theme::TEXT_MUTED));
+
+        // Go.
+        let bands_ok = (!state.use_tp || target.is_some()) && (!state.use_sl || stop.is_some());
+        let guard_open = snap.guard.as_ref().is_none_or(|g| g.can_trade);
+        let ready = can_send(state.ticket_armed, plan.is_some() && bands_ok, snap.busy_trade, guard_open);
+        let lots_shown = lots.unwrap_or(Lots::ZERO);
+        let label = go_label(state.side_buy, lots_shown, state.count, plan.as_ref(), state.ticket_armed, snap.busy_trade);
+        let (fill, text) = if state.side_buy { (theme::UP, Color32::BLACK) } else { (theme::DOWN, Color32::WHITE) };
+        let go = egui::Button::new(RichText::new(label).font(theme::font_semibold(theme::FONT_BODY)).color(text))
+            .fill(fill)
+            .min_size(Vec2::new(ui.available_width(), 36.0));
+        if ui.add_enabled(ready, go).clicked() {
+            if let Some(l) = lots {
+                let side = if state.side_buy { "buy" } else { "sell" }.to_string();
+                let count = state.count;
+                // One order again after each send (D3.3).
+                (state.count, state.count_any) = (1, false);
+                state.sent_at = Some(chrono::Utc::now().timestamp());
+                // A refusal or a fill comes back as the engine's notice, shown in the note line.
+                let _ = engine.place_orders(side, l, target, stop, count);
+            }
+        }
+    });
+
+    // The note line: the last result after a send, else a hint.
+    let result = snap.notice.as_ref().filter(|n| state.sent_at.is_some_and(|t| n.at_utc >= t));
+    let (text, color) = match result {
+        Some(n) => (n.text.clone(), if n.is_error { theme::DOWN } else { theme::TEXT_SECONDARY }),
+        None => (note_hint(state.ticket_armed, quote.is_some(), state.order_lots(step).is_some(), state.use_tp || state.use_sl).to_string(), theme::TEXT_MUTED),
+    };
+    ui.label(RichText::new(text).size(theme::FONT_SMALL).color(color));
+}
+
+fn field_label(ui: &mut egui::Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ROW_H), Sense::hover());
+    ui.painter().text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+}
+
+fn band_row(ui: &mut egui::Ui, state: &mut CockpitState, level: Level, plan: Option<&TicketPlan>) {
+    let (name, tip) = match level {
+        Level::Target => ("Take profit", "Turn the target on or off."),
+        Level::Stop => ("Stop loss", "Turn the stop on. It starts at the profit amount."),
+    };
+    ui.horizontal(|ui| {
+        ui.set_height(ROW_H);
+        field_label(ui, name);
+        let mut value = state.amount_value(level);
+        // A step turns the band on (the stepper contract).
+        if widgets::stepper(ui, name, &StepRule::dollars(), &mut value, 48.0) {
+            state.set_amount_value(level, value);
+        }
+    });
+    let band = plan.and_then(|p| match level {
+        Level::Target => p.target,
+        Level::Stop => p.stop,
+    });
+    let text = band_text(band.as_ref(), state.band_on(level), level, state.side_buy, state.count);
+    let color = match (level, state.band_on(level)) {
+        (_, false) => theme::TEXT_MUTED,
+        (Level::Target, true) => theme::TARGET,
+        (Level::Stop, true) => theme::WARNING,
+    };
+    // The band's switch, then its price, distance and "if hit".
+    ui.horizontal(|ui| {
+        let on_before = state.band_on(level);
+        let mut on = on_before;
+        widgets::switch(ui, &mut on).on_hover_text(tip);
+        if on != on_before {
+            state.set_band(level, on);
+        }
+        ui.label(RichText::new(text).font(theme::font_numbers(theme::FONT_SMALL)).color(color));
+    });
+}
+
+fn lock_overlay(ui: &mut egui::Ui, engine: &Arc<Engine>, g: &crate::discipline::GuardSnapshot, state: &mut CockpitState) {
+    let title = if g.state == GuardStateKind::Locked { "Iron Guard: trading locked for today" } else { "Iron Guard: cooldown" };
+    ui.label(RichText::new(title).font(theme::font_semibold(theme::FONT_BODY)).color(theme::DOWN));
+    if let Some(ref r) = g.lock_reason {
+        ui.label(RichText::new(r).size(theme::FONT_SMALL).color(theme::TEXT));
+    } else if let Some(ref r) = g.cooldown_reason {
+        ui.label(RichText::new(format!("{r} ({} left)", theme::fmt_duration(g.cooldown_remaining_secs))).size(theme::FONT_SMALL).color(theme::TEXT));
+    }
+    ui.label(RichText::new("Closing positions and moving stops still work.").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+    if g.allow_override && g.override_count >= 1 {
+        ui.add_space(6.0);
+        ui.label(RichText::new("Already overridden once today. This lock holds until tomorrow.").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+    } else if g.allow_override && g.state == GuardStateKind::Locked {
+        ui.add_space(6.0);
+        ui.collapsing(RichText::new("Emergency Override (not recommended)").size(theme::FONT_SMALL).color(theme::TEXT_MUTED), |ui| {
+            ui.label(RichText::new(format!("Type exact phrase: {UNLOCK_PHRASE}")).size(theme::FONT_SMALL).color(theme::WARNING));
+            ui.text_edit_singleline(&mut state.override_input);
+            if let Some(ref err) = state.override_err {
+                ui.label(RichText::new(err).color(theme::DOWN).size(theme::FONT_SMALL));
+            }
+            if ui.button("Unlock Override").clicked() {
+                match engine.try_override_lock(&state.override_input) {
+                    Ok(()) => {
+                        state.override_input.clear();
+                        state.override_err = None;
+                    }
+                    Err(e) => state.override_err = Some(e),
+                }
+            }
+        });
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn px(v: f64) -> Price {
+        Price::new(v)
+    }
+    fn usd(v: f64) -> Dollars {
+        Dollars::new(v)
+    }
+    fn lot(v: f64) -> Lots {
+        Lots::new(v)
+    }
+    const QUOTE: (f64, f64) = (3773.46, 3773.60);
+
+    fn plan(buy: bool, lots: f64, count: usize, tp: Option<f64>, sl: Option<f64>) -> TicketPlan {
+        ticket_plan(buy, lot(lots), count, tp.map(usd), sl.map(usd), (px(QUOTE.0), px(QUOTE.1)), 100.0, 0.01)
+    }
+
+    #[test]
+    fn a_buy_enters_at_the_ask_and_its_bands_sit_where_the_amounts_put_them() {
+        // Mulla's case: 0.05 lots, a $25 target, buy at the ask 3,773.60: 25 / (0.05 x 100) = $5.
+        let p = plan(true, 0.05, 1, Some(25.0), Some(35.0));
+        assert_eq!(p.entry, px(3773.60));
+        assert_eq!(p.target, Some(Band { price: px(3778.60), distance: 3778.60 - 3773.60, amount: usd(25.0) }));
+        // The stop: $35 is $7 below, at 3,766.60, worth −$35.
+        let stop = p.stop.unwrap();
+        assert_eq!((stop.price, stop.amount), (px(3766.60), usd(-35.0)));
+        // Spread 0.14 x 0.05 x 100 = $0.70; $5.00 per $1 of move.
+        assert_eq!((p.spread_cost, p.per_dollar), (usd(0.70), usd(5.0)));
+    }
+
+    #[test]
+    fn a_sell_enters_at_the_bid_and_several_orders_add_up() {
+        // 3 sells of 0.10 at the bid 3,773.46, $25 target each: 25 / 10 = $2.50 below.
+        let p = plan(false, 0.10, 3, Some(25.0), None);
+        assert_eq!(p.entry, px(3773.46));
+        assert_eq!(p.target.unwrap().price, px(3770.96));
+        assert_eq!(p.stop, None);
+        // Spread on all three: 0.14 x 0.30 x 100 = $4.20; $30 per $1.
+        assert_eq!((p.spread_cost, p.per_dollar), (usd(4.20), usd(30.0)));
+        assert_eq!(go_label(false, lot(0.10), 3, Some(&p), true, false), "3 × Sell 0.10 · +$75.00");
+    }
+
+    #[test]
+    fn the_amount_shown_is_the_snapped_levels() {
+        // $10 on 0.03 lots is $3.333 away: 3,776.9333 snaps to 3,776.93, worth $9.99.
+        let p = plan(true, 0.03, 1, Some(10.0), None);
+        assert_eq!(p.target.unwrap().price, px(3776.93));
+        assert_eq!(p.target.unwrap().amount, usd(9.99));
+    }
+
+    #[test]
+    fn the_go_label_and_the_note_line() {
+        let p = plan(true, 0.05, 1, Some(5.0), Some(35.0));
+        assert_eq!(go_label(true, lot(0.05), 1, Some(&p), true, false), "Buy 0.05 · +$5.00 / \u{2212}$35.00");
+        assert_eq!(go_label(true, lot(0.05), 1, Some(&p), false, false), "Locked");
+        assert_eq!(go_label(true, lot(0.05), 1, Some(&p), true, true), "Sending…");
+        assert_eq!(go_label(true, lot(0.05), 1, None, true, false), "Buy 0.05");
+        assert_eq!(note_hint(false, true, true, true), "Turn the switch on to place orders.");
+        assert_eq!(note_hint(true, false, true, true), "Waiting for a price from MetaTrader 5.");
+        assert_eq!(note_hint(true, true, true, true), "Fills at the market price. A target or stop that is on is set from the fill.");
+        assert_eq!(note_hint(true, true, false, true), "Enter lots, and turn on the profit target, the stop, or both.");
+    }
+
+    #[test]
+    fn band_lines() {
+        let p = plan(true, 0.05, 1, Some(25.0), Some(35.0));
+        assert_eq!(band_text(p.target.as_ref(), true, Level::Target, true, 1), "3,778.600 · Up $5.000 · +$25.00 if hit");
+        assert_eq!(band_text(p.stop.as_ref(), true, Level::Stop, true, 1), "3,766.600 · Down $7.000 · \u{2212}$35.00 if hit");
+        let three = plan(true, 0.05, 3, Some(25.0), None);
+        assert!(band_text(three.target.as_ref(), true, Level::Target, true, 3).ends_with("+$75.00 if all 3 hit"));
+        assert_eq!(band_text(None, false, Level::Stop, true, 1), "Off · No stop loss on this order.");
+        assert_eq!(band_text(None, true, Level::Target, true, 1), "-");
+    }
+
+    #[test]
+    fn a_step_turns_its_band_on_and_the_stop_starts_at_the_profit() {
+        let mut s = CockpitState::default();
+        s.use_tp = false;
+        s.set_amount_value(Level::Target, 26.0);
+        assert!(s.use_tp);
+        assert_eq!(s.amount(Level::Target), Some(usd(26.0)));
+        // Turning the stop on starts it at the profit amount (D3.5).
+        s.use_sl = false;
+        s.set_band(Level::Stop, true);
+        assert_eq!(s.amount(Level::Stop), Some(usd(26.0)));
+        // A band that is off has no amount, whatever is typed.
+        s.set_band(Level::Target, false);
+        assert_eq!(s.amount(Level::Target), None);
+    }
+
+    #[test]
+    fn nothing_goes_out_unless_armed_planned_idle_and_open() {
+        assert!(can_send(true, true, false, true));
+        assert!(!can_send(false, true, false, true), "locked");
+        assert!(!can_send(true, false, false, true), "no plan");
+        assert!(!can_send(true, true, true, true), "already sending");
+        assert!(!can_send(true, true, false, false), "the guard is locked or cooling down");
+    }
+}

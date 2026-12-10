@@ -5,6 +5,7 @@ pub mod fonts;
 pub mod release_desk;
 pub mod shell;
 pub mod theme;
+pub mod ticket;
 pub mod topbar;
 pub mod widgets;
 

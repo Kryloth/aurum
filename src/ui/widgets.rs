@@ -257,23 +257,15 @@ pub fn handle_escape(ctx: &egui::Context) -> Escape {
 // Overlay
 // =============================================================================================
 
-/// Draws a scrim (~80%) over `rect` and `add`'s content on it, in a layer above the panels, so
-/// the section underneath stays laid out but receives no clicks, drags or hovers.
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
-pub fn overlay<R>(ui: &Ui, id_salt: &str, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let visible = rect.intersect(ui.clip_rect());
-    egui::Area::new(ui.id().with(("aurum.overlay", id_salt)))
-        .order(Order::Middle)
-        .fixed_pos(rect.min)
-        .constrain(false)
-        .show(ui.ctx(), |ui| {
-            ui.set_clip_rect(visible);
-            ui.allocate_rect(rect, Sense::click_and_drag());
-            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_M), theme::SCRIM);
-            let inner = rect.shrink(theme::SPACE_L);
-            ui.scope_builder(UiBuilder::new().max_rect(inner), add).inner
-        })
-        .inner
+/// Draws a scrim (~80%) over `rect` and `add`'s content on it, so the section underneath stays
+/// laid out but receives no clicks, drags or hovers. It lives in the same layer as what it covers,
+/// registered after it (the topmost widget takes the pointer), so wheel scrolling still reaches a
+/// scroll area around it (Phase 1 review). Call it after drawing what it covers.
+pub fn overlay<R>(ui: &mut Ui, id_salt: &str, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.interact(rect, ui.id().with(("aurum.overlay", id_salt)), Sense::click_and_drag());
+    ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_M), theme::SCRIM);
+    let mut inner = ui.new_child(UiBuilder::new().max_rect(rect.shrink(theme::SPACE_L)));
+    add(&mut inner)
 }
 
 // =============================================================================================
@@ -281,7 +273,6 @@ pub fn overlay<R>(ui: &Ui, id_salt: &str, rect: Rect, add: impl FnOnce(&mut Ui) 
 // =============================================================================================
 
 /// A row of equal segments filling `size`; returns true when the selection changed.
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, size: Vec2, value: &mut T, options: &[(T, &str)]) -> bool {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
@@ -310,7 +301,6 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, size: Vec2, value: &mut T, op
 }
 
 /// An on/off switch (32 x 18); returns its response (`changed()` when flipped).
-#[expect(dead_code, reason = "toolkit for later phases; delete this line once used")]
 pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), Sense::click());
     if resp.clicked() {
@@ -333,15 +323,15 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub enum StepUnit {
     Lots,
     Dollars,
+    /// A whole number of orders.
+    Count,
 }
 
 /// How a stepper moves a value: one step, and the clamp range.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub struct StepRule {
     pub step: f64,
     pub min: f64,
@@ -349,7 +339,6 @@ pub struct StepRule {
     pub unit: StepUnit,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 impl StepRule {
     /// Lots: one step is the broker's `volume_step` (0.01 here, never a whole lot), clamped to
     /// the broker minimum and today's frozen Iron Guard per-order cap.
@@ -357,6 +346,11 @@ impl StepRule {
         let step = if volume_step > 0.0 { volume_step } else { 0.01 };
         let min = volume_min.max(step);
         StepRule { step, min, max: per_order_cap.max(min), unit: StepUnit::Lots }
+    }
+
+    /// A number of orders, 1 to 20 (D3.3 "Any").
+    pub fn count() -> Self {
+        StepRule { step: 1.0, min: 1.0, max: 20.0, unit: StepUnit::Count }
     }
 
     /// Take profit / stop loss in dollars: one step is $1, minimum $1.
@@ -367,7 +361,7 @@ impl StepRule {
     fn decimals(&self) -> usize {
         match self.unit {
             StepUnit::Lots => ((-self.step.log10()).ceil().max(0.0) as usize).min(4),
-            StepUnit::Dollars => 0,
+            StepUnit::Dollars | StepUnit::Count => 0,
         }
     }
 
@@ -384,6 +378,7 @@ impl StepRule {
             StepUnit::Lots => format!("{:.*}", self.decimals(), value),
             StepUnit::Dollars if value.fract().abs() < 1e-9 => format!("${value:.0}"),
             StepUnit::Dollars => theme::fmt_money(value),
+            StepUnit::Count => format!("{value:.0}"),
         }
     }
 
@@ -394,18 +389,17 @@ impl StepRule {
         match self.unit {
             StepUnit::Lots => format!("{verb} {:.*} lots", self.decimals(), amount),
             StepUnit::Dollars => format!("{verb} ${amount:.0}"),
+            StepUnit::Count => format!("{verb} {amount:.0} orders"),
         }
     }
 }
 
 /// The buttons a stepper shows, in order around the value.
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub const STEPPER_STEPS: [i32; 4] = [-5, -1, 1, 5];
 
 /// `−5 −1 [value] +1 +5`; returns true when a button was pressed (the value may stay the same
 /// at a clamp; a TP/SL caller still turns its band on). Fixed size: buttons 30 px, the value
 /// cell `value_width`, all `theme::CONTROL_H` high.
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub fn stepper(ui: &mut Ui, id_salt: &str, rule: &StepRule, value: &mut f64, value_width: f32) -> bool {
     let shown = rule.format(*value);
     let pressed = ui
@@ -601,6 +595,7 @@ pub fn arrow(painter: &Painter, from: Pos2, to: Pos2, stroke: Stroke) {
 mod tests {
     use super::*;
     use crate::ui::test_support::Harness;
+    use egui::{Event, Modifiers};
 
     // --- Stepper contract (plan, Phase 6), expected values worked by hand. ---
 
@@ -697,6 +692,30 @@ mod tests {
             });
             assert_eq!(clicked, !covered, "covered = {covered}");
         }
+    }
+
+    #[test]
+    fn wheel_scrolling_passes_through_an_overlay() {
+        let mut h = Harness::new(Vec2::new(400.0, 300.0));
+        let mut offset = 0.0;
+        let draw = |ui: &mut Ui, offset: &mut f32| {
+            let out = egui::ScrollArea::vertical().id_salt("tab").show(ui, |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(300.0, 900.0), Sense::hover());
+                overlay(ui, "lock", Rect::from_min_size(rect.min, Vec2::new(300.0, 250.0)), |ui| {
+                    ui.label("Locked");
+                });
+            });
+            *offset = out.state.offset.y;
+        };
+        h.frame(|ui| draw(ui, &mut offset));
+        let wheel = vec![
+            Event::PointerMoved(Pos2::new(100.0, 100.0)),
+            Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, -120.0), modifiers: Modifiers::NONE },
+        ];
+        for events in [wheel, vec![], vec![], vec![], vec![], vec![]] {
+            h.frame_with(events, |ui| draw(ui, &mut offset));
+        }
+        assert!(offset > 0.0, "the tab scrolled under the overlay: {offset}");
     }
 
     // --- Pop-over and Esc order ---

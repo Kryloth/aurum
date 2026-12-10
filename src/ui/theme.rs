@@ -19,7 +19,6 @@ pub const CHART_GRID: Color32 = Color32::from_rgb(0x16, 0x1b, 0x23);
 /// Hover fill for interactive surfaces.
 pub const BG_HOVER: Color32 = mix(BG_RAISED, TEXT, 0.06);
 /// Blocked-section scrim: BG_BASE at 80% (premultiplied).
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(10, 12, 16, 204);
 
 // ---------------------------------------------------------------------------------------------
@@ -107,7 +106,6 @@ pub fn font_numbers(size: f32) -> FontId {
 pub const SPACE_XS: f32 = 4.0;
 pub const SPACE_S: f32 = 8.0;
 pub const SPACE_M: f32 = 12.0;
-#[cfg_attr(not(test), expect(dead_code, reason = "toolkit for later phases; delete this line once used"))]
 pub const SPACE_L: f32 = 16.0;
 pub const CARD_PADDING: i8 = 14;
 pub const RADIUS_S: u8 = 6;
