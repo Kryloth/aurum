@@ -72,7 +72,7 @@ def _ewm(values, span):
     for x in values:
         if w is None:
             w = x
-        else:
+        elif w != x:  # pandas: "avoid numerical errors on constant series"
             w = ((1.0 - alpha) * w + alpha * x) / ((1.0 - alpha) + alpha)
         out.append(w)
     return out

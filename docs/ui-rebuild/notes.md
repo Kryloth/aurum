@@ -812,3 +812,14 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
 - The band is drawn around the live bid when there is one (the old app: the last M1 close, at
   most a minute older).
 - The demo's Outlooks are made by the real `estimate` from the demo's bars and releases.
+- Fixed after the Part B review: the Outlook rounds as Python does (exact ties to even,
+  `reactions::round_dp`), the bar count uses Python's `round`, `{h:g}` keeps six significant
+  digits, and the EMA skips an update when the close equals it, as pandas does (in the port and
+  in the fixture's transliteration; the fixture came out unchanged).
+- Deviation: a watch-list row opens its releases in the Release desk (which also brings the
+  chart to them), where the old panel only centred the chart; the same path as the chart's news
+  clicks.
+- Left from the Part B review (minor): the event variances use a plain sum (Python's `sum` is
+  compensated since 3.12; last bit only); the golden sample does not reach the neutral lean, "no
+  strong signals", the regime fallback, more than five watch rows or the MCP-only fields, and
+  nothing tests `from_db`; with no crowd data the crowd cells' "-" keeps its green and red.

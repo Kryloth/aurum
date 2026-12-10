@@ -9,7 +9,7 @@
 //! dropped.
 
 use crate::model::Candle;
-use crate::reactions::{np_sum, Dist};
+use crate::reactions::{np_sum, round_dp, Dist};
 use serde::{Deserialize, Serialize};
 
 /// The horizons the Market tab offers (F5.1).
@@ -126,9 +126,14 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
     if t >= 0.5 { b - diff * (1.0 - t) } else { a + diff * t }
 }
 
-/// Python's `round(x, 2)` on the values seen here.
+/// Python's `round(x, 2)`: exact ties go to the even neighbour.
 fn round2(x: f64) -> f64 {
-    (x * 100.0).round() / 100.0
+    round_dp(x, 2)
+}
+
+/// `max(1, int(round(h * 3600 / step)))`: Python's `round` sends a half to the even neighbour.
+fn bar_count(h: f64, step: i64) -> usize {
+    (round_dp(h * 3600.0 / step as f64, 0) as usize).max(1)
 }
 
 /// pandas `ewm(span, adjust=False).mean()`.
@@ -141,8 +146,11 @@ fn ewm(values: &[f64], span: usize) -> Vec<f64> {
     };
     out.push(cur);
     for &x in &values[1..] {
-        // pandas: (old_wt * cur + new_wt * x) / (old_wt + new_wt), old_wt = 1 - alpha, new_wt = alpha.
-        cur = ((1.0 - alpha) * cur + alpha * x) / ((1.0 - alpha) + alpha);
+        // pandas: (old_wt * cur + new_wt * x) / (old_wt + new_wt), old_wt = 1 - alpha, new_wt = alpha,
+        // skipped when x equals the mean ("avoid numerical errors on constant series").
+        if cur != x {
+            cur = ((1.0 - alpha) * cur + alpha * x) / ((1.0 - alpha) + alpha);
+        }
         out.push(cur);
     }
     out
@@ -173,10 +181,11 @@ fn weekend(utc: i64) -> bool {
     dow >= 5
 }
 
-/// Python's `f"{h:g}"` for the horizons in use: 1 -> "1", 0.25 -> "0.25".
+/// Python's `f"{h:g}"` for horizons (0.25-72): six significant digits, no trailing zeros.
 fn g(h: f64) -> String {
-    let s = format!("{h}");
-    s.strip_suffix(".0").map_or(s.clone(), str::to_string)
+    let decimals = (5 - h.abs().log10().floor() as i32).max(0) as usize;
+    let s = format!("{h:.decimals$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
 
 fn clock(utc: i64, tz_offset_mins: i32) -> String {
@@ -192,7 +201,7 @@ pub fn estimate(inp: &Inputs) -> Option<SwingEstimate> {
     if bars.is_empty() || inp.h1.is_empty() {
         return None;
     }
-    let n = ((h * 3600.0 / step as f64).round() as usize).max(1);
+    let n = bar_count(h, step);
     let len = bars.len();
     // Forward change over n bars, and the high-low range of the n bars after each one.
     let changes: Vec<(usize, f64)> = (0..len.saturating_sub(n)).map(|i| (i, bars[i + n].close - bars[i].close)).collect();
@@ -247,7 +256,7 @@ pub fn estimate(inp: &Inputs) -> Option<SwingEstimate> {
 
     let (h1t, h4t) = (trend(inp.h1), trend(inp.h4));
     let tone = (!inp.tones.is_empty()).then(|| np_sum(inp.tones.iter().copied()) / inp.tones.len() as f64);
-    let tone = tone.map(|t| (t * 1000.0).round() / 1000.0);
+    let tone = tone.map(|t| round_dp(t, 3));
     let unit = |t: Option<Trend>| match t {
         Some(Trend::Up) => 1.0,
         Some(Trend::Down) => -1.0,
@@ -301,7 +310,7 @@ pub fn estimate(inp: &Inputs) -> Option<SwingEstimate> {
     }
     watch.sort_by_key(|w| w.time_utc);
     watch.truncate(5);
-    let multiplier = (scale * 1000.0).round() / 1000.0;
+    let multiplier = round_dp(scale, 3);
     let calm = multiplier < 1.05;
     let money = |v: f64| crate::ui::theme::fmt_price(v);
 
@@ -468,6 +477,23 @@ mod tests {
                 got.watch.iter().map(|w| (w.time_utc, w.time_local.clone(), w.plain_name.clone(), w.name.clone(), w.importance as i64, w.text.clone())).collect();
             assert_eq!(got_watch, watch, "{label}: watch list");
         }
+    }
+
+    /// Python's rounding (exact ties to even) and pandas' EMA, where the golden sample has no tie.
+    #[test]
+    fn ties_round_as_python_and_equal_closes_leave_the_ema_alone() {
+        // 4,095.125 is exact in binary: Python's round(x, 2) gives 4095.12, round(x, 3) of 0.0625
+        // gives 0.062.
+        assert_eq!(round2(4095.125), 4095.12);
+        assert_eq!(round2(4095.135), 4095.14);
+        assert_eq!(round_dp(0.0625, 3), 0.062);
+        // int(round(6.5)) = 6 and int(round(4.5)) = 4: 6.5 h on H1, 0.375 h on M5.
+        assert_eq!((bar_count(6.5, 3600), bar_count(0.375, 300), bar_count(4.0, 300)), (6, 4, 48));
+        // pandas skips the update when a close equals the EMA, so a flat series stays exact.
+        let flat = ewm(&[1.1; 40], 20);
+        assert!(flat.iter().all(|v| *v == 1.1));
+        // f"{h:g}": six significant digits.
+        assert_eq!((g(0.375), g(6.5), g(12.345678)), ("0.375".to_string(), "6.5".to_string(), "12.3457".to_string()));
     }
 
     #[test]
