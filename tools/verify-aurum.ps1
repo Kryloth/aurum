@@ -4,7 +4,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify-aurum.ps1
 #
 # Steps: doctor, release build, Rust tests, bridge tests (fake MetaTrader5 module), the
-# compile-fail probe (tests/compile_fail), five demo screenshots on a hidden desktop
+# compile-fail probe (tests/compile_fail), eleven demo screenshots on a hidden desktop
 # (tools/hidden-shot.ps1), and a check that each screenshot is whole and not blank, converted to
 # PNG. Prints a PASS/FAIL table and exits 0 only when every step passed.
 #
@@ -151,6 +151,12 @@ $shots = [ordered]@{
     'locked' = @('--demo', '--demo-state', 'locked', '--tab', 'trade')
     'desk'   = @('--demo', '--demo-open', 'desk')
     'history' = @('--demo', '--tab', 'history')
+    'market'  = @('--demo', '--tab', 'market')
+    'news'    = @('--demo', '--tab', 'news')
+    'allnews' = @('--demo', '--demo-open', 'all-news')
+    'guard'   = @('--demo', '--demo-state', 'cooldown', '--tab', 'guard')
+    'settings' = @('--demo', '--tab', 'settings')
+    'closing' = @('--demo', '--demo-open', 'closing-live')
 }
 
 Step 'screenshots' {

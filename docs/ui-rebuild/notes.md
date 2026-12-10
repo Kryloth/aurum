@@ -869,3 +869,18 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
   last range if the chart stops drawing; a release click opens the Release desk (which brings
   the chart to it) rather than only centring it; a very long plain name beside the countdown
   was not tried at the narrowest panel.
+- `src/ui/guard.rs` (Part E): the Guard tab as `guard.status` (always there: the state and its
+  reason in full), `guard.curve`, `guard.actions`, `guard.rules`; the rules card gains
+  `default_emergency_sl` ("Emergency stop, +SL"), `news_block_mins` and `max_spread_warn`, saved
+  with the other rules. The lock, Done for today (its 400 ms and 4 s windows) and saving behave
+  as before; the texts are in sentence case.
+- `src/ui/settings.rs`: the Settings tab as `settings.general` (with "In use: UTC+7 (420
+  minutes)"), `settings.services`, `settings.mcp`, `settings.shortcuts`. The shortcut list says
+  what the code does: double-click the chart goes to the latest bar keeping the zoom (it said
+  "Snap to live"), A and a double-click on the price axis put the price scale back to auto.
+- `widgets::fixed_card`: a card in a slot that reports how far its content runs past it, down
+  or to the right; the Guard and Settings fit tests use it at the narrowest panel.
+- `cockpit.rs` now holds only `CockpitState`, `DeskTab` and `render_tab`; every tab has its own
+  module.
+- `tools/verify-aurum.ps1` shoots eleven frames: the five before, plus Market, News, All news,
+  Guard in cooldown, Settings and the dock with closing unlocked.
