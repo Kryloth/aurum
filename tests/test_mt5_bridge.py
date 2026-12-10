@@ -309,6 +309,24 @@ class DeskDayTests(unittest.TestCase):
         # The fake account reports no stop-out mode: unknown, not guessed.
         self.assertIsNone(a["stop_mode_pct"])
 
+    def test_a_failing_midnight_read_never_stops_the_days_result(self):
+        # The day result feeds the Iron Guard; the midnight figure is only shown. A terminal call
+        # that raises inside the midnight work leaves that figure unknown and the desk whole.
+        def boom(*a, **k):
+            raise RuntimeError("terminal hiccup")
+        mt5.copy_rates_from = boom
+        a = self.account()
+        self.assertEqual(a["realized_today"], 19.3)
+        self.assertIsNone(a["floating_at_start"])
+        # The lookup of an entry older than the week read raising: the same.
+        self.deals[1] = NS(**{**vars(self.deals[1]), "time": self.day_start - 10 * 86400})
+        mt5.history_deals_get = lambda *a, **k: boom() if "position" in k else [
+            x for x in self.deals if x.time >= self.day_start - 7 * 86400]
+        a = self.account()
+        # With the entry outside the week read, its $0.35 commission is not in the sum: 20 - 0.35.
+        self.assertEqual(a["realized_today"], 19.65)
+        self.assertIsNone(a["floating_at_start"])
+
     def test_the_broker_stop_out_mode_is_reported(self):
         for mode, pct in ((0, True), (1, False)):
             info = mt5.account_info()

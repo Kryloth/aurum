@@ -280,6 +280,24 @@ class Bridge:
         self._midnight[key] = price
         return price
 
+    def _floating_at_start(self, day_start: int, off: int, carried: list, carried_known: bool, positions_raw) -> float | None:
+        """What the positions held at midnight were worth then: `carried` (closed today) plus the
+        open positions opened before midnight, each marked to its own symbol's close before
+        midnight. `None` when one cannot be read or priced. Reads only."""
+        if day_start <= 0 or not carried_known:
+            return None
+        held = carried + [(str(p.symbol), int(p.type), float(p.volume), float(p.price_open)) for p in positions_raw
+                          if int(p.time) - off < day_start]
+        total = 0.0
+        for symbol, kind, volume, opened_at in held:
+            action = mt5.ORDER_TYPE_SELL if kind == 1 else mt5.ORDER_TYPE_BUY
+            mark = self._price_at_midnight(symbol, day_start)
+            value = mt5.order_calc_profit(action, symbol, volume, opened_at, mark) if mark is not None else None
+            if value is None:
+                return None
+            total += float(value)
+        return total
+
     def _filling_mode(self, info) -> int:
         filling = int(info.filling_mode or 0)
         if filling & 1:
@@ -422,7 +440,12 @@ class Bridge:
                     continue
                 ins = [d for d in grp if int(d.entry) == mt5.DEAL_ENTRY_IN]
                 if not ins:  # opened before the week the desk reads
-                    ins = [d for d in (mt5.history_deals_get(position=pid) or ()) if int(d.entry) == mt5.DEAL_ENTRY_IN]
+                    # Only for the midnight figure: a failed read must never stop the day's result,
+                    # which the Iron Guard reads.
+                    try:
+                        ins = [d for d in (mt5.history_deals_get(position=pid) or ()) if int(d.entry) == mt5.DEAL_ENTRY_IN]
+                    except Exception:
+                        ins = []
                 entry = min(ins, key=lambda d: int(d.time), default=None)
                 if entry is None:
                     carried_known = False
@@ -450,18 +473,12 @@ class Bridge:
 
         start_balance = round(float(acct.balance) - realized_today - moved_cash_today, 2)
         floating_at_start = None
-        if day_start > 0:
-            carried.extend((str(p.symbol), int(p.type), float(p.volume), float(p.price_open)) for p in positions_raw
-                           if int(p.time) - off < day_start)
-            floating_at_start = 0.0 if carried_known else None
-            for symbol, kind, volume, opened_at in carried if carried_known else ():
-                action = mt5.ORDER_TYPE_SELL if kind == 1 else mt5.ORDER_TYPE_BUY
-                mark = self._price_at_midnight(symbol, day_start)
-                value = mt5.order_calc_profit(action, symbol, volume, opened_at, mark) if mark is not None else None
-                if value is None:
-                    floating_at_start = None
-                    break
-                floating_at_start += float(value)
+        try:
+            floating_at_start = self._floating_at_start(day_start, off, carried, carried_known, positions_raw)
+        except Exception:
+            # The midnight figure is for display; whatever fails in it leaves it unknown and never
+            # the desk call, whose day result the Iron Guard reads.
+            floating_at_start = None
         start_equity = None
         if floating_at_start is not None:
             floating_at_start = round(floating_at_start, 2)
