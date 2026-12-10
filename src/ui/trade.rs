@@ -183,7 +183,8 @@ pub fn book_tiles(snap: &LiveSnapshot) -> Vec<Tile> {
     let symbol = desk.map_or("", |d| d.symbol.as_str());
     let positions: Vec<&AccountTrade> = desk.map_or(Vec::new(), |d| d.positions.iter().filter(|p| p.symbol == symbol && is_position(p)).collect());
     let spec = desk.and_then(|d| d.spec.as_ref());
-    let per_lot = spec.map_or(100.0, |s| s.value_per_lot);
+    // The broker's value per lot; without it, the tiles that need it show "-" (no guess).
+    let per_lot = spec.map(|s| s.value_per_lot).filter(|v| *v > 0.0);
     let quote = snap.tick.as_ref().map(|t| (Price::new(t.bid), Price::new(t.ask)));
     let mut tiles = Vec::new();
 
@@ -220,14 +221,18 @@ pub fn book_tiles(snap: &LiveSnapshot) -> Vec<Tile> {
     ));
     tiles.push(tile(
         if net < 0.0 { "Per $1 move down" } else { "Per $1 move up" },
-        if flat { theme::fmt_money(0.0) } else { theme::fmt_signed_money(net.abs() * per_lot) },
+        match per_lot {
+            _ if flat => theme::fmt_money(0.0),
+            Some(per_lot) => theme::fmt_signed_money(net.abs() * per_lot),
+            None => theme::PLACEHOLDER.into(),
+        },
         theme::TEXT,
     ));
     let spread = snap.tick.as_ref().map(|t| t.ask - t.bid);
     tiles.push(tile("Spread", spread.map_or_else(|| theme::PLACEHOLDER.into(), |s| format!("${s:.3}")), theme::TEXT));
     tiles.push(tile(
         "Spread total",
-        spread.map_or_else(|| theme::PLACEHOLDER.into(), |s| theme::fmt_signed_money(-(s * (sell_lots + buy_lots) * per_lot))),
+        spread.zip(per_lot).map_or_else(|| theme::PLACEHOLDER.into(), |(s, per_lot)| theme::fmt_signed_money(-(s * (sell_lots + buy_lots) * per_lot))),
         theme::TEXT,
     ));
     tiles.push(Tile {
@@ -410,5 +415,12 @@ mod tests {
         let tiles = book_tiles(&snap);
         let get = |l: &str| tiles.iter().find(|t| t.label == l).map(|t| t.value.clone()).unwrap_or_default();
         assert_eq!((get("Net"), get("Per $1 move up"), get("All stops hit")), ("Flat".into(), "$0.00".into(), "No stops set".into()));
+        // Without the broker's spec there is no value per lot, so nothing is priced from a guess.
+        let desk = snap.desk.as_mut().unwrap();
+        desk.spec = None;
+        desk.positions = vec![mk(6, "buy", 0.10, 0.0, 0.0, 0.0, 0.0, &sym)];
+        let tiles = book_tiles(&snap);
+        let get = |l: &str| tiles.iter().find(|t| t.label == l).map(|t| t.value.clone()).unwrap_or_default();
+        assert_eq!((get("Per $1 move up"), get("Spread total")), ("-".into(), "-".into()));
     }
 }

@@ -715,3 +715,10 @@ Plan: `phase-6-plan.md`. Built by Eurielle part by part, a fresh review after ea
   hid them, which would move every tile below (the fixed-slot rule wins).
 - egui grows a Ui's max rect along with its content, so a "does it fit" check compares against
   the rect taken before drawing, never `ui.max_rect()` afterwards.
+- Without the broker's symbol spec the Per $1 and Spread total tiles show "-": they never price
+  from a guessed 100 oz per lot (review of Part B).
+- Left from the Part B review (minor): a long status warning is cut at the slot edge without
+  "…" (full text on hover); the tiles and the Today card have no fit test like the radar's (the
+  label "Per $1 move down" and a long stops value are close to the edge at the narrowest panel);
+  a float residue in net lots could pair "Flat" with the label "Per $1 move down"; a position
+  with a stop but no risk figure from the bridge drops out of "All stops hit".
