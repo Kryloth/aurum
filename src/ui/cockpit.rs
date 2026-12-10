@@ -5,7 +5,7 @@ use crate::config::ConfigDraft;
 use crate::discipline::{GuardStateKind, UNLOCK_PHRASE};
 use crate::engine::{Engine, LiveSnapshot};
 use crate::indicators::{SetupVerdict, TrendDir};
-use crate::mt5::AccountTrade;
+use crate::model::AccountTrade;
 use crate::sound::{self, SoundKind};
 use crate::order_math::Level;
 use crate::ui::chart::ChartFocus;
@@ -1365,11 +1365,7 @@ fn render_settings_tab(
                 "{{\n  \"mcpServers\": {{\n    \"aurum\": {{\n      \"command\": \"{exe}\",\n      \"args\": [\"--mcp\"]\n    }}\n  }}\n}}"
             );
             ui.ctx().copy_text(snippet);
-            engine.state.write().notice = Some(crate::engine::Notice {
-                text: "Copied Aurum MCP JSON config to clipboard.".into(),
-                is_error: false,
-                at_utc: Utc::now().timestamp(),
-            });
+            engine.set_notice("Copied Aurum MCP JSON config to clipboard.", false);
         }
     });
 
