@@ -14,6 +14,7 @@
 
 use crate::config::UiState;
 use crate::engine::{Engine, LiveSnapshot};
+use crate::model::Dollars;
 use crate::ui::chart::{self, ChartState, OrderPreview};
 use crate::ui::cockpit::{self, CockpitState, DeskTab};
 use crate::ui::release_desk::{self, DeskAction, DeskState};
@@ -284,8 +285,8 @@ impl Shell {
         c.ticket_armed.then(|| OrderPreview {
             buy: c.side_buy,
             lots,
-            target_usd: if c.use_tp { c.tp_str.trim().parse::<f64>().ok() } else { None },
-            stop_usd: if c.use_sl { c.sl_str.trim().parse::<f64>().ok() } else { None },
+            target_usd: if c.use_tp { c.tp_str.trim().parse::<f64>().ok().map(Dollars::new) } else { None },
+            stop_usd: if c.use_sl { c.sl_str.trim().parse::<f64>().ok().map(Dollars::new) } else { None },
         })
     }
 
@@ -554,9 +555,17 @@ mod tests {
         // the ask 3,773.60 + 25 / (0.06 x 100) = 3,777.7667, snapped to 3,777.77.
         shell.cockpit.lots_str = "0.057".into();
         let p = shell.order_preview(&snap).expect("armed with valid lots");
-        assert_eq!(p.lots, 0.06);
-        let level = crate::order_math::level_for_amount(true, p.lots, 3773.60, 25.0, crate::order_math::Level::Target, 100.0, 0.01);
-        assert!((level - 3777.77).abs() < 1e-9, "{level}");
+        assert_eq!(p.lots, crate::model::Lots::new(0.06));
+        let level = crate::order_math::level_for_amount(
+            true,
+            p.lots,
+            crate::model::Price::new(3773.60),
+            Dollars::new(25.0),
+            crate::order_math::Level::Target,
+            100.0,
+            0.01,
+        );
+        assert!((level.get() - 3777.77).abs() < 1e-9, "{level}");
         // Lots the ticket would refuse draw no preview at all.
         for bad in ["", "abc", "0", "-0.05"] {
             shell.cockpit.lots_str = bad.into();

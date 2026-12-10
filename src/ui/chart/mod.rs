@@ -712,6 +712,7 @@ fn auto_button(painter: &egui::Painter, rect: Rect, auto: bool, hovered: bool) {
 mod tests {
     use super::*;
     use crate::demo::{self, DemoState};
+    use crate::model::{Dollars, Lots};
     use crate::ui::test_support::Harness;
     use egui::{Event, Modifiers, MouseWheelUnit, PointerButton};
 
@@ -871,7 +872,7 @@ mod tests {
         assert_eq!(tickets, &vec![51_000_100, 51_000_101]);
         // 60 px up is 60 x 25 / 558 = $2.69 higher, snapped to the cent.
         let want = 3775.20 + 60.0 * (HI - LO) / PLOT_H;
-        assert!((tp - want).abs() < 0.011, "{tp} vs {want}");
+        assert!((tp.get() - want).abs() < 0.011, "{tp} vs {want}");
         assert_eq!(tp, crate::order_math::snap_to_tick(tp, 0.01));
         assert_eq!(chart.time, before, "the chart did not pan");
         assert_eq!(chart.overlay_state.drag, None);
@@ -921,7 +922,7 @@ mod tests {
         let [ChartAction::SetPositionSltp { sl: None, tp: Some(tp), .. }] = actions[..] else { panic!("one action: {actions:?}") };
         // The pointer moved 1 - centre px from where the 3,775.20 line was grabbed.
         let want = 3775.20 + (tag.center().y - 1.0) as f64 * (HI - LO) / PLOT_H;
-        assert!(tp > HI && (tp - want).abs() < 0.011, "{tp} vs {want}");
+        assert!(tp.get() > HI && (tp.get() - want).abs() < 0.011, "{tp} vs {want}");
     }
 
     #[test]
@@ -966,7 +967,7 @@ mod tests {
     fn dragging_a_preview_line_sets_the_ticket_amount() {
         let (mut chart, snap, mut h) = setup();
         manual(&mut chart);
-        let p = OrderPreview { buy: true, lots: 0.05, target_usd: Some(25.0), stop_usd: Some(35.0) };
+        let p = OrderPreview { buy: true, lots: Lots::new(0.05), target_usd: Some(Dollars::new(25.0)), stop_usd: Some(Dollars::new(35.0)) };
         frames_with(&mut chart, &snap, &mut h, Some(&p), vec![vec![]]);
         let grip = overlays::Grip::Preview(crate::order_math::Level::Target);
         let tag = grip_rect(&chart, &grip);
@@ -975,7 +976,7 @@ mod tests {
         assert!((tag.center().y - y_target).abs() < 0.5, "{} vs {y_target}", tag.center().y);
         // 112 px up is $5.02 more: 3,783.62 is $10.02 above the entry, $50.10 on 0.05 lots.
         let (actions, _) = frames_with(&mut chart, &snap, &mut h, Some(&p), drag(tag.center(), tag.center() - Vec2::new(0.0, 112.0)));
-        assert_eq!(actions, vec![ChartAction::SetTicketAmount { level: crate::order_math::Level::Target, dollars: 50.0 }]);
+        assert_eq!(actions, vec![ChartAction::SetTicketAmount { level: crate::order_math::Level::Target, dollars: Dollars::new(50.0) }]);
     }
 
     #[test]

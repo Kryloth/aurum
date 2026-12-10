@@ -2,6 +2,9 @@
 //! Storage (`db.rs`) and the bridge (`mt5.rs`) read and write these; the UI imports them from
 //! here and never from those two modules (`tests/architecture_boundaries.rs`).
 
+pub mod money;
+
+pub use money::{Dollars, Lots, Price};
 use serde::{Deserialize, Serialize};
 
 // From storage.
@@ -60,10 +63,10 @@ pub struct AccountTrade {
     pub symbol: String,
     pub side: String,
     pub kind: String,
-    pub volume: f64,
-    pub price: f64,
-    pub sl: f64,
-    pub tp: f64,
+    pub volume: Lots,
+    pub price: Price,
+    pub sl: Price,
+    pub tp: Price,
     pub profit: Option<f64>,
     pub potential: Option<f64>,
     pub risk: Option<f64>,
@@ -152,9 +155,9 @@ pub struct ClosedTrade {
     pub position: i64,
     pub symbol: String,
     pub side: String,
-    pub volume: f64,
-    pub open_price: f64,
-    pub close_price: f64,
+    pub volume: Lots,
+    pub open_price: Price,
+    pub close_price: Price,
     pub open_utc: i64,
     pub close_utc: i64,
     pub net: f64,
@@ -163,4 +166,20 @@ pub struct ClosedTrade {
     pub closes: i32,
     pub source: String,
     pub source_name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Here, not in money.rs: they need serde_json, which tests/compile_fail does not have.
+    #[test]
+    fn money_types_are_bare_numbers_on_the_wire() {
+        assert_eq!(serde_json::to_string(&Price::new(3773.6)).unwrap(), "3773.6");
+        assert_eq!(serde_json::to_string(&Dollars::new(-25.0)).unwrap(), "-25.0");
+        assert_eq!(serde_json::to_string(&Lots::new(0.05)).unwrap(), "0.05");
+        assert_eq!(serde_json::from_str::<Lots>("1").unwrap(), Lots::new(1.0));
+        assert_eq!(serde_json::from_str::<Option<Dollars>>("null").unwrap(), None);
+        assert!(serde_json::from_str::<Price>("{\"0\":1.0}").is_err());
+    }
 }

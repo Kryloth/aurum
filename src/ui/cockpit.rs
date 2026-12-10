@@ -5,9 +5,9 @@ use crate::config::ConfigDraft;
 use crate::discipline::{GuardStateKind, UNLOCK_PHRASE};
 use crate::engine::{Engine, LiveSnapshot};
 use crate::indicators::{SetupVerdict, TrendDir};
-use crate::model::AccountTrade;
+use crate::model::{AccountTrade, Dollars, Lots, Price};
 use crate::sound::{self, SoundKind};
-use crate::order_math::Level;
+use crate::order_math::{amount_at, Level};
 use crate::ui::chart::ChartFocus;
 use crate::ui::theme;
 use crate::ui::widgets::{self, card_frame, tinted_frame};
@@ -108,7 +108,7 @@ impl CockpitState {
     }
 
     /// A ticket amount from a dragged preview line on the chart: that band turns on.
-    pub fn set_amount(&mut self, level: Level, dollars: f64) {
+    pub fn set_amount(&mut self, level: Level, dollars: Dollars) {
         let text = format!("{dollars:.0}");
         match level {
             Level::Target => (self.use_tp, self.tp_str) = (true, text),
@@ -119,11 +119,12 @@ impl CockpitState {
     /// The lots an order from the ticket goes out with: the typed lots snapped half up to the
     /// broker's volume step, or `None` when they are not a positive number (the ticket refuses
     /// to send). The chart's preview uses the same figure, so it shows the real levels.
-    pub fn order_lots(&self, volume_step: f64) -> Option<f64> {
+    pub fn order_lots(&self, volume_step: f64) -> Option<Lots> {
         let raw = self.lots_str.trim().parse::<f64>().ok()?;
         (volume_step > 0.0 && raw > 0.0)
             .then(|| (((raw / volume_step) + 0.5).floor() * volume_step * 1e8).round() / 1e8)
             .filter(|v| *v > 0.0)
+            .map(Lots::new)
     }
 
     /// Brings the shared settings draft in line with the live config (call every frame).
@@ -146,9 +147,8 @@ fn live_pos_profit(p: &AccountTrade, snap: &LiveSnapshot) -> f64 {
     }
     let per = desk.spec.as_ref().map(|s| s.value_per_lot).unwrap_or(100.0);
     let sell = p.side.starts_with("sell");
-    let px = if sell { tick.ask } else { tick.bid };
-    let diff = if sell { p.price - px } else { px - p.price };
-    ((diff * p.volume * per) * 100.0).round() / 100.0
+    let px = Price::new(if sell { tick.ask } else { tick.bid });
+    amount_at(!sell, p.volume, p.price, px, per).round_cents().get()
 }
 
 /// The body of the right panel's active tab. The shell draws the tab bar and scrolls this
@@ -473,18 +473,18 @@ fn render_trade_tab(
                     .and_then(|d| d.spec.as_ref())
                     .map(|s| s.value_per_lot)
                     .unwrap_or(100.0);
-                let snapped_vol = state.order_lots(step).unwrap_or(0.0);
+                let snapped_vol = state.order_lots(step).unwrap_or(Lots::ZERO);
                 let tp_val = if state.use_tp {
-                    state.tp_str.trim().parse::<f64>().ok().filter(|&v| v > 0.0)
+                    state.tp_str.trim().parse::<f64>().ok().filter(|&v| v > 0.0).map(Dollars::new)
                 } else {
                     None
                 };
                 let sl_val = if state.use_sl {
-                    state.sl_str.trim().parse::<f64>().ok().filter(|&v| v > 0.0)
+                    state.sl_str.trim().parse::<f64>().ok().filter(|&v| v > 0.0).map(Dollars::new)
                 } else {
                     None
                 };
-                let valid = snapped_vol > 0.0
+                let valid = snapped_vol > Lots::ZERO
                     && (!state.use_tp || tp_val.is_some())
                     && (!state.use_sl || sl_val.is_some())
                     && snap.tick.is_some()
@@ -493,13 +493,13 @@ fn render_trade_tab(
                 // Spread cost & live entry line
                 if let Some(ref tick) = snap.tick {
                     let entry = if state.side_buy { tick.ask } else { tick.bid };
-                    let spread_cost = (tick.ask - tick.bid) * snapped_vol * per_lot * state.count as f64;
+                    let spread_cost = (tick.ask - tick.bid) * snapped_vol.get() * per_lot * state.count as f64;
                     ui.label(
                         RichText::new(format!(
                             "Entry {:.3} · Spread cost -${:.2} · ${:.1}/$1 move",
                             entry,
                             spread_cost,
-                            snapped_vol * per_lot * state.count as f64
+                            snapped_vol.get() * per_lot * state.count as f64
                         ))
                         .monospace()
                         .size(theme::FONT_SMALL)
@@ -518,10 +518,10 @@ fn render_trade_tab(
                         format!("{:.2}L", snapped_vol)
                     };
                     let tp_t = tp_val
-                        .map(|v| format!("  +${:.0}", v * state.count as f64))
+                        .map(|v| format!("  +${:.0}", v.get() * state.count as f64))
                         .unwrap_or_default();
                     let sl_t = sl_val
-                        .map(|v| format!(" / -${:.0}", v * state.count as f64))
+                        .map(|v| format!(" / -${:.0}", v.get() * state.count as f64))
                         .unwrap_or_default();
                     format!("{side_w} {qty}{tp_t}{sl_t}")
                 };
@@ -707,8 +707,8 @@ pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsho
                     });
 
                     ui.horizontal(|ui| {
-                        let tp_t = if p.tp > 0.0 { format!("{:.2}", p.tp) } else { "None".into() };
-                        let sl_t = if p.sl > 0.0 { format!("{:.2}", p.sl) } else { "NO SL".into() };
+                        let tp_t = if p.tp > Price::ZERO { format!("{:.2}", p.tp) } else { "None".into() };
+                        let sl_t = if p.sl > Price::ZERO { format!("{:.2}", p.sl) } else { "NO SL".into() };
                         ui.label(
                             RichText::new(format!(
                                 "In {:.2} → TP {} · SL {}",
@@ -716,7 +716,7 @@ pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsho
                             ))
                             .monospace()
                             .size(theme::FONT_SMALL)
-                            .color(if p.sl <= 0.0 { theme::WARNING } else { theme::TEXT_MUTED }),
+                            .color(if p.sl <= Price::ZERO { theme::WARNING } else { theme::TEXT_MUTED }),
                         );
                     });
 
@@ -731,15 +731,19 @@ pub fn render_orders(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapsho
                             let _ = engine.move_to_breakeven(p.ticket, p.price, p.side.clone());
                         }
                         // 1-click Emergency SL if naked
-                        if p.sl <= 0.0
+                        if p.sl <= Price::ZERO
                             && ui
                                 .small_button(format!("+SL -${default_sl:.0}"))
                                 .on_hover_text("Attach emergency stop-loss right now")
                                 .clicked()
                         {
-                            let dist = default_sl / (p.volume * per_lot).max(1.0);
-                            let sl_px = if sell { p.price + dist } else { p.price - dist };
-                            let sl_px = (sl_px * 1000.0).round() / 1000.0;
+                            // Kept as it was (no behaviour change in this refactor): this turns
+                            // dollars into a price by hand, rounded to 3 dp, instead of through
+                            // order_math::level_for_amount (tick-snapped). Phase 6 rebuilds it.
+                            let dist = default_sl / (p.volume.get() * per_lot).max(1.0);
+                            let entry = p.price.get();
+                            let sl_px = if sell { entry + dist } else { entry - dist };
+                            let sl_px = Price::new((sl_px * 1000.0).round() / 1000.0);
                             let _ = engine.set_positions_sltp(vec![p.ticket], Some(sl_px), None);
                         }
 

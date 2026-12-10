@@ -329,6 +329,7 @@ pub fn analyze_history(trades: &[ClosedTrade], m15_candles: &[Candle]) -> Histor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Lots, Price};
 
     #[test]
     fn the_upcoming_list_gives_the_typical_move_the_release_desk_uses() {
@@ -396,9 +397,9 @@ mod tests {
                 position: 1,
                 symbol: "XAUUSD247".into(),
                 side: "buy".into(),
-                volume: 0.05,
-                open_price: 3090.0,
-                close_price: 3094.0,
+                volume: Lots::new(0.05),
+                open_price: Price::new(3090.0),
+                close_price: Price::new(3094.0),
                 open_utc: bar_t + 60,
                 close_utc: bar_t + 100, // 40s scalp, with 15m trend
                 net: 20.0,
@@ -412,9 +413,9 @@ mod tests {
                 position: 2,
                 symbol: "XAUUSD247".into(),
                 side: "sell".into(),
-                volume: 0.05,
-                open_price: 3094.0,
-                close_price: 3102.0,
+                volume: Lots::new(0.05),
+                open_price: Price::new(3094.0),
+                close_price: Price::new(3102.0),
                 open_utc: bar_t + 120,
                 close_utc: bar_t + 420, // 300s overheld, counter 15m trend
                 net: -40.0,

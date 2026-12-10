@@ -30,6 +30,7 @@ mod spike;
 pub use day::ChartSpan;
 pub use order_lines::{Grip, OrderPreview};
 
+use crate::model::{Dollars, Price};
 use crate::order_math::Level;
 use crate::ui::chart::frame::ChartFrame;
 
@@ -84,9 +85,9 @@ impl OverlayState {
     }
 
     /// The grip being dragged and where it is now.
-    pub fn dragged(&self) -> Option<(&Grip, f64)> {
+    pub fn dragged(&self) -> Option<(&Grip, Price)> {
         match &self.drag {
-            Some(Drag::Line { grip, price, .. }) => Some((grip, *price)),
+            Some(Drag::Line { grip, price, .. }) => Some((grip, Price::new(*price))),
             _ => None,
         }
     }
@@ -99,9 +100,9 @@ impl OverlayState {
 pub enum ChartAction {
     /// Move the target or stop of these positions to one price (`Engine::set_positions_sltp`,
     /// one notice for all; `None` keeps that level).
-    SetPositionSltp { tickets: Vec<i64>, sl: Option<f64>, tp: Option<f64> },
+    SetPositionSltp { tickets: Vec<i64>, sl: Option<Price>, tp: Option<Price> },
     /// The ticket's target or stop amount, in whole dollars, from a dragged preview line.
-    SetTicketAmount { level: Level, dollars: f64 },
+    SetTicketAmount { level: Level, dollars: Dollars },
     /// A drop the broker would refuse snapped back; say why.
     Refused(String),
     /// The readout card's close button: drop the day shading.

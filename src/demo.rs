@@ -15,6 +15,7 @@ use crate::discipline::{local_day_bounds, update_and_snapshot};
 use crate::candles::{tf_seconds, CandleStore};
 use crate::engine::{Engine, LiveSnapshot, TIMEFRAMES};
 use crate::indicators::build_setup_radar;
+use crate::model::{Dollars, Lots, Price};
 use crate::mt5::{AccountInfo, AccountTrade, ClosedTrade, DeskPayload, IntradayPoint, SymbolSpec, Tick, TickFlow};
 use crate::news::RetailSentiment;
 use std::sync::Arc;
@@ -161,10 +162,10 @@ fn trade(ticket: i64, side: &str, kind: &str, volume: f64, price: f64, sl: f64, 
         symbol: "XAUUSD247".into(),
         side: side.into(),
         kind: kind.into(),
-        volume,
-        price,
-        sl,
-        tp,
+        volume: Lots::new(volume),
+        price: Price::new(price),
+        sl: Price::new(sl),
+        tp: Price::new(tp),
         profit,
         potential: at(tp),
         risk: at(sl),
@@ -229,9 +230,9 @@ fn history(now: i64, m1: &[Candle]) -> Vec<ClosedTrade> {
                 position: 50_900_000 + i as i64,
                 symbol: "XAUUSD247".into(),
                 side: if sell { "sell" } else { "buy" }.into(),
-                volume,
-                open_price,
-                close_price,
+                volume: Lots::new(volume),
+                open_price: Price::new(open_price),
+                close_price: Price::new(close_price),
                 open_utc,
                 close_utc,
                 net,
@@ -639,10 +640,10 @@ mod tests {
     fn demo_engine_refuses_every_action_and_never_reaches_the_bridge() {
         let engine = engine(DemoState::Normal, NOW);
         let refused = Err(crate::engine::DEMO_REFUSAL.to_string());
-        assert_eq!(engine.place_orders("buy".into(), 0.05, Some(5.0), Some(35.0), 1), refused);
+        assert_eq!(engine.place_orders("buy".into(), Lots::new(0.05), Some(Dollars::new(5.0)), Some(Dollars::new(35.0)), 1), refused);
         assert_eq!(engine.close_tickets(vec![51_000_100]), refused);
-        assert_eq!(engine.move_to_breakeven(51_000_100, 3768.2, "buy".into()), refused);
-        assert_eq!(engine.set_positions_sltp(vec![51_000_100], Some(3760.0), None), refused);
+        assert_eq!(engine.move_to_breakeven(51_000_100, Price::new(3768.2), "buy".into()), refused);
+        assert_eq!(engine.set_positions_sltp(vec![51_000_100], Some(Price::new(3760.0)), None), refused);
         assert_eq!(engine.lock_for_today(None), refused);
         assert_eq!(engine.try_override_lock("I ACCEPT THE RISK"), refused);
         // `false`: if the demo refusal ever regressed, `true` would kill the developer's real

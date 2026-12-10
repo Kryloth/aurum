@@ -8,6 +8,7 @@ use crate::candles::{
 };
 use crate::config::{db_path, load_config, save_config, AppConfig};
 use crate::db::{Database, Headline};
+use crate::model::{Dollars, Lots, Price};
 use crate::discipline::{
     check_order_allowed, current_day_start, local_day_bounds, manual_lock_day, override_lock, update_and_snapshot,
     GuardSnapshot, GuardStateKind,
@@ -774,9 +775,9 @@ impl Engine {
     pub fn place_orders(
         self: &Arc<Self>,
         side: String,
-        volume: f64,
-        profit: Option<f64>,
-        loss: Option<f64>,
+        volume: Lots,
+        profit: Option<Dollars>,
+        loss: Option<Dollars>,
         count: usize,
     ) -> Result<(), String> {
         self.ensure_live()?;
@@ -792,11 +793,11 @@ impl Engine {
                 Err("Another trade command is already in flight.".into())
             } else if let Some(ref g) = st.guard {
                 let open_pos = st.desk.as_ref().map(|d| d.positions.len()).unwrap_or(0);
-                let open_lots: f64 = st
+                let open_lots: Lots = st
                     .desk
                     .as_ref()
                     .map(|d| d.positions.iter().map(|p| p.volume).sum())
-                    .unwrap_or(0.0);
+                    .unwrap_or(Lots::ZERO);
                 let now = Utc::now().timestamp();
                 let next_high_mins = st
                     .upcoming
@@ -810,8 +811,8 @@ impl Engine {
                 check_order_allowed(
                     g,
                     open_pos,
-                    open_lots,
-                    volume,
+                    open_lots.get(),
+                    volume.get(),
                     count,
                     loss.is_some(),
                     next_high_mins,
@@ -830,9 +831,16 @@ impl Engine {
         self.state.write().busy_trade = true;
         let me = self.clone();
         self.rt.spawn_blocking(move || {
-            let res = me
-                .bridge
-                .place_orders(&side, volume, profit, loss, count, eff_max_order, eff_max_batch);
+            // The bridge speaks plain numbers.
+            let res = me.bridge.place_orders(
+                &side,
+                volume.get(),
+                profit.map(Dollars::get),
+                loss.map(Dollars::get),
+                count,
+                eff_max_order,
+                eff_max_batch,
+            );
             me.state.write().busy_trade = false;
             match res {
                 Ok(done) => {
@@ -901,10 +909,11 @@ impl Engine {
         Ok(())
     }
 
-    pub fn move_to_breakeven(self: &Arc<Self>, ticket: i64, entry: f64, side: String) -> Result<(), String> {
+    pub fn move_to_breakeven(self: &Arc<Self>, ticket: i64, entry: Price, side: String) -> Result<(), String> {
         self.ensure_live()?;
         let me = self.clone();
         self.rt.spawn_blocking(move || {
+            let entry = entry.get();
             // Place SL slightly on the winning side of entry (+$0.05) to cover spread/tiny slippage
             let be_sl = if side.starts_with("sell") {
                 ((entry - 0.05) * 1000.0).round() / 1000.0
@@ -925,8 +934,9 @@ impl Engine {
     /// Moves the stop (`sl`) and/or target (`tp`) of these positions to one price (`None`
     /// keeps that level), one request after another in the background, and reports them all
     /// in one notice that names every failure.
-    pub fn set_positions_sltp(self: &Arc<Self>, tickets: Vec<i64>, sl: Option<f64>, tp: Option<f64>) -> Result<(), String> {
+    pub fn set_positions_sltp(self: &Arc<Self>, tickets: Vec<i64>, sl: Option<Price>, tp: Option<Price>) -> Result<(), String> {
         self.ensure_live()?;
+        let (sl, tp) = (sl.map(Price::get), tp.map(Price::get));
         if tickets.is_empty() {
             return Ok(());
         }

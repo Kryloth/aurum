@@ -13,7 +13,7 @@
 use super::draw;
 use super::order_lines::{self, is_buy, level_price, move_profit, order_lines, Book, Focused, Grip, OrderLine};
 use super::{ChartAction, ChartFocus, Drag, OverlayState, DRAG_START_PX};
-use crate::model::AccountTrade;
+use crate::model::{AccountTrade, Price};
 use crate::order_math::{check_stop_distance, snap_to_tick, Level};
 use crate::ui::chart::frame::{ChartFrame, TAG_H};
 use crate::ui::chart::labels::{stack, AxisTag, Slot, WEIGHT_HELD, WEIGHT_TAG};
@@ -37,7 +37,7 @@ fn book<'a>(f: &ChartFrame, trades: &'a [AccountTrade]) -> Book<'a> {
         trades,
         value_per_lot: spec.map_or(100.0, |s| s.value_per_lot),
         tick_size: spec.map_or(0.01, |s| s.tick_size),
-        quote: f.snap.tick.as_ref().map(|t| (t.bid, t.ask)),
+        quote: f.snap.tick.as_ref().map(|t| (Price::new(t.bid), Price::new(t.ask))),
     }
 }
 
@@ -79,14 +79,14 @@ struct Column {
 /// its place under the pointer; the others make room.
 fn column(f: &ChartFrame, book: &Book, state: &OverlayState) -> Column {
     let held = state.dragged().map(|(g, _)| g.clone());
-    let lines: Vec<OrderLine> = lines(f, book, state).into_iter().filter(|l| l.grip.is_some() || visible(f, l.price)).collect();
+    let lines: Vec<OrderLine> = lines(f, book, state).into_iter().filter(|l| l.grip.is_some() || visible(f, l.price.get())).collect();
     let ask = f.snap.tick.as_ref().map(|t| t.ask).filter(|a| visible(f, *a));
     let ask_w = f.painter.layout_no_wrap(ASK_LABEL.into(), theme::font(theme::FONT_SMALL), theme::UP).size().x + 4.0;
     let edge = |price: f64| f.y(price).clamp(f.plot.top() + TAG_H * 0.5, f.plot.bottom() - TAG_H * 0.5);
     let mut slots: Vec<Slot> = lines
         .iter()
         .map(|l| Slot {
-            top: edge(l.price) - TAG_H * 0.5,
+            top: edge(l.price.get()) - TAG_H * 0.5,
             h: TAG_H,
             weight: if l.grip.is_some() && l.grip == held { WEIGHT_HELD } else { WEIGHT_TAG },
         })
@@ -123,19 +123,19 @@ fn zone(f: &ChartFrame, book: &Book) -> Option<Zone> {
     match focused(f, book.trades) {
         Focused::Order(t) => {
             let buy = is_buy(&t.side);
-            let tail = (bar_x(f, t.time_utc), t.price);
+            let tail = (bar_x(f, t.time_utc), t.price.get());
             let last_x = f.x(f.bars.len().saturating_sub(1) as f32);
-            if t.tp > 0.0 {
-                let amount = t.potential.unwrap_or_else(|| move_profit(t, t.tp, book.value_per_lot));
-                return Some(Zone { tail, head: (last_x, t.tp), amount, to_target: true, buy, open_ended: true });
+            if t.tp > Price::ZERO {
+                let amount = t.potential.unwrap_or_else(|| move_profit(t, t.tp, book.value_per_lot).get());
+                return Some(Zone { tail, head: (last_x, t.tp.get()), amount, to_target: true, buy, open_ended: true });
             }
             let (bid, ask) = book.quote?;
             let live = if buy { bid } else { ask };
-            Some(Zone { tail, head: (last_x, live), amount: move_profit(t, live, book.value_per_lot), to_target: false, buy, open_ended: true })
+            Some(Zone { tail, head: (last_x, live.get()), amount: move_profit(t, live, book.value_per_lot).get(), to_target: false, buy, open_ended: true })
         }
         Focused::Closed(c) => Some(Zone {
-            tail: (bar_x(f, c.open_utc), c.open_price),
-            head: (bar_x(f, c.close_utc), c.close_price),
+            tail: (bar_x(f, c.open_utc), c.open_price.get()),
+            head: (bar_x(f, c.close_utc), c.close_price.get()),
             amount: c.net,
             to_target: true,
             buy: is_buy(&c.side),
@@ -198,8 +198,8 @@ pub fn paint_lines(f: &ChartFrame, state: &OverlayState) {
     let trades = trades(f);
     let book = book(f, &trades);
     paint_zone_arrow(f, &book);
-    for line in lines(f, &book, state).iter().filter(|l| visible(f, l.price)) {
-        draw::hline(f, f.y(line.price), line.style, line.width, line.color);
+    for line in lines(f, &book, state).iter().filter(|l| visible(f, l.price.get())) {
+        draw::hline(f, f.y(line.price.get()), line.style, line.width, line.color);
     }
 }
 
@@ -231,21 +231,21 @@ pub fn paint_tags(f: &ChartFrame, state: &OverlayState) {
         }
         f.painter.text(Pos2::new(text_x, tag.center().y), Align2::LEFT_CENTER, &line.label, theme::font_numbers(theme::FONT_SMALL), line.color);
         let weight = if is_held { WEIGHT_HELD } else { WEIGHT_TAG };
-        f.labels.axis_tag(AxisTag { weight, ..AxisTag::new(f.y(line.price), theme::fmt_level(line.price), line.color, theme::TEXT_ON_ACCENT) });
+        f.labels.axis_tag(AxisTag { weight, ..AxisTag::new(f.y(line.price.get()), theme::fmt_level(line.price.get()), line.color, theme::TEXT_ON_ACCENT) });
     }
 }
 
 /// What dropping `grip` at `price` asks for, or why it snaps back. Only positions whose level
 /// the drop changes (after snapping to the tick) are asked for; a drop that changes nothing
 /// asks for nothing, since each request goes to the broker.
-fn drop(f: &ChartFrame, book: &Book, grip: &Grip, price: f64) -> Option<ChartAction> {
+fn drop(f: &ChartFrame, book: &Book, grip: &Grip, price: Price) -> Option<ChartAction> {
     match grip {
         Grip::Positions { level, tickets } => {
             let price = snap_to_tick(price, book.tick_size);
             let moved: Vec<&AccountTrade> = book
                 .trades
                 .iter()
-                .filter(|t| tickets.contains(&t.ticket) && (level_price(t, *level) - price).abs() >= book.tick_size * 0.5)
+                .filter(|t| tickets.contains(&t.ticket) && (level_price(t, *level).get() - price.get()).abs() >= book.tick_size * 0.5)
                 .collect();
             if moved.is_empty() {
                 return None;
@@ -304,7 +304,7 @@ pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> 
         // `DRAG_START_PX`.
         if resp.drag_started() {
             if let Some(p) = pointer {
-                state.drag = Some(Drag::Pressed { grip: grip.clone(), from_y: p.y, price: line.price });
+                state.drag = Some(Drag::Pressed { grip: grip.clone(), from_y: p.y, price: line.price.get() });
             }
         }
         if resp.dragged() {
@@ -324,7 +324,7 @@ pub fn interact(ui: &mut egui::Ui, f: &ChartFrame, state: &mut OverlayState) -> 
         if resp.drag_stopped() {
             if let Some(Drag::Line { grip: held, price, .. }) = state.drag.take() {
                 if held == grip {
-                    action = drop(f, &book, &held, price);
+                    action = drop(f, &book, &held, Price::new(price));
                 }
             }
         } else if !resp.dragged() && resp.hovered() && state.drag.is_none() {
