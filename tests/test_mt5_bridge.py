@@ -235,5 +235,103 @@ class RatesTests(unittest.TestCase):
         self.assertLess(took_ms, 100.0)
 
 
+class Row(dict):
+    """A position as MetaTrader5 returns it: fields by attribute and by `_asdict()`."""
+
+    __getattr__ = dict.__getitem__
+
+    def _asdict(self):
+        return dict(self)
+
+
+class DeskDayTests(unittest.TestCase):
+    """The day parts of `desk`: what the account was worth at midnight (B1.8d)."""
+
+    MIDNIGHT_CLOSE = 3700.0
+
+    def setUp(self):
+        import time as clock
+        self.day_start = int(clock.time()) - 3600  # local midnight an hour ago
+        d = self.day_start
+        for name, value in dict(ORDER_TYPE_BUY_LIMIT=2, ORDER_TYPE_SELL_LIMIT=3, ORDER_TYPE_BUY_STOP=4,
+                                ORDER_TYPE_SELL_STOP=5, DEAL_TYPE_BUY=0, DEAL_TYPE_SELL=1, DEAL_TYPE_BALANCE=2,
+                                DEAL_ENTRY_IN=0, DEAL_ENTRY_OUT=1, DEAL_ENTRY_INOUT=2, DEAL_ENTRY_OUT_BY=3).items():
+            setattr(mt5, name, value)
+
+        def pos(ticket, side, volume, price, opened):
+            return Row(ticket=ticket, symbol="XAUUSD247", type=side, volume=volume, price_open=price, sl=0.0,
+                       tp=0.0, profit=0.0, swap=0.0, time=opened, reason=0, magic=0, comment="")
+
+        def deal(pid, side, entry, volume, price, at, profit=0.0, commission=-0.35):
+            return NS(position_id=pid, type=side, entry=entry, volume=volume, price=price, time=at, profit=profit,
+                      commission=commission, swap=0.0, fee=0.0, symbol="XAUUSD247")
+
+        # 1: a buy carried over midnight, still open. 3: a buy opened today, still open.
+        self.positions = (pos(1, 0, 0.10, 3690.0, d - 7200), pos(3, 0, 0.05, 3705.0, d + 900))
+        # 2: a sell carried over midnight and closed today for +$20 (less $0.35 commission each way).
+        # 4: a deposit of $500 today. 1 and 3 have their entry deals too.
+        self.deals = [deal(1, 0, 0, 0.10, 3690.0, d - 7200), deal(2, 1, 0, 0.05, 3710.0, d - 3600),
+                      deal(2, 0, 1, 0.05, 3706.0, d + 600, profit=20.0), deal(3, 0, 0, 0.05, 3705.0, d + 900),
+                      NS(position_id=0, type=2, entry=0, volume=0.0, price=0.0, time=d + 1200, profit=500.0,
+                         commission=0.0, swap=0.0, fee=0.0, symbol="")]
+        self.closes = [{"close": self.MIDNIGHT_CLOSE}]
+        mt5.terminal_info = lambda: NS(trade_allowed=True)
+        mt5.account_info = lambda: NS(login=1, server="Demo", currency="USD", trade_allowed=True, balance=10_000.0,
+                                      equity=10_120.0, profit=120.0, margin_free=9_000.0, margin=1_120.0,
+                                      margin_level=903.6, margin_so_call=100.0, margin_so_so=50.0)
+        mt5.positions_get = lambda **k: self.positions
+        mt5.orders_get = lambda **k: ()
+        mt5.history_deals_get = lambda *a, **k: [x for x in self.deals if k.get("position") in (None, x.position_id)]
+        mt5.copy_rates_from = lambda symbol, tf, when, count: self.closes
+        mt5.symbol_info = lambda s: NS(point=0.01, trade_contract_size=100.0, digits=2, trade_tick_size=0.01,
+                                       volume_step=0.01, volume_min=0.01, volume_max=100.0, trade_stops_level=0)
+        mt5.symbol_info_tick = lambda s: NS(bid=3773.46, ask=3773.6, time=int(clock.time()))
+        mt5.order_calc_profit = lambda a, s, v, e, lvl: (lvl - e) * v * 100 * (1 if a == 0 else -1)
+        self.b = bridge.Bridge("XAUUSD247")
+        self.b.server_offset = 0
+        self.b.ensure_connected = lambda symbol=None: True
+
+    def account(self):
+        return self.b.cmd_desk({"day_start_utc": self.day_start})["account"]
+
+    def test_carried_positions_are_marked_to_the_close_before_midnight(self):
+        a = self.account()
+        # Realized: position 2, 20.00 - 0.35 - 0.35 = 19.30. Moved: +500.
+        self.assertEqual((a["realized_today"], a["moved_cash_today"]), (19.3, 500.0))
+        # At the 3,700.00 close before midnight: the open buy (3700 - 3690) x 0.10 x 100 = +100.00,
+        # the sell closed today (3710 - 3700) x 0.05 x 100 = +50.00; the buy opened today does not count.
+        self.assertEqual(a["floating_at_start"], 150.0)
+        # 10,000 - 19.30 - 500 + 150 = 9,630.70, and today 19.30 / 9,630.70 = 0.20%.
+        self.assertEqual(a["start_equity"], 9630.7)
+        self.assertEqual(a["today_pct"], 0.2)
+        # Unchanged: the balance at the start of the day.
+        self.assertEqual(a["start_balance"], 9480.7)
+
+    def test_an_entry_older_than_the_week_read_is_looked_up_by_position(self):
+        # Position 2's entry deal falls outside the 7-day window the desk reads.
+        old = self.deals[1]
+        self.deals[1] = NS(**{**vars(old), "time": self.day_start - 10 * 86400})
+        window = lambda *a, **k: [x for x in self.deals if "position" in k and x.position_id == k["position"]
+                                  or "position" not in k and x.time >= self.day_start - 7 * 86400]
+        mt5.history_deals_get = window
+        self.assertEqual(self.account()["floating_at_start"], 150.0)
+
+    def test_without_a_close_before_midnight_the_day_parts_are_unknown(self):
+        self.closes = None
+        a = self.account()
+        self.assertIsNone(a["floating_at_start"])
+        self.assertIsNone(a["start_equity"])
+        # The percent falls back to the balance at the start of the day: 19.30 / 9,480.70.
+        self.assertEqual(a["today_pct"], 0.2)
+
+    def test_nothing_carried_means_nothing_at_midnight(self):
+        self.positions = (self.positions[1],)
+        self.deals = [x for x in self.deals if x.position_id not in (1, 2)]
+        a = self.account()
+        self.assertEqual(a["floating_at_start"], 0.0)
+        # 10,000 less today's $500 deposit: 9,500 at midnight, nothing closed, nothing carried.
+        self.assertEqual(a["start_equity"], 9_500.0)
+
+
 if __name__ == "__main__":
     unittest.main()

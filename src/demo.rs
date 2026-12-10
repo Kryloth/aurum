@@ -439,7 +439,10 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         realized_today: realized,
         moved_cash_today: 0.0,
         start_balance: 2_500.0,
-        today_pct: Some(realized / 2_500.0 * 100.0),
+        // One position held over midnight, worth +$12.40 at the close before it.
+        floating_at_start: Some(12.40),
+        start_equity: Some(2_512.40),
+        today_pct: Some(realized / 2_512.40 * 100.0),
         closed_count_today: 4,
         wins_today: 2,
         losses_today: 2,

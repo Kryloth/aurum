@@ -103,6 +103,14 @@ pub struct AccountInfo {
     pub realized_today: f64,
     pub moved_cash_today: f64,
     pub start_balance: f64,
+    /// Positions held over midnight, marked to the last close before it; `None` when the bridge
+    /// could not price them (or is older than this field) (B1.8d).
+    #[serde(default)]
+    pub floating_at_start: Option<f64>,
+    /// The account's value at midnight: start balance plus `floating_at_start`.
+    #[serde(default)]
+    pub start_equity: Option<f64>,
+    /// Today against `start_equity`, or against `start_balance` when that is unknown.
     pub today_pct: Option<f64>,
     pub closed_count_today: i32,
     pub wins_today: i32,
@@ -181,5 +189,19 @@ mod tests {
         assert_eq!(serde_json::from_str::<Lots>("1").unwrap(), Lots::new(1.0));
         assert_eq!(serde_json::from_str::<Option<Dollars>>("null").unwrap(), None);
         assert!(serde_json::from_str::<Price>("{\"0\":1.0}").is_err());
+    }
+
+    /// A bridge from before the midnight figures still parses; the figures are then unknown.
+    #[test]
+    fn an_account_without_the_midnight_figures_still_parses() {
+        let json = r#"{"connected":true,"login":1,"server":"s","currency":"USD","trade_allowed":true,
+            "balance":100.0,"equity":100.0,"floating":0.0,"margin_free":100.0,"margin_used":0.0,"margin_level":null,
+            "margin_call":100.0,"stop_out":50.0,"realized_today":0.0,"moved_cash_today":0.0,"start_balance":100.0,
+            "today_pct":null,"closed_count_today":0,"wins_today":0,"losses_today":0,"last_loss_utc":0,
+            "consecutive_losses":0,"intraday_curve":[]}"#;
+        let a: AccountInfo = serde_json::from_str(json).unwrap();
+        assert_eq!((a.floating_at_start, a.start_equity), (None, None));
+        let with: AccountInfo = serde_json::from_str(&json.replace("\"today_pct\"", "\"floating_at_start\":12.4,\"start_equity\":112.4,\"today_pct\"")).unwrap();
+        assert_eq!((with.floating_at_start, with.start_equity), (Some(12.4), Some(112.4)));
     }
 }

@@ -193,6 +193,7 @@ class Bridge:
         self._offset_at = 0.0
         self._profit_cache: dict[tuple, float] = {}
         self._values: dict[str, tuple[float, float]] = {}
+        self._midnight: dict[tuple[str, int], float] = {}
 
     def ensure_connected(self, symbol: str | None = None) -> bool:
         if symbol and symbol != self.symbol:
@@ -263,6 +264,21 @@ class Bridge:
             self._profit_cache.clear()
         self._profit_cache[key] = got
         return got
+
+    def _price_at_midnight(self, day_start_utc: int) -> float | None:
+        """The last M1 close before `day_start_utc` (cached per day): what carried positions are
+        marked to for the account's value at midnight. A read, never an order."""
+        key = (self.symbol, day_start_utc)
+        if key in self._midnight:
+            return self._midnight[key]
+        bars = mt5.copy_rates_from(self.symbol, mt5.TIMEFRAME_M1, srv_dt(day_start_utc + self.server_offset - 1), 1)
+        if bars is None or not len(bars):
+            return None
+        price = float(bars[-1]["close"])
+        if len(self._midnight) > 30:
+            self._midnight.clear()
+        self._midnight[key] = price
+        return price
 
     def _filling_mode(self, info) -> int:
         filling = int(info.filling_mode or 0)
@@ -376,6 +392,9 @@ class Bridge:
         intraday_points = []
         last_loss_utc = 0
         consecutive_losses = 0
+        # Positions that were open at midnight, as (deal or position type, volume, entry price):
+        # what the account held then, marked to the close before midnight below (B1.8d).
+        carried = []
 
         if day_start > 0:
             now = int(time.time())
@@ -399,6 +418,12 @@ class Bridge:
                 close_utc = max(int(d.time) for d in outs) - off
                 if close_utc < day_start or close_utc > now + 120:
                     continue
+                ins = [d for d in grp if int(d.entry) == mt5.DEAL_ENTRY_IN]
+                if not ins:  # opened before the week the desk reads
+                    ins = [d for d in (mt5.history_deals_get(position=pid) or ()) if int(d.entry) == mt5.DEAL_ENTRY_IN]
+                entry = min(ins, key=lambda d: int(d.time), default=None)
+                if entry is not None and int(entry.time) - off < day_start:
+                    carried.extend((int(entry.type), float(d.volume), float(entry.price)) for d in outs)
                 net = sum(float(d.profit) + float(d.commission) + float(d.swap) + float(getattr(d, "fee", 0.0) or 0.0) for d in grp)
                 closed_today.append((close_utc, round(net, 2)))
 
@@ -418,7 +443,26 @@ class Bridge:
             realized_today = running
 
         start_balance = round(float(acct.balance) - realized_today - moved_cash_today, 2)
-        today_pct = round(100.0 * realized_today / start_balance, 2) if start_balance > 0 else None
+        floating_at_start = None
+        if day_start > 0:
+            carried.extend((int(p.type), float(p.volume), float(p.price_open)) for p in positions_raw
+                           if int(p.time) - off < day_start)
+            floating_at_start = 0.0
+            mark = self._price_at_midnight(day_start) if carried else None
+            for kind, volume, opened_at in carried:
+                action = mt5.ORDER_TYPE_SELL if kind == 1 else mt5.ORDER_TYPE_BUY
+                value = mt5.order_calc_profit(action, self.symbol, volume, opened_at, mark) if mark is not None else None
+                if value is None:
+                    floating_at_start = None
+                    break
+                floating_at_start += float(value)
+        start_equity = None
+        if floating_at_start is not None:
+            floating_at_start = round(floating_at_start, 2)
+            start_equity = round(float(acct.balance) - realized_today - moved_cash_today + floating_at_start, 2)
+        # Today against the account's value at midnight; without it, against the balance then.
+        base = start_equity if start_equity is not None else start_balance
+        today_pct = round(100.0 * realized_today / base, 2) if base > 0 else None
 
         account = {
             "connected": True,
@@ -437,6 +481,8 @@ class Bridge:
             "realized_today": round(realized_today, 2),
             "moved_cash_today": round(moved_cash_today, 2),
             "start_balance": start_balance,
+            "floating_at_start": floating_at_start,
+            "start_equity": start_equity,
             "today_pct": today_pct,
             "closed_count_today": closed_count_today,
             "wins_today": wins_today,
