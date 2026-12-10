@@ -215,6 +215,10 @@ impl Shell {
                     });
                 });
         });
+        // A tab asked the Release desk to show releases (the Outlook's watch list).
+        if let Some(ids) = self.cockpit.open_releases.take() {
+            self.open_releases(ids);
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -560,6 +564,7 @@ mod tests {
                 let tab_slots: &[&str] = match tab {
                     DeskTab::Trade => &["trade.radar", "trade.status", "trade.ticket", "trade.tiles", "trade.today"],
                     DeskTab::History => &["history.range", "history.tiles", "history.scorecard", "history.list"],
+                    DeskTab::Market => &["market.horizon", "market.outlook", "market.flow"],
                     _ => &[],
                 };
                 let dock_slots: &[&str] = match dock_tab {

@@ -792,3 +792,23 @@ Plan: `phase-7-plan.md`. Built by Eurielle part by part, a fresh review after ea
 - Left from the Part A review (minor): the bridge's history rows carry no magic number, so an
   EA trade's tooltip says "Expert Advisor" without it (the bridge is unchanged); no test drives
   the stale-range guard or a row's fit at the narrowest panel.
+- `src/outlook.rs` (Part B): the old `estimate_swing_range` and `explain.outlook` ported in full
+  as one pure `estimate(&Inputs)`, and `from_db` that reads its inputs. `SwingEstimate` keeps
+  the MCP tool's old fields and gains the old app's figures and texts; it replaces
+  `analytics::estimate_swing`, which is gone. Golden test: `the_outlook_matches_the_old_app`
+  on `tests/fixtures/outlook_golden.json`, made by `tests/fixtures/make_outlook_golden.py` (the
+  old `outlook` as it is, over a transliterated `estimate_swing_range`).
+- `src/ui/market.rs`: the Market tab as `market.horizon`, `market.outlook` (fixed boxes per
+  paragraph, five watch rows always), `market.flow`. A watch row opens its releases in the
+  Release desk through `CockpitState.open_releases`, which the shell takes after the tab draws.
+
+### Part B things to know
+
+- The old Outlook read the last 60 days of bars with no cap; Aurum's database caps a read at
+  15,000 bars, oldest first, and 60 days of M5 are 17,280, so the stand-in it replaces silently
+  left out the newest eight days. `from_db` reads the 60 days in two halves.
+- The stand-in also widened by a fixed 12 % per event (at most four), counted only USD or big
+  releases, and leaned on H1 alone with a $2 threshold; all of that is gone.
+- The band is drawn around the live bid when there is one (the old app: the last M1 close, at
+  most a minute older).
+- The demo's Outlooks are made by the real `estimate` from the demo's bars and releases.

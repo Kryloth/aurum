@@ -215,7 +215,7 @@ pub fn refresh(db: &Database, now: i64) -> usize {
 }
 
 /// One horizon's distribution of moves (USD).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Dist {
     pub n: usize,
     pub mean: f64,
@@ -250,7 +250,7 @@ pub struct EventStats {
 /// numpy's pairwise summation (`pairwise_sum`), which pandas' mean and std use: in order below 8
 /// values, eight running sums up to 128, halves above. A plain sum can differ in the last bit,
 /// which shows when a mean rounds on a half cent.
-fn np_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+pub(crate) fn np_sum(values: impl IntoIterator<Item = f64>) -> f64 {
     fn pairwise(a: &[f64]) -> f64 {
         let n = a.len();
         if n < 8 {

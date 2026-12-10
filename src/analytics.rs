@@ -2,7 +2,7 @@ use crate::db::{CalendarEvent, Candle, Database};
 use crate::indicators::ema_series;
 use crate::mt5::ClosedTrade;
 use crate::reactions::{event_stats, EventStats, Reaction};
-use chrono::{Datelike, TimeZone, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -30,18 +30,6 @@ impl UpcomingItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SwingEstimate {
-    pub horizon_hours: f64,
-    pub price: f64,
-    pub likely_low: f64,
-    pub likely_high: f64,
-    pub typical_swing: f64,
-    pub big_swing: f64,
-    pub bias_label: String,
-    pub events_in_window: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BucketStats {
     pub label: String,
     pub count: usize,
@@ -62,20 +50,6 @@ pub struct HistoryAnalytics {
     pub by_hold: Vec<BucketStats>,
     pub with_m15: BucketStats,
     pub counter_m15: BucketStats,
-}
-
-fn quantile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let idx = ((sorted.len() - 1) as f64 * p).clamp(0.0, (sorted.len() - 1) as f64);
-    let lo = idx.floor() as usize;
-    let hi = idx.ceil() as usize;
-    if lo == hi {
-        sorted[lo]
-    } else {
-        sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo as f64)
-    }
 }
 
 pub fn upcoming_with_reactions(db: &Database, hours_ahead: i64) -> Vec<UpcomingItem> {
@@ -103,107 +77,6 @@ pub fn upcoming_with_reactions(db: &Database, hours_ahead: i64) -> Vec<UpcomingI
             UpcomingItem::new(ev, &stats)
         })
         .collect()
-}
-
-pub fn estimate_swing(db: &Database, horizon_hours: f64, live_price: Option<f64>) -> Option<SwingEstimate> {
-    let tf = if horizon_hours <= 6.0 { "M5" } else { "H1" };
-    let step: i64 = if tf == "M5" { 300 } else { 3600 };
-    let now = Utc::now().timestamp();
-    let candles = db.get_candles(tf, Some(now - 60 * 86400), None, 15000);
-    if candles.len() < 20 {
-        return None;
-    }
-    let price = live_price.unwrap_or_else(|| candles.last().unwrap().close);
-    let n = ((horizon_hours * 3600.0 / step as f64).round() as usize).max(1);
-    if candles.len() <= n + 2 {
-        return None;
-    }
-
-    let now_wknd = matches!(
-        Utc.timestamp_opt(now, 0).single().unwrap_or_else(Utc::now).weekday(),
-        chrono::Weekday::Sat | chrono::Weekday::Sun
-    );
-
-    let mut reg_chg = Vec::new();
-    let mut reg_rng = Vec::new();
-    let mut all_chg = Vec::new();
-    let mut all_rng = Vec::new();
-
-    for i in 0..(candles.len() - n) {
-        let chg = candles[i + n].close - candles[i].close;
-        let mut hi = f64::NEG_INFINITY;
-        let mut lo = f64::INFINITY;
-        for c in &candles[(i + 1)..=(i + n)] {
-            hi = hi.max(c.high);
-            lo = lo.min(c.low);
-        }
-        let rng = hi - lo;
-        all_chg.push(chg);
-        all_rng.push(rng);
-        let bar_wknd = Utc
-            .timestamp_opt(candles[i].time, 0)
-            .single()
-            .map(|d| matches!(d.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun))
-            .unwrap_or(false);
-        if bar_wknd == now_wknd {
-            reg_chg.push(chg);
-            reg_rng.push(rng);
-        }
-    }
-
-    let (mut chgs, mut rngs) = if reg_chg.len() >= 10 {
-        (reg_chg, reg_rng)
-    } else {
-        (all_chg, all_rng)
-    };
-    chgs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    rngs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-
-    let events = db
-        .get_calendar_events(now, now + (horizon_hours * 3600.0) as i64, 2)
-        .into_iter()
-        .filter(|e| e.actual.is_none() && (e.currency == "USD" || e.importance >= 3))
-        .count();
-
-    let scale = if events > 0 {
-        (1.0 + 0.12 * (events.min(4) as f64)).min(1.45)
-    } else {
-        1.0
-    };
-
-    let p10 = quantile(&chgs, 0.10) * scale;
-    let p90 = quantile(&chgs, 0.90) * scale;
-    let med_rng = quantile(&rngs, 0.50) * scale;
-    let p80_rng = quantile(&rngs, 0.80) * scale;
-
-    // Simple trend bias from H1 EMA20/50
-    let h1 = db.get_candles("H1", None, None, 100);
-    let closes: Vec<f64> = h1.iter().map(|c| c.close).collect();
-    let bias_label = if closes.len() >= 50 {
-        let e20 = ema_series(&closes, 20);
-        let e50 = ema_series(&closes, 50);
-        let d = e20.last().unwrap() - e50.last().unwrap();
-        if d > 2.0 {
-            "Slightly Up".into()
-        } else if d < -2.0 {
-            "Slightly Down".into()
-        } else {
-            "Neutral".into()
-        }
-    } else {
-        "Neutral".into()
-    };
-
-    Some(SwingEstimate {
-        horizon_hours,
-        price: (price * 100.0).round() / 100.0,
-        likely_low: ((price + p10) * 100.0).round() / 100.0,
-        likely_high: ((price + p90) * 100.0).round() / 100.0,
-        typical_swing: (med_rng * 10.0).round() / 10.0,
-        big_swing: (p80_rng * 10.0).round() / 10.0,
-        bias_label,
-        events_in_window: events,
-    })
 }
 
 fn bucket_stats(label: &str, subset: &[&ClosedTrade]) -> BucketStats {

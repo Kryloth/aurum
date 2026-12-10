@@ -1,5 +1,5 @@
 use crate::analytics::{
-    analyze_history, estimate_swing, upcoming_with_reactions, HistoryAnalytics, SwingEstimate,
+    analyze_history, upcoming_with_reactions, HistoryAnalytics,
     UpcomingItem,
 };
 use crate::calendar::NewsBook;
@@ -90,9 +90,9 @@ pub struct LiveSnapshot {
     /// Every calendar currency's releases for the chart and the release desk (`calendar`).
     pub news: Arc<NewsBook>,
     pub headlines: Vec<Headline>,
-    pub outlook_1h: Option<SwingEstimate>,
-    pub outlook_4h: Option<SwingEstimate>,
-    pub outlook_12h: Option<SwingEstimate>,
+    pub outlook_1h: Option<crate::outlook::SwingEstimate>,
+    pub outlook_4h: Option<crate::outlook::SwingEstimate>,
+    pub outlook_12h: Option<crate::outlook::SwingEstimate>,
     pub history_days: i64,
     /// Where the History tab's data stands (E4.2).
     pub history_status: HistoryStatus,
@@ -194,13 +194,13 @@ impl Engine {
             upcoming: initial_upcoming,
             news: Arc::new(initial_news),
             headlines: initial_headlines,
-            outlook_1h: estimate_swing(&db, 1.0, None),
-            outlook_4h: estimate_swing(&db, 4.0, None),
+            outlook_1h: crate::outlook::from_db(&db, 1.0, None, now_utc, cfg.timezone_offset_mins),
+            outlook_4h: crate::outlook::from_db(&db, 4.0, None, now_utc, cfg.timezone_offset_mins),
             anchors: Anchors::default(),
             spread: None,
             mcp_seen_utc: None,
             last_order: None,
-            outlook_12h: estimate_swing(&db, 12.0, None),
+            outlook_12h: crate::outlook::from_db(&db, 12.0, None, now_utc, cfg.timezone_offset_mins),
             history_days: 7,
             history_status: HistoryStatus::Loading,
             history_trades: Vec::new(),
@@ -405,9 +405,10 @@ impl Engine {
                     let upcoming = upcoming_with_reactions(&m.db, 96);
                     let headlines = m.db.get_headlines(150);
                     let live_px = m.state.read().tick.as_ref().map(|t| t.bid);
-                    let o1 = estimate_swing(&m.db, 1.0, live_px);
-                    let o4 = estimate_swing(&m.db, 4.0, live_px);
-                    let o12 = estimate_swing(&m.db, 12.0, live_px);
+                    let tz = m.state.read().config.timezone_offset_mins;
+                    let o1 = crate::outlook::from_db(&m.db, 1.0, live_px, Utc::now().timestamp(), tz);
+                    let o4 = crate::outlook::from_db(&m.db, 4.0, live_px, Utc::now().timestamp(), tz);
+                    let o12 = crate::outlook::from_db(&m.db, 12.0, live_px, Utc::now().timestamp(), tz);
                     let mut st = m.state.write();
                     if retail.is_some() {
                         st.retail = retail;

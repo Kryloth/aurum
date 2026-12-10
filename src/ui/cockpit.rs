@@ -82,6 +82,10 @@ pub struct CockpitState {
     /// The one settings draft the Guard and Settings tabs share (re-synced every frame).
     pub draft: Option<ConfigDraft>,
     pub confirm_done_day: Option<Instant>,
+    /// The Market tab's Outlook horizon in hours (F5.1; 4 at start, as the old app).
+    pub outlook_hours: f64,
+    /// Releases a tab asked the Release desk to show (value ids); the shell takes them.
+    pub open_releases: Option<Vec<i64>>,
     /// The close request sent last and when (ms): its button shows that it is running.
     pub closing: Option<(crate::engine::CloseJob, i64)>,
 }
@@ -107,6 +111,8 @@ impl Default for CockpitState {
             draft: None,
             confirm_done_day: None,
             closing: None,
+            outlook_hours: 4.0,
+            open_releases: None,
         }
     }
 }
@@ -219,7 +225,7 @@ pub fn render_tab(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, 
         DeskTab::Trade => render_trade_tab(ui, engine, snap, state),
         DeskTab::History => crate::ui::history::render(ui, engine, snap, focus, chrono::Utc::now().timestamp()),
         DeskTab::Guard => render_guard_tab(ui, engine, snap, state),
-        DeskTab::Market => render_market_tab(ui, snap),
+        DeskTab::Market => crate::ui::market::render(ui, snap, state),
         DeskTab::News => render_news_tab(ui, snap),
         DeskTab::Settings => render_settings_tab(ui, engine, snap, state),
     }
@@ -484,82 +490,6 @@ fn progress_row(ui: &mut egui::Ui, label: &str, pct: f64, color: Color32) {
     });
     widgets::progress_bar(ui, Vec2::new(ui.available_width(), 6.0), pct / 100.0, color);
     ui.add_space(3.0);
-}
-
-/// The Market tab: market flow and crowd, the Outlook (Phase 7 rebuilds it).
-fn render_market_tab(ui: &mut egui::Ui, snap: &LiveSnapshot) {
-    // 1. Live Flow & Crowd Sentiment
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new("MARKET FLOW & CROWD").strong().size(theme::FONT_SMALL).color(theme::GOLD));
-        ui.add_space(4.0);
-        if let Some(ref fl) = snap.flow {
-            ui.label(
-                RichText::new(format!(
-                    "5m Tick Pressure: Buy {:.0}% / Sell {:.0}%  (Activity {:.1}× · Net {:+.2})",
-                    fl.buy_pct,
-                    100.0 - fl.buy_pct,
-                    fl.activity.unwrap_or(1.0),
-                    fl.moved
-                ))
-                .monospace()
-                .size(theme::FONT_SMALL)
-                .color(if fl.buy_pct >= 56.0 {
-                    theme::UP
-                } else if fl.buy_pct <= 44.0 {
-                    theme::DOWN
-                } else {
-                    theme::TEXT_SECONDARY
-                }),
-            );
-        }
-        if let Some(ref rt) = snap.retail {
-            ui.label(
-                RichText::new(format!(
-                    "Retail Sentiment ({}): {:.0}% Long / {:.0}% Short",
-                    rt.source, rt.long_pct, rt.short_pct
-                ))
-                .monospace()
-                .size(theme::FONT_SMALL)
-                .color(theme::TEXT_MUTED),
-            );
-        }
-        if snap.flow.is_none() && snap.retail.is_none() {
-            ui.label(
-                RichText::new("Open MetaTrader 5 for live 5m tick pressure · Fetching FXSSI crowd sentiment…")
-                    .size(theme::FONT_SMALL)
-                    .color(theme::TEXT_MUTED),
-            );
-        }
-    });
-
-    ui.add_space(6.0);
-    // 2. Empirical Swing Outlook
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new("EXPECTED SWING RANGE (80% BAND)").strong().size(theme::FONT_SMALL).color(theme::GOLD));
-        ui.add_space(4.0);
-        for (lbl, est) in [
-            ("Next 1h", &snap.outlook_1h),
-            ("Next 4h", &snap.outlook_4h),
-            ("Next 12h", &snap.outlook_12h),
-        ] {
-            if let Some(o) = est {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(lbl).strong().size(theme::FONT_SMALL));
-                    ui.label(
-                        RichText::new(format!(
-                            "${:.0} – ${:.0}  (typ ±${:.0} · {})",
-                            o.likely_low, o.likely_high, o.typical_swing, o.bias_label
-                        ))
-                        .monospace()
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_SECONDARY),
-                    );
-                });
-            }
-        }
-    });
 }
 
 /// News tab: the calendar and headlines (Phase 7 rebuilds it as Coming up | All news).

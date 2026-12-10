@@ -1,5 +1,5 @@
 //! Native Rust stdio MCP server (`Aurum.exe --mcp`) reading Aurum's SQLite DB & Iron Guard state.
-use crate::analytics::{estimate_swing, upcoming_with_reactions};
+use crate::analytics::upcoming_with_reactions;
 use crate::config::{db_path, load_config};
 use crate::db::Database;
 use crate::discipline::local_day_bounds;
@@ -151,7 +151,8 @@ fn dispatch_tool(
                 .get("horizon_hours")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(4.0);
-            serde_json::to_value(estimate_swing(db, hrs, None)).unwrap_or(Value::Null)
+            // The old app's outlook in full: its fields as before, plus the texts and figures.
+            serde_json::to_value(crate::outlook::from_db(db, hrs, None, now, cfg.timezone_offset_mins)).unwrap_or(Value::Null)
         }
         _ => json!({ "error": format!("Unknown tool: {name}") }),
     }

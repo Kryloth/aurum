@@ -4,7 +4,7 @@
 //! Below 1500 px the items hide in a fixed order (Traders, Pressure, countdown, MCP, Week) into a
 //! "More" pop-over (`hidden_items`).
 
-use crate::analytics::SwingEstimate;
+use crate::outlook::SwingEstimate;
 use crate::discipline::GuardStateKind;
 use crate::engine::{Engine, LiveSnapshot};
 use crate::market::{mcp_connected, SpreadState, SpreadView};

@@ -6,7 +6,8 @@
 //! `snapshot(state, now)` is a pure function of its arguments: the same inputs give the same
 //! snapshot. Times are laid out relative to `now`, so ages and countdowns read naturally.
 
-use crate::analytics::{analyze_history, SwingEstimate, UpcomingItem};
+use crate::analytics::{analyze_history, UpcomingItem};
+use crate::outlook::SwingEstimate;
 use crate::calendar::NewsBook;
 use crate::reactions::{self, Reaction, Series};
 use crate::config::AppConfig;
@@ -354,17 +355,34 @@ pub fn headlines(now: i64, count: usize) -> Vec<Headline> {
         .collect()
 }
 
-fn outlook(hours: f64, low: f64, high: f64, typical: f64, events: usize) -> SwingEstimate {
-    SwingEstimate {
+/// The Outlook the real code makes from the sample: its bars, the upcoming releases in the
+/// window with their typical moves, and the headlines of the last 24 hours.
+fn outlook(hours: f64, store: &CandleStore, upcoming: &[UpcomingItem], headlines: &[Headline], now: i64, tz: i32) -> Option<SwingEstimate> {
+    let (tf, _) = crate::outlook::horizon_tf(hours);
+    let releases: Vec<crate::outlook::Release> = upcoming
+        .iter()
+        .filter(|u| u.event.time_utc >= now && u.event.time_utc <= now + (hours * 3600.0) as i64)
+        .map(|u| crate::outlook::Release {
+            value_id: u.event.value_id,
+            time_utc: u.event.time_utc,
+            importance: u.event.importance,
+            name: u.event.name.clone(),
+            currency: u.event.currency.clone(),
+            ret_1h: u.typical_1h_move.map(|m| crate::reactions::Dist { n: u.samples, mean: 0.0, median: 0.0, p10: 0.0, p90: 0.0, median_abs: m, pct_up: 50.0 }),
+        })
+        .collect();
+    let tones: Vec<f64> = headlines.iter().filter(|h| h.time_utc >= now - 86_400).map(|h| h.tone).collect();
+    crate::outlook::estimate(&crate::outlook::Inputs {
         horizon_hours: hours,
+        now,
         price: BID,
-        likely_low: low,
-        likely_high: high,
-        typical_swing: typical,
-        big_swing: typical * 1.6,
-        bias_label: "Slightly Up".into(),
-        events_in_window: events,
-    }
+        bars: &store.bars(tf),
+        h1: &store.bars("H1"),
+        h4: &store.bars("H4"),
+        releases: &releases,
+        tones: &tones,
+        tz_offset_mins: tz,
+    })
 }
 
 /// The realized P/L, last loss and loss streak that put the guard in `state`.
@@ -492,6 +510,8 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         day_start,
         next_big_usd,
     );
+    let heads = headlines(now, 18);
+    let [outlook_1h, outlook_4h, outlook_12h] = [1.0, 4.0, 12.0].map(|h| outlook(h, &store, &upcoming, &heads, now, tz));
     let history_trades = history(now, &tf("M1"));
     let history_stats = Some(analyze_history(&history_trades, &tf("M15")));
 
@@ -528,10 +548,10 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         chart: store.view(),
         upcoming,
         news: Arc::new(news),
-        headlines: headlines(now, 18),
-        outlook_1h: Some(outlook(1.0, 3764.0, 3782.0, 7.0, 0)),
-        outlook_4h: Some(outlook(4.0, 3758.0, 3791.0, 14.0, 2)),
-        outlook_12h: Some(outlook(12.0, 3747.0, 3803.0, 24.0, 3)),
+        headlines: heads,
+        outlook_1h,
+        outlook_4h,
+        outlook_12h,
         history_days: 7,
         history_status: crate::engine::HistoryStatus::Ready,
         history_trades,

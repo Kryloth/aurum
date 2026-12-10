@@ -16,6 +16,7 @@ mod model;
 mod mt5;
 mod news;
 mod order_math;
+mod outlook;
 mod reactions;
 mod sessions;
 mod sound;

@@ -3,6 +3,7 @@ pub mod chart;
 pub mod cockpit;
 pub mod fonts;
 pub mod history;
+pub mod market;
 pub mod orders;
 pub mod release_desk;
 pub mod shell;
