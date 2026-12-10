@@ -270,4 +270,54 @@ mod tests {
         // The bid moves 1/9 of the 14 px the pair must open up (18 + 1 gap - 5).
         assert!((bid.center().y - (200.0 - 14.0 / 9.0)).abs() < 1e-3, "{bid:?}");
     }
+
+    /// A small deterministic generator, so the property tests need no crate.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn unit(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 40) as f32 / (1u64 << 24) as f32
+        }
+        fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+            from[((self.unit() * from.len() as f32) as usize).min(from.len() - 1)]
+        }
+    }
+
+    /// The pile-up the Phase 3 review found: whatever the prices, weights and two-line tags, axis
+    /// tags that have room never overlap (1 px apart, less `stack`'s 1e-3 merge slack) and stay
+    /// inside the axis. With more tags than the axis holds they cannot all fit; that case is
+    /// left out.
+    #[test]
+    fn axis_tags_that_fit_never_overlap_and_stay_on_the_axis() {
+        let mut rng = Lcg(7);
+        let weights = [WEIGHT_TAG, WEIGHT_PRICE, WEIGHT_HELD, WEIGHT_POINTER];
+        let mut fitted = 0;
+        for case in 0..1000 {
+            let height = 200.0 + rng.unit() * 700.0;
+            let axis = Rect::from_min_max(Pos2::new(900.0, 30.0), Pos2::new(972.0, 30.0 + height));
+            let board = Labels::default();
+            let count = 1 + (rng.unit() * 12.0) as usize;
+            for _ in 0..count {
+                // Mostly on the axis, some just past either end (dragged lines pinned there).
+                let y = axis.top() - 20.0 + rng.unit() * (height + 40.0);
+                let second = (rng.unit() < 0.2).then(|| "00:26".to_string());
+                board.axis_tag(AxisTag { second, weight: rng.pick(&weights), ..AxisTag::new(y, "3,773.460".into(), Color32::RED, Color32::WHITE) });
+            }
+            let mut rects: Vec<Rect> = board.resolve_axis(axis).into_iter().map(|(_, r)| r).collect();
+            let needed: f32 = rects.iter().map(|r| r.height()).sum::<f32>() + (rects.len() - 1) as f32;
+            if needed > axis.height() {
+                continue;
+            }
+            fitted += 1;
+            rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            for pair in rects.windows(2) {
+                assert!(pair[1].top() - pair[0].bottom() >= 0.999, "case {case}: {:?} and {:?} overlap", pair[0], pair[1]);
+            }
+            for r in &rects {
+                assert!(r.top() >= axis.top() - 1e-3 && r.bottom() <= axis.bottom() + 1e-3, "case {case}: {r:?} leaves {axis:?}");
+            }
+        }
+        assert!(fitted > 800, "only {fitted} of 1000 cases fitted");
+    }
 }
