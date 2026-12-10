@@ -1,6 +1,8 @@
 # Checks before Phase 5: money types, boundaries, render checks, one verify command
 
-**Status:** approved by Mulla on 2026-12-10.
+**Status:** approved by Mulla on 2026-12-10. Three corrections made while building (task 3's
+screenshot check by eye, task 5's tag check limited to tags that fit, three unused money
+operations left out) were approved by Mulla the same day: "Yes, approve all".
 **Branch:** `ui-rebuild` at `b230749` (Phases 1-4 complete and reviewed, 209 Rust tests pass).
 **Read with:** `plan.md` (its global constraints apply to every task here), `notes.md`, `design.md`.
 
