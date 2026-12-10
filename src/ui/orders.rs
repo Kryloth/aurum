@@ -20,7 +20,7 @@ pub const HEAD_H: f32 = 40.0;
 /// follows the window's width, never the data.
 pub const HEAD_TWO_LINES_H: f32 = 72.0;
 const HEAD_ONE_LINE_W: f32 = 880.0;
-pub const ROW_H: f32 = 106.0;
+pub const ROW_H: f32 = 74.0;
 const ROW_GAP: f32 = 8.0;
 /// A track at least this wide keeps each label on one line.
 const TRACK_ONE_LINE_W: f32 = 420.0;
@@ -614,11 +614,18 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
     text(&painter, Pos2::new(sw.right() + 8.0, y), Align2::LEFT_CENTER, label, small(), if state.close_unlocked { theme::DOWN } else { theme::TEXT_MUTED });
 }
 
+/// The facts' two columns in a right block `w` wide: the first ("To target", "To stop") and the
+/// second ("Per $1 \u{b7} spread", "Swap"), 14 px apart.
+pub fn fact_columns(w: f32) -> (f32, f32) {
+    let room = w - 14.0;
+    (room * 0.38, room * 0.62)
+}
+
 /// The left block of a row (side, lots, P/L, who and when), its right block (facts and
 /// buttons) and the gaps around the track between them. They grow with the dock's width, each
 /// between a floor and a ceiling, never with data.
 pub fn row_columns(w: f32) -> (f32, f32, f32) {
-    ((w * 0.17).clamp(160.0, 230.0), (w * 0.27).clamp(250.0, 330.0), (w * 0.03).clamp(16.0, 36.0))
+    ((w * 0.17).clamp(160.0, 230.0), (w * 0.27).clamp(270.0, 340.0), (w * 0.03).clamp(16.0, 36.0))
 }
 
 /// A marker on a row's track and its label: one line of runs, or two (the level, then what it
@@ -696,7 +703,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
 
     // ---- Left block: side and lots, P/L, who and when ----
     let left = painter.with_clip_rect(Rect::from_min_max(lr(x0, rect.top()), lr(x0 + left_w, rect.bottom())).intersect(rect));
-    let y1 = rect.top() + 30.0;
+    let y1 = rect.top() + 17.0;
     let badge = t.side.to_uppercase();
     let (fg, pill_bg) = if sell { (theme::DOWN, theme::DOWN_BG) } else { (theme::UP, theme::UP_BG) };
     let bw = left.layout_no_wrap(badge.clone(), theme::font_semibold(theme::FONT_SMALL), fg).size().x + 14.0;
@@ -716,7 +723,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
         widgets::pill_in(&left, Rect::from_min_size(lr(px, y1 - 9.0), Vec2::new(76.0, 18.0)), "OVERHELD", theme::DOWN, theme::DOWN_BG);
     }
 
-    let y2 = rect.top() + 55.0;
+    let y2 = rect.top() + 37.0;
     match f.pl {
         Some(pl) => {
             let r = text(&left, lr(x0, y2), Align2::LEFT_CENTER, &theme::fmt_signed_money(pl), theme::font_numbers(theme::FONT_TITLE), if pl >= 0.0 { theme::UP } else { theme::DOWN });
@@ -731,7 +738,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     }
 
     // Who placed it, when, and how long ago.
-    let y3 = rect.top() + 80.0;
+    let y3 = rect.top() + 57.0;
     let src_color = match t.source.as_str() {
         "aurum" | "app" => theme::EMA20,
         "ea" => theme::GOLD,
@@ -775,15 +782,20 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
         ("Swap", if t.swap != 0.0 { theme::fmt_signed_money(t.swap) } else { ph() }, if t.swap < 0.0 { theme::DOWN } else { theme::TEXT }),
     ];
     let facts_p = painter.with_clip_rect(Rect::from_min_max(lr(rx, rect.top()), lr(right, rect.bottom())).intersect(rect));
-    // A small ledger: the label at the left, its figure at the block's right edge.
+    // A small ledger in two columns (to target and to stop, then per $1 and swap): each label
+    // at its column's left, its figure at the column's right edge.
+    let (c1, c2) = fact_columns(right_w);
+    let c2x = rx + c1 + 14.0;
     for (i, (label, value, color)) in facts.into_iter().enumerate() {
-        let fy = rect.top() + 16.0 + i as f32 * 16.0;
-        text(&facts_p, lr(rx, fy), Align2::LEFT_CENTER, label, small(), theme::TEXT_MUTED);
-        text(&facts_p, lr(right, fy), Align2::RIGHT_CENTER, &value, nums(), color);
+        let (cx, cw) = if i < 2 { (rx, c1) } else { (c2x, c2) };
+        let fy = rect.top() + 14.0 + (i % 2) as f32 * 16.0;
+        let lp = facts_p.with_clip_rect(Rect::from_min_max(lr(cx, rect.top()), lr(cx + cw, rect.bottom())).intersect(rect));
+        text(&lp, lr(cx, fy), Align2::LEFT_CENTER, label, small(), theme::TEXT_MUTED);
+        text(&lp, lr(cx + cw, fy), Align2::RIGHT_CENTER, &value, nums(), color);
     }
-    tip(ui, Rect::from_min_max(lr(rx, rect.top() + 40.0), lr(right, rect.top() + 56.0)), ("per", ticket), "What the order makes or loses for each $1 gold moves, and what the spread costs it now");
+    tip(ui, Rect::from_min_max(lr(c2x, rect.top() + 6.0), lr(right, rect.top() + 22.0)), ("per", ticket), "What the order makes or loses for each $1 gold moves, and what the spread costs it now");
 
-    let by = rect.top() + 78.0;
+    let by = rect.top() + 44.0;
     let room = right_w - 12.0;
     let be_r = Rect::from_min_size(lr(rx, by), Vec2::new(room * 0.42, BUTTON_H));
     let sl_r = Rect::from_min_size(lr(be_r.right() + 6.0, by), Vec2::new(room * 0.30, BUTTON_H));
@@ -794,7 +806,10 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
 
     let be = stop_to_entry(t, f.pl);
     // Both stay in place and look disabled when they do not apply; the tooltip says why.
-    let resp = put_enabled(ui, be_r, be.is_ok(), small_button("Stop to entry".into(), theme::TEXT).min_size(be_r.size()));
+    // The buttons live in a child of the card, so placing them never moves the list's cursor
+    // (the next card starts ROW_GAP under this one, whatever the buttons' height).
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let resp = put_enabled(&mut inner, be_r, be.is_ok(), small_button("Stop to entry".into(), theme::TEXT).min_size(be_r.size()));
     let resp = match be {
         Ok(()) => resp.on_hover_text("Moves the stop just past your entry price (0.05 on the winning side)."),
         Err(why) => resp.on_disabled_hover_text(why),
@@ -808,7 +823,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let dollars = snap.config.discipline.default_emergency_sl;
     let plus = plus_sl(book, t, dollars);
     let label = format!("+SL \u{2212}${:.0}", dollars.get());
-    let resp = put_enabled(ui, sl_r, plus.is_ok(), small_button(label, theme::TEXT).min_size(sl_r.size()));
+    let resp = put_enabled(&mut inner, sl_r, plus.is_ok(), small_button(label, theme::TEXT).min_size(sl_r.size()));
     let resp = match &plus {
         Ok(level) => resp.on_hover_text(plus_sl_tooltip(book, t, *level)),
         Err(why) => resp.on_disabled_hover_text(why.as_str()),
@@ -822,7 +837,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let job = CloseJob::One { ticket, title: side_title(&t.side, t.volume.get()), pending: !position };
     let busy_here = snap.busy_trade && state.closing.as_ref().is_some_and(|(j, _)| *j == job);
     let can_close = state.close_unlocked && !snap.busy_trade;
-    let (resp, confirmed) = widgets::two_step_button(ui, close_r, Id::new(("close_row", ticket)), can_close, |armed| {
+    let (resp, confirmed) = widgets::two_step_button(&mut inner, close_r, Id::new(("close_row", ticket)), can_close, |armed| {
         let label = if busy_here { "\u{2026}" } else if armed { "Confirm?" } else if position { "Close" } else { "Cancel" };
         small_button(label.into(), theme::DOWN)
     });
@@ -842,7 +857,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
         // A wide track keeps each label on one line; a narrow one puts what a level makes
         // under its price.
         let wide = tx1 - tx0 >= TRACK_ONE_LINE_W;
-        let bar_y = rect.top() + if wide { 53.0 } else { 47.0 };
+        let bar_y = rect.top() + if wide { 37.0 } else { 29.0 };
         let bar = Rect::from_min_max(lr(tx0, bar_y - 3.0), lr(tx1, bar_y + 3.0));
         painter.rect_filled(bar, CornerRadius::same(3), theme::BG_RAISED);
         let px = |at: f64| bar.left() + at as f32 * bar.width();
@@ -932,8 +947,8 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
         let above: Vec<&Mark> = sorted.iter().copied().filter(|m| m.above).collect();
         let below: Vec<&Mark> = sorted.iter().copied().filter(|m| !m.above).collect();
         let tp = painter.with_clip_rect(Rect::from_min_max(lr(tx0, rect.top()), lr(tx1, rect.bottom())).intersect(rect));
-        paint_labels(ui, &tp, bar, &above, bar_y - 18.0, 0.0, ticket);
-        paint_labels(ui, &tp, bar, &below, bar_y + 18.0, 15.0, ticket);
+        paint_labels(ui, &tp, bar, &above, bar_y - 16.0, 0.0, ticket);
+        paint_labels(ui, &tp, bar, &below, bar_y + 16.0, 14.0, ticket);
     }
 
     if row_resp.on_hover_text("Show this order on the chart").clicked() {
@@ -1098,17 +1113,44 @@ mod tests {
     #[test]
     fn the_row_columns_grow_with_the_dock_and_leave_the_track_room() {
         // The narrowest dock (600), the 1,100 px window's (about 700), the default window's
-        // (about 1,120) and a wide one: the track keeps at least 120 px and grows the most.
+        // (about 1,120) and a wide one: the track grows the most, and keeps at least 120 px
+        // from the 1,100 px window up (100 at the narrowest dock).
         let mut last = (0.0, 0.0, 0.0, 0.0);
         for w in [600.0, 700.0, 1120.0, 1600.0] {
             let (l, r, g) = row_columns(w);
             let track = w - 28.0 - l - r - 2.0 * g;
-            assert!(track >= 120.0, "width {w}: the track is only {track} px");
+            assert!(track >= if w < 700.0 { 100.0 } else { 120.0 }, "width {w}: the track is only {track} px");
             assert!(l >= last.0 && r >= last.1 && g >= last.2 && track > last.3, "width {w}: a column shrank");
             last = (l, r, g, track);
         }
-        assert_eq!(row_columns(600.0), (160.0, 250.0, 18.0));
-        assert_eq!(row_columns(1600.0), (230.0, 330.0, 36.0));
+        assert_eq!(row_columns(600.0), (160.0, 270.0, 18.0));
+        assert_eq!(row_columns(1600.0), (230.0, 340.0, 36.0));
+    }
+
+    #[test]
+    fn a_card_is_thirty_percent_shorter_and_holds_its_buttons() {
+        use crate::ui::test_support::Harness;
+        // Mulla: "reduce the height by 30%": 106 x 0.7 = 74.
+        assert_eq!(ROW_H, 74.0);
+        // The facts' two columns: "To target" / "To stop", then "Per $1 · spread" / "Swap",
+        // which needs the wider one.
+        let (c1, c2) = fact_columns(270.0);
+        assert!(c1 >= 96.0 && c2 >= 150.0 && c1 + 14.0 + c2 <= 270.0 + 0.01, "{c1} + {c2}");
+        let engine = Engine::demo(demo::snapshot(DemoState::Normal, NOW), demo::candle_store(NOW));
+        let snap = engine.state.read().clone();
+        for w in [600.0, 1120.0] {
+            let (mut state, mut focus, mut out) = (CockpitState::default(), None, OrdersOutput::default());
+            let mut h = Harness::new(Vec2::new(w + 16.0, 560.0));
+            h.frame(|ui| {
+                widgets::SlotRegistry::begin_frame(ui.ctx());
+                out = render(ui, &engine, &snap, &mut state, &mut focus, NOW);
+            });
+            // Each row's Close sits inside its own card, rows ROW_H + ROW_GAP apart.
+            for (i, (_, c)) in out.close.iter().enumerate() {
+                let top = out.list.top() + i as f32 * (ROW_H + ROW_GAP);
+                assert!(c.top() >= top + 30.0 && c.bottom() <= top + ROW_H - 4.0, "width {w}: row {i}'s Close at {c:?} leaves its card");
+            }
+        }
     }
 
     #[test]

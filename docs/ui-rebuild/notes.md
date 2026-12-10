@@ -957,8 +957,8 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   (`Waits at` while pending) and now (the closing price and its side), the stretch between them
   green when winning and red when losing, and the levels with what they make under the bar;
   "No stop" in amber and "No target" muted at the ends that have none. Right: a small ledger (to
-  target, to stop, per $1 · spread, swap) with Stop to entry, +SL and Close/Cancel on one line
-  under it (Mulla: "make it so that the buttons are aligned horizontally below the information").
+  target and to stop, then per $1 · spread and swap, in two columns) with Stop to entry, +SL and
+  Close/Cancel on one line under it (Mulla: "make it so that the buttons are aligned horizontally below the information").
 - The header: count chips (open, waiting), the floating total chip tinted by its sign, the
   closing lock just left of the bulk closes, and the three bulk closes with tinted borders.
 - Pure parts: `track` (each marker 0-1 from the losing end; the track spans every level the
@@ -966,9 +966,12 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   (labels centred on their ticks, kept inside, 16 px apart, `None` when they cannot fit, and then
   the key words are dropped), `row_columns` (the three blocks grow with the dock's width between
   floors and ceilings; Mulla asked for it to be responsive, not bunched).
-- Fixed slots: `ROW_H` 106 (was 92), so the default 260 px dock shows a little under two rows. A
-  track narrower than 420 px puts what a level makes under its price; that follows the width,
-  never the data.
+- Fixed slots: `ROW_H` 74 (was 92; Mulla: "reduce the height by 30%" of the 106 px first build),
+  so the default 260 px dock shows two rows and a half. A track narrower than 420 px puts what a
+  level makes under its price; that follows the width, never the data.
+- A row's buttons are placed in a child Ui of the card (`new_child`), because `scope_builder`
+  allocates in the list and moved its cursor back to the buttons' bottom: before this the cards
+  sat 2 px apart, not `ROW_GAP`. `a_card_is_thirty_percent_shorter_and_holds_its_buttons` pins it.
 - Moved, not dropped: "Closes at" is the Now marker; the stop level is the Stop marker; the way
   to the target ("67%") is the track's tooltip; the old "If stopped" / "If hit" figures sit by
   the Stop and Target markers.
