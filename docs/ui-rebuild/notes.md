@@ -620,7 +620,9 @@ Design: `checks-before-phase-5.md`. What later phases must know.
   write lock on engine state anywhere in `src/ui`; on egui's `dashed_line*` outside
   `overlays/draw.rs`; and on any path in `money.rs` or `order_math.rs` beyond std, serde,
   `super::*` and the money types. Known gaps (minor): a `//` inside a string hides the rest of
-  that line; block comments and strings that mention a forbidden name fail loudly.
+  that line; block comments and strings that mention a forbidden name fail loudly; a path
+  spelled through `super::` (e.g. `use super::super::super::db`) and a state write through a
+  variable (`let s = &e.state; s.write()`) get past it (final review, 2026-12-10).
 - Dashed lines: `overlays::draw::hdash`, `vdash`, `dashed_polyline` (a path, dashes measured
   through its corners). Never egui's own.
 - `tests/compile_fail/`: a separate tiny crate compiling `money.rs` and `order_math.rs` as they are;
