@@ -616,6 +616,19 @@ Design: `checks-before-phase-5.md`. What later phases must know.
 - `tests/fixtures/config/`: inputs and the exact files today's code writes; the test
   `config_files_are_written_exactly_as_before` (config.rs) holds every config change to them.
 
+- `tests/architecture_boundaries.rs`: fails on `crate::db`, `crate::mt5`, `rusqlite`, `reqwest` or a
+  write lock on engine state anywhere in `src/ui`; on egui's `dashed_line*` outside
+  `overlays/draw.rs`; and on any path in `money.rs` or `order_math.rs` beyond std, serde,
+  `super::*` and the money types. Known gaps (minor): a `//` inside a string hides the rest of
+  that line; block comments and strings that mention a forbidden name fail loudly.
+- Dashed lines: `overlays::draw::hdash`, `vdash`, `dashed_polyline` (a path, dashes measured
+  through its corners). Never egui's own.
+- `tests/compile_fail/`: a separate tiny crate compiling `money.rs` and `order_math.rs` as they are;
+  the mistake behind `--features bad` / `bad-add` must fail with E0308 / E0369.
+- `tools/verify-aurum.ps1`: the done check for every phase from now on (doctor, release build,
+  `cargo test`, bridge tests, compile proof, five off-screen demo shots, frame check, PASS/FAIL,
+  exit 0 or 1). About a minute. Output in `target/verify/<stamp>/`, PNGs included.
+
 ### Things to know
 
 - **Phase 6:** the "+SL -$N" button on an open position (cockpit.rs, marked) still turns dollars
