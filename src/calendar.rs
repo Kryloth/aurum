@@ -151,7 +151,6 @@ impl NewsBook {
 
     /// Coming up (A0.11): medium and big releases from 15 minutes ago to 7 days ahead that are not
     /// out yet, time order. Each one's typical move is `typical_move_1h` of its event.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Phase 7's Coming up tab reads it; delete this line once used"))]
     pub fn upcoming(&self, now: i64) -> Vec<&NewsEvent> {
         self.between(now - 900, now + 7 * 86_400 + 1)
             .iter()

@@ -48,7 +48,8 @@ pub enum OpenAtStart {
     Desk,
     /// The order ticket, armed.
     Ticket,
-    /// A pop-over by id (`balance`, `equity`, `margin`, `today`, `open`, `ema`).
+    /// A pop-over by id (`balance`, `equity`, `margin`, `today`, `open`, `ema`, `spread`,
+    /// `pressure`, `traders`, `mcp`, `more`).
     Popover(String),
 }
 
@@ -59,7 +60,7 @@ impl OpenAtStart {
         match s {
             "desk" => Some(Self::Desk),
             "ticket" => Some(Self::Ticket),
-            other if ACCOUNT_POPOVERS.contains(&other) || chart::CHART_POPOVERS.contains(&other) => {
+            other if ACCOUNT_POPOVERS.contains(&other) || chart::CHART_POPOVERS.contains(&other) || topbar::TOP_POPOVERS.contains(&other) => {
                 Some(Self::Popover(other.to_string()))
             }
             _ => None,
@@ -138,7 +139,7 @@ impl Shell {
         let top = egui::TopBottomPanel::top("top_strip")
             .exact_height(theme::TOP_STRIP_H)
             .frame(Frame::new().fill(theme::BG_PANEL).inner_margin(Margin::symmetric(12, 0)))
-            .show(ctx, |ui| topbar::render_top_strip(ui, engine, &snap, &mut self.cockpit.tab));
+            .show(ctx, |ui| topbar::render_top_strip(ui, engine, &snap, &mut self.cockpit.tab, &mut self.chart.span, chrono::Utc::now().timestamp()));
         SlotRegistry::record(ctx, "top", top.response.rect);
 
         let panel = egui::SidePanel::right("right_panel")
@@ -636,7 +637,8 @@ mod tests {
     #[test]
     fn no_slot_moves_or_resizes_when_the_data_changes() {
         let expected_slots = [
-            "top", "top.brand", "top.price", "top.session", "top.guard",
+            "top", "top.brand", "top.price", "top.24h", "top.today", "top.week", "top.spread", "top.pressure",
+            "top.traders", "top.outlook", "top.countdown", "top.mcp", "top.guard",
             "panel", "panel.account", "panel.tabs", "panel.body",
             "panel.account.balance", "panel.account.equity", "panel.account.margin", "panel.account.today", "panel.account.open",
             "chart.toolbar", "chart.legend", "chart.plot", "dock", "dock.tabs", "dock.body",

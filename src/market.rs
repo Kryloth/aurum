@@ -17,7 +17,6 @@ pub struct Anchors {
     pub week_open: Option<f64>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the top strip uses it in Phase 5 part C; delete this line once used"))]
 impl Anchors {
     pub fn today_change(&self, price: f64) -> Option<f64> {
         self.today_open.map(|o| price - o)
@@ -135,7 +134,6 @@ pub const MCP_HEARTBEAT_KEY: &str = "mcp.heartbeat";
 pub const MCP_HEARTBEAT_SECS: u64 = 15;
 
 /// The MCP data server counts as connected while its heartbeat is at most 45 s old (B1.11).
-#[cfg_attr(not(test), expect(dead_code, reason = "the top strip uses it in Phase 5 part C; delete this line once used"))]
 pub fn mcp_connected(heartbeat_utc: Option<i64>, now_utc: i64) -> bool {
     heartbeat_utc.is_some_and(|t| now_utc - t <= 45)
 }
