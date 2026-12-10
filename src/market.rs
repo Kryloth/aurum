@@ -8,7 +8,8 @@ use std::collections::VecDeque;
 /// Price changes the top strip shows, in quote currency (dollars of gold move).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Anchors {
-    /// The price now minus the last M1 close at least 24 hours old (B1.3).
+    /// The last M1 close minus the last close at least 24 hours before that bar, to the cent: the
+    /// old app's rule (`analytics.py`), so a weekend still shows Friday's 24 hours (B1.3).
     pub change_24h: Option<f64>,
     /// Open of the first H1 bar at or after local midnight (B1.4).
     pub today_open: Option<f64>,
@@ -48,15 +49,15 @@ fn open_at(bars: &[Candle], from: i64) -> Option<f64> {
     bars.get(i).map(|b| b.open)
 }
 
-/// The anchors at `now_utc`: `price` is the live bid, or `None` to use the last M1 close. Bars are
-/// in time order, as the candle store keeps them.
-pub fn anchors(m1: &[Candle], h1: &[Candle], price: Option<f64>, now_utc: i64, tz_offset_mins: i32) -> Anchors {
-    let price = price.or_else(|| m1.last().map(|b| b.close));
-    let day_ago = now_utc - 86_400;
-    let old = m1.partition_point(|b| b.time + 60 <= day_ago);
-    let base = old.checked_sub(1).map(|i| m1[i].close);
+/// The anchors at `now_utc`. Bars are in time order, as the candle store keeps them.
+pub fn anchors(m1: &[Candle], h1: &[Candle], now_utc: i64, tz_offset_mins: i32) -> Anchors {
+    let change_24h = m1.last().and_then(|last| {
+        let old = m1.partition_point(|b| b.time <= last.time - 86_400);
+        let base = m1[..old].last()?;
+        Some(((last.close - base.close) * 100.0).round() / 100.0)
+    });
     Anchors {
-        change_24h: price.zip(base).map(|(p, b)| p - b),
+        change_24h,
         today_open: open_at(h1, local_day_start(now_utc, tz_offset_mins)),
         week_open: open_at(h1, local_week_start(now_utc, tz_offset_mins)),
     }
@@ -109,7 +110,10 @@ impl SpreadTracker {
     }
 }
 
+/// Spreads are compared to a millionth, so a 0.13 spread computed as 3700.24 - 3700.11
+/// (0.129999...) still counts as 1.3 times a 0.10 median.
 pub fn spread_state(spread: f64, median: Option<f64>) -> SpreadState {
+    let spread = (spread * 1e6).round() / 1e6;
     match median.filter(|m| *m > 0.0) {
         Some(m) if spread >= 2.0 * m => SpreadState::Wide,
         Some(m) if spread >= 1.3 * m => SpreadState::Wider,
@@ -167,27 +171,28 @@ mod tests {
         let week = local_week_start(NOW, 420);
         // A gap: no bar exactly at Monday 00:00 local; the first one after it counts.
         let h1 = vec![bar(week - 3600, 3700.0, 3701.0), bar(week + 7200, 3710.0, 3712.0), bar(day, 3760.0, 3761.0), bar(day + 3600, 3765.0, 3768.0)];
-        let a = anchors(&[], &h1, Some(3773.46), NOW, 420);
+        let a = anchors(&[], &h1, NOW, 420);
         assert_eq!(a.week_open, Some(3710.0));
         assert_eq!(a.today_open, Some(3760.0));
         assert!((a.today_change(3773.46).unwrap() - 13.46).abs() < 1e-9);
         assert!((a.week_change(3773.46).unwrap() - 63.46).abs() < 1e-9);
         // No bar yet today: no Today figure.
-        assert_eq!(anchors(&[], &h1[..2], None, NOW, 420).today_open, None);
+        assert_eq!(anchors(&[], &h1[..2], NOW, 420).today_open, None);
     }
 
     #[test]
-    fn the_24h_change_is_against_the_last_close_at_least_a_day_old() {
-        let day_ago = NOW - 86_400;
-        // The bar from day_ago - 60 closes exactly at day_ago: it counts. The next one closes
-        // after it: it does not.
-        let m1 = vec![bar(day_ago - 120, 3700.0, 3701.0), bar(day_ago - 60, 3701.0, 3702.5), bar(day_ago, 3702.5, 3703.0), bar(NOW - 60, 3770.0, 3771.0)];
-        let a = anchors(&m1, &[], Some(3773.5), NOW, 420);
-        assert!((a.change_24h.unwrap() - 71.0).abs() < 1e-9, "{a:?}");
-        // Without a live price, the last M1 close: 3771.0 - 3702.5.
-        assert!((anchors(&m1, &[], None, NOW, 420).change_24h.unwrap() - 68.5).abs() < 1e-9);
+    fn the_24h_change_is_against_the_last_close_a_day_before_the_last_bar() {
+        // The last bar opens at NOW - 60; a day before it is NOW - 86_460. The bar opening exactly
+        // then counts, the one after it does not (the old app compared bar times).
+        let last = NOW - 60;
+        let m1 = vec![bar(last - 86_520, 3700.0, 3701.0), bar(last - 86_400, 3701.0, 3702.5), bar(last - 86_340, 3702.5, 3703.0), bar(last, 3770.0, 3771.004)];
+        // 3771.004 - 3702.5 = 68.504, to the cent 68.5.
+        assert_eq!(anchors(&m1, &[], NOW, 420).change_24h, Some(68.5));
+        // A weekend: the feed stopped two days ago, and the change is still Friday's 24 hours.
+        assert_eq!(anchors(&m1, &[], NOW + 2 * 86_400, 420).change_24h, Some(68.5));
         // History shorter than a day: unknown.
-        assert_eq!(anchors(&m1[2..], &[], Some(3773.5), NOW, 420).change_24h, None);
+        assert_eq!(anchors(&m1[2..], &[], NOW, 420).change_24h, None);
+        assert_eq!(anchors(&[], &[], NOW, 420).change_24h, None);
     }
 
     #[test]
@@ -198,6 +203,9 @@ mod tests {
         assert_eq!(spread_state(0.199, m), SpreadState::Wider);
         assert_eq!(spread_state(0.20, m), SpreadState::Wide);
         assert_eq!(spread_state(5.0, None), SpreadState::Normal, "no usual spread yet");
+        // A real spread is a difference of two prices: 3700.24 - 3700.11 is 0.1299999999996544.
+        assert!(3700.24 - 3700.11 < 0.13);
+        assert_eq!(spread_state(3700.24 - 3700.11, m), SpreadState::Wider);
     }
 
     #[test]

@@ -540,7 +540,7 @@ impl Engine {
                 (store.bars("M1"), store.bars("M5"), store.bars("M15"), store.bars("H1"), store.bars("H4"))
             };
             let (m1, m5, m15, h1, h4) = (&*m1, &*m5, &*m15, &*h1, &*h4);
-            anchors = market::anchors(m1, h1, tick.as_ref().map(|t| t.bid), now, tz_off);
+            anchors = market::anchors(m1, h1, now, tz_off);
             let st = self.state.read();
             let live_bid = tick.as_ref().map(|t| t.bid);
             let live_spread = tick.as_ref().map(|t| t.ask - t.bid);
