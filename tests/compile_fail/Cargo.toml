@@ -1,0 +1,29 @@
+# Proves that the money types refuse the mistake the ticket preview once made. It compiles Aurum's
+# own src/model/money.rs and src/order_math.rs (see src/lib.rs) on their own:
+#
+#   cargo check --offline                    must pass (the right types)
+#   cargo check --offline --features bad     must fail with E0308 (amount and entry swapped)
+#   cargo check --offline --features bad-add must fail with E0369 (dollars added to a price)
+#
+# tools/verify-aurum.ps1 runs all three. Aurum is a binary crate, so Rust's usual compile-fail doc
+# tests cannot run against it; this small crate stands in for them. Its Cargo.lock was seeded from
+# Aurum's own, so serde is the version Aurum builds with (1.0.229, since yanked: a fresh resolve
+# would refuse it).
+
+[package]
+name = "aurum-compile-fail"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[features]
+bad = []
+bad-add = []
