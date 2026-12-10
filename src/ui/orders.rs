@@ -20,8 +20,10 @@ pub const HEAD_H: f32 = 40.0;
 /// follows the window's width, never the data.
 pub const HEAD_TWO_LINES_H: f32 = 72.0;
 const HEAD_ONE_LINE_W: f32 = 880.0;
-pub const ROW_H: f32 = 92.0;
-const ROW_GAP: f32 = 4.0;
+pub const ROW_H: f32 = 106.0;
+const ROW_GAP: f32 = 8.0;
+/// A track at least this wide keeps each label on one line.
+const TRACK_ONE_LINE_W: f32 = 420.0;
 const BULK_W: f32 = 132.0;
 const BUTTON_H: f32 = 22.0;
 /// Stop to entry is offered once a position is this far in profit (Aurum's rule).
@@ -341,6 +343,74 @@ pub fn row_figures(book: &Book, t: &AccountTrade) -> RowFigures {
     }
 }
 
+/// Where a row's markers sit on its track (the Path dock), each 0-1 from the losing end (left)
+/// to the winning end (right). The track spans every level the order has; a missing stop or
+/// target leaves a quarter of the span as room at that end, where "No stop" / "No target" is
+/// written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Track {
+    pub stop: Option<f64>,
+    pub entry: f64,
+    /// Where it closes now; none for a pending order or without a live price.
+    pub now: Option<f64>,
+    pub target: Option<f64>,
+    /// Now is at or past the entry on the winning side (the stretch between them is green).
+    pub gain: bool,
+}
+
+pub fn track(t: &AccountTrade, f: &RowFigures) -> Track {
+    // Prices as "how far toward winning": a sell wins as the price falls.
+    let sell = t.side.starts_with("sell");
+    let u = |p: f64| if sell { -p } else { p };
+    let entry = u(t.price.get());
+    let now = f.closes_at.map(|(p, _)| u(p));
+    let stop = (t.sl > Price::ZERO).then(|| u(t.sl.get()));
+    let target = (t.tp > Price::ZERO).then(|| u(t.tp.get()));
+    let points = [Some(entry), now, stop, target];
+    let lo = points.iter().flatten().copied().fold(entry, f64::min);
+    let hi = points.iter().flatten().copied().fold(entry, f64::max);
+    let span = hi - lo;
+    let (lo, hi) = if span < 1e-9 {
+        (entry - 1.0, entry + 1.0)
+    } else {
+        (if stop.is_none() { lo - span / 4.0 } else { lo }, if target.is_none() { hi + span / 4.0 } else { hi })
+    };
+    let at = |v: f64| ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    Track { stop: stop.map(at), entry: at(entry), now: now.map(at), target: target.map(at), gain: now.is_some_and(|n| n >= entry) }
+}
+
+/// The room between two labels on a track.
+const LABEL_GAP: f32 = 16.0;
+
+/// Lays out the labels on one side of a track `width` wide: each `(tick, w)` is a marker's x
+/// and its label's width, sorted by x. A label is centred on its tick, kept inside the track,
+/// and pushed aside from its neighbour; `None` when they cannot all fit apart.
+pub fn label_lefts(labels: &[(f32, f32)], width: f32) -> Option<Vec<f32>> {
+    if labels.iter().any(|(_, w)| *w > width) {
+        return None;
+    }
+    let mut left: Vec<f32> = labels.iter().map(|(x, w)| (x - w / 2.0).clamp(0.0, width - w)).collect();
+    // Neighbours that overlap part at the midpoint between their ticks.
+    for i in 1..labels.len() {
+        let ((xa, wa), (xb, _)) = (labels[i - 1], labels[i]);
+        if left[i] < left[i - 1] + wa + LABEL_GAP {
+            let mid = (xa + xb) / 2.0;
+            left[i - 1] = left[i - 1].min(mid - LABEL_GAP / 2.0 - wa);
+            left[i] = left[i].max(mid + LABEL_GAP / 2.0);
+        }
+    }
+    // Then inside the track: from the left edge rightwards, and from the right edge back.
+    for i in 0..labels.len() {
+        let floor = if i == 0 { 0.0 } else { left[i - 1] + labels[i - 1].1 + LABEL_GAP };
+        left[i] = left[i].max(floor);
+    }
+    for i in (0..labels.len()).rev() {
+        let ceil = if i + 1 == labels.len() { width - labels[i].1 } else { left[i + 1] - LABEL_GAP - labels[i].1 };
+        left[i] = left[i].min(ceil);
+    }
+    left.first().is_none_or(|l| *l >= -0.01).then_some(left)
+}
+
 /// What +SL's tooltip says: the level, and what that snapped level loses if it is hit.
 pub fn plus_sl_tooltip(book: &Book, t: &AccountTrade, level: Price) -> String {
     let buy = !t.side.starts_with("sell");
@@ -419,6 +489,42 @@ fn tip(ui: &egui::Ui, rect: Rect, id: impl std::hash::Hash, text: &str) {
     ui.interact(rect, ui.id().with(id), Sense::hover()).on_hover_text(text);
 }
 
+/// A chip in the header: a small rounded cell with a border.
+fn chip(painter: &Painter, rect: Rect, fill: Color32, stroke: Color32) {
+    painter.rect(rect, CornerRadius::same(theme::RADIUS_S), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+}
+
+/// A colour at a share of its strength, for tinted borders.
+fn faded(c: Color32, alpha: f32) -> Color32 {
+    c.gamma_multiply(alpha)
+}
+
+/// One run of text in a label: its words, font and colour.
+struct Seg {
+    text: String,
+    font: FontId,
+    color: Color32,
+}
+
+fn seg(text: impl Into<String>, font: FontId, color: Color32) -> Seg {
+    Seg { text: text.into(), font, color }
+}
+
+/// The runs as one galley on one line.
+fn galley(painter: &Painter, segs: &[Seg]) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    for s in segs {
+        job.append(&s.text, 0.0, egui::TextFormat::simple(s.font.clone(), s.color));
+    }
+    painter.layout_job(job)
+}
+
+/// The fixed cells of the header's chips (sized for their widest realistic value).
+const OPEN_CHIP_W: f32 = 76.0;
+const WAITING_CHIP_W: f32 = 96.0;
+const FLOAT_CHIP_W: f32 = 176.0;
+const CHIP_H: f32 = 24.0;
+
 fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book, state: &mut CockpitState, now_ms: i64, out: &mut OrdersOutput) {
     let rect = ui.max_rect();
     // Tinted while closing is live, so an unlocked list is plain to see (D3.12).
@@ -427,34 +533,46 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
     let painter = ui.painter_at(rect);
     let one_line = rect.height() <= HEAD_H + 0.5;
     let (x0, y) = (rect.left() + 12.0, if one_line { rect.center().y } else { rect.top() + 20.0 });
-    text(&painter, Pos2::new(x0, y), Align2::LEFT_CENTER, &count_text(book.positions.len(), book.orders.len()), theme::font_semibold(theme::FONT_BODY), theme::TEXT);
-    if !book.positions.is_empty() {
-        let floating: f64 = book.positions.iter().map(|t| book.profit(t)).sum();
-        let color = if floating >= 0.0 { theme::UP } else { theme::DOWN };
-        let r = text(&painter, Pos2::new(x0 + 150.0, y), Align2::LEFT_CENTER, &theme::fmt_signed_money(floating), theme::font_numbers(theme::FONT_BODY), color);
-        if let Some(p) = of_equity(floating, book.equity) {
-            let r = text(&painter, Pos2::new(x0 + 250.0, y), Align2::LEFT_CENTER, &p, nums(), theme::TEXT_MUTED);
-            tip(ui, r.union(r), "float_pct", "Share of your equity right now");
-        }
-        let _ = r;
+
+    // The counts, each in a chip of its own: "3 open", "2 waiting" (muted at none).
+    let mut x = x0;
+    for (n, word, w) in [(book.positions.len(), "open", OPEN_CHIP_W), (book.orders.len(), "waiting", WAITING_CHIP_W)] {
+        let r = Rect::from_min_size(Pos2::new(x, y - CHIP_H / 2.0), Vec2::new(w, CHIP_H));
+        chip(&painter, r, theme::BG_BASE, theme::BORDER);
+        let num = if n > 0 { theme::TEXT } else { theme::TEXT_MUTED };
+        let g = galley(&painter, &[seg(format!("{n} "), theme::font_semibold(theme::FONT_BODY), num), seg(word, small(), theme::TEXT_MUTED)]);
+        painter.galley(Pos2::new(r.left() + 10.0, y - g.size().y / 2.0), g, theme::TEXT);
+        x = r.right() + 8.0;
     }
-    // The closing lock: locked each time the app starts, and again on Esc (D3.12).
-    // On one line the lock follows the totals; on two it sits at the right of the first line.
-    let sw_x = if one_line { x0 + 340.0 } else { rect.right() - 12.0 - 56.0 - 16.0 };
-    let sw = Rect::from_center_size(Pos2::new(sw_x, y), Vec2::new(32.0, 18.0));
-    out.switch = sw;
-    let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(sw), |ui| widgets::switch(ui, &mut state.close_unlocked)).inner;
-    resp.on_hover_text(if state.close_unlocked { "Lock closing" } else { "Unlock closing" });
-    let label = if state.close_unlocked { "Live" } else { "Locked" };
-    text(&painter, Pos2::new(sw.right() + 8.0, y), Align2::LEFT_CENTER, label, small(), if state.close_unlocked { theme::DOWN } else { theme::TEXT_MUTED });
+    tip(ui, Rect::from_min_max(Pos2::new(x0, y - CHIP_H / 2.0), Pos2::new(x - 8.0, y + CHIP_H / 2.0)), "counts", &count_text(book.positions.len(), book.orders.len()));
+
+    // The floating total and its share of equity, tinted by its sign.
+    let r = Rect::from_min_size(Pos2::new(x, y - CHIP_H / 2.0), Vec2::new(FLOAT_CHIP_W, CHIP_H));
+    if book.positions.is_empty() {
+        chip(&painter, r, theme::BG_BASE, theme::BORDER);
+        text(&painter, Pos2::new(r.left() + 10.0, y), Align2::LEFT_CENTER, theme::PLACEHOLDER, theme::font_numbers(theme::FONT_BODY), theme::TEXT_MUTED);
+    } else {
+        let floating: f64 = book.positions.iter().map(|t| book.profit(t)).sum();
+        let (color, tint) = if floating >= 0.0 { (theme::UP, theme::UP_BG) } else { (theme::DOWN, theme::DOWN_BG) };
+        chip(&painter, r, tint, faded(color, 0.35));
+        let mut segs = vec![seg(theme::fmt_signed_money(floating), theme::font_numbers(theme::FONT_BODY), color)];
+        if let Some(p) = of_equity(floating, book.equity) {
+            segs.push(seg(format!("  {p}"), nums(), faded(color, 0.8)));
+        }
+        let g = galley(&painter, &segs);
+        painter.galley(Pos2::new(r.left() + 10.0, y - g.size().y / 2.0), g, color);
+        tip(ui, r, "float_pct", "Floating P/L, and its share of your equity right now");
+    }
 
     let can_close = state.close_unlocked && !snap.busy_trade;
     // One line: the three at the right; two lines: the three across the second line.
     let bulk_w = if one_line { BULK_W } else { ((rect.width() - 24.0 - 12.0) / 3.0).min(BULK_W) };
     let bulk_y = if one_line { y } else { rect.bottom() - 20.0 };
+    let mut bulk_left = rect.right();
     for (i, bulk) in book.bulk().into_iter().rev().enumerate() {
         let right = rect.right() - 12.0 - i as f32 * (bulk_w + 6.0);
         let r = Rect::from_min_size(Pos2::new(right - bulk_w, bulk_y - 13.0), Vec2::new(bulk_w, 26.0));
+        bulk_left = r.left();
         out.bulk.push(r);
         let running = snap.busy_trade && state.closing.as_ref().is_some_and(|(j, _)| *j == bulk.job);
         let enabled = can_close && !bulk.tickets.is_empty();
@@ -463,7 +581,10 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
         let (resp, confirmed) = widgets::two_step_button(ui, r, id, enabled, |armed| {
             let label = if running { "Closing\u{2026}".to_string() } else if armed { "Confirm?".into() } else { bulk.label() };
             let color = if winners { theme::UP } else { theme::DOWN };
-            egui::Button::new(RichText::new(label).size(theme::FONT_SMALL).color(color)).fill(if armed { theme::BG_RAISED } else { theme::BG_BASE })
+            egui::Button::new(RichText::new(label).size(theme::FONT_SMALL).color(color))
+                .fill(if armed { theme::BG_RAISED } else { theme::BG_BASE })
+                .stroke(Stroke::new(1.0_f32, if enabled { faded(color, 0.4) } else { theme::BORDER }))
+                .corner_radius(CornerRadius::same(theme::RADIUS_S))
         });
         let tooltip = bulk.tooltip(state.close_unlocked);
         if widgets::two_step_is_armed(ui.data(|d| d.get_temp::<Option<f64>>(id).flatten()), ui.input(|i| i.time)) {
@@ -480,6 +601,70 @@ fn header(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &B
             }
         }
     }
+
+    // The closing lock: locked each time the app starts, and again on Esc (D3.12). On one line
+    // it sits just left of the bulk closes; on two, at the right of the first line.
+    let label_w = 44.0;
+    let sw_x = if one_line { bulk_left - 14.0 - label_w - 8.0 - 16.0 } else { rect.right() - 12.0 - label_w - 8.0 - 16.0 };
+    let sw = Rect::from_center_size(Pos2::new(sw_x, y), Vec2::new(32.0, 18.0));
+    out.switch = sw;
+    let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(sw), |ui| widgets::switch(ui, &mut state.close_unlocked)).inner;
+    resp.on_hover_text(if state.close_unlocked { "Lock closing" } else { "Unlock closing" });
+    let label = if state.close_unlocked { "Live" } else { "Locked" };
+    text(&painter, Pos2::new(sw.right() + 8.0, y), Align2::LEFT_CENTER, label, small(), if state.close_unlocked { theme::DOWN } else { theme::TEXT_MUTED });
+}
+
+/// The left block of a row (side, lots, P/L, who and when), its right block (facts and
+/// buttons) and the gaps around the track between them. They grow with the dock's width, each
+/// between a floor and a ceiling, never with data.
+pub fn row_columns(w: f32) -> (f32, f32, f32) {
+    ((w * 0.17).clamp(160.0, 230.0), (w * 0.27).clamp(250.0, 330.0), (w * 0.03).clamp(16.0, 36.0))
+}
+
+/// A marker on a row's track and its label: one line of runs, or two (the level, then what it
+/// makes) when the track is narrow; `short` is the same without the key word.
+struct Mark {
+    at: f64,
+    color: Color32,
+    above: bool,
+    full: Vec<Vec<Seg>>,
+    short: Vec<Vec<Seg>>,
+    tip: Option<String>,
+}
+
+/// Draws the labels of one side of the track; `y` is the first line's centre.
+fn paint_labels(ui: &egui::Ui, painter: &Painter, bar: Rect, marks: &[&Mark], y: f32, line_h: f32, ticket: i64) {
+    let width = bar.width();
+    let lay = |short: bool| -> Vec<Vec<Arc<egui::Galley>>> {
+        marks.iter().map(|m| (if short { &m.short } else { &m.full }).iter().map(|l| galley(painter, l)).collect()).collect()
+    };
+    let block_w = |gs: &Vec<Arc<egui::Galley>>| gs.iter().map(|g| g.size().x).fold(0.0_f32, f32::max);
+    let ticks: Vec<f32> = marks.iter().map(|m| m.at as f32 * width).collect();
+    let try_fit = |gs: &Vec<Vec<Arc<egui::Galley>>>| label_lefts(&ticks.iter().zip(gs).map(|(x, g)| (*x, block_w(g))).collect::<Vec<_>>(), width);
+    let full = lay(false);
+    let (galleys, lefts) = match try_fit(&full) {
+        Some(l) => (full, l),
+        None => {
+            let short = lay(true);
+            // Too narrow even without the key words: each stays at its tick, inside the track.
+            let l = try_fit(&short).unwrap_or_else(|| ticks.iter().zip(&short).map(|(x, g)| (x - block_w(g) / 2.0).clamp(0.0, (width - block_w(g)).max(0.0))).collect());
+            (short, l)
+        }
+    };
+    for ((m, gs), (left, tick)) in marks.iter().zip(galleys).zip(lefts.into_iter().zip(ticks)) {
+        let bw = block_w(&gs);
+        let mut area = Rect::NOTHING;
+        for (i, g) in gs.into_iter().enumerate() {
+            // Each line keeps to the side its tick is on.
+            let lx = if tick >= left + bw * 0.75 { left + bw - g.size().x } else if tick <= left + bw * 0.25 { left } else { left + (bw - g.size().x) / 2.0 };
+            let pos = Pos2::new(bar.left() + lx, y + i as f32 * line_h - g.size().y / 2.0);
+            area = area.union(Rect::from_min_size(pos, g.size()));
+            painter.galley(pos, g, m.color);
+        }
+        if let Some(t) = &m.tip {
+            tip(ui, area, ("mark", ticket, m.at.to_bits(), m.above), t);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -493,81 +678,92 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let held = (now - t.time_utc).max(0);
     let warn = snap.config.discipline.scalp_time_warn_secs;
     let overheld = position && warn > 0 && held >= warn && f.pl.unwrap_or(0.0) < 0.0;
+    let ticket = t.ticket;
 
-    let bg = if selected { theme::BG_RAISED } else if row_resp.hovered() { theme::BG_CARD } else { theme::BG_BASE };
+    // The card: the side's colour down its left edge (neutral while the order waits).
+    let bg = if selected { theme::BG_RAISED } else if row_resp.hovered() { theme::BG_CARD } else { theme::BG_PANEL };
     let border = if overheld { theme::DOWN } else if selected { theme::GOLD } else { theme::BORDER };
     let painter = ui.painter_at(rect);
-    painter.rect(rect, CornerRadius::same(theme::RADIUS_S), bg, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    painter.rect(rect, CornerRadius::same(theme::RADIUS_M), bg, Stroke::new(1.0_f32, border), StrokeKind::Inside);
     let side_color = if sell { theme::DOWN } else { theme::UP };
-    painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_H)), CornerRadius::same(theme::RADIUS_S), side_color);
+    let edge = if position { side_color } else { theme::BORDER_POPOVER };
+    painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_H)), CornerRadius { nw: theme::RADIUS_M, sw: theme::RADIUS_M, ne: 0, se: 0 }, edge);
 
-    let x0 = rect.left() + 14.0;
+    let (left_w, right_w, gap) = row_columns(w);
+    let x0 = rect.left() + 16.0;
     let right = rect.right() - 12.0;
-    let ys = [14.0, 36.0, 56.0, 76.0].map(|d| rect.top() + d);
     let lr = |x: f32, y: f32| Pos2::new(x, y);
 
-    // Line 1: side, lots, kind, symbol, OVERHELD | P/L and its share of equity.
+    // ---- Left block: side and lots, P/L, who and when ----
+    let left = painter.with_clip_rect(Rect::from_min_max(lr(x0, rect.top()), lr(x0 + left_w, rect.bottom())).intersect(rect));
+    let y1 = rect.top() + 30.0;
+    let badge = t.side.to_uppercase();
     let (fg, pill_bg) = if sell { (theme::DOWN, theme::DOWN_BG) } else { (theme::UP, theme::UP_BG) };
-    widgets::pill_in(&painter, Rect::from_min_size(lr(x0, ys[0] - 9.0), Vec2::new(40.0, 18.0)), if sell { "SELL" } else { "BUY" }, fg, pill_bg);
-    text(&painter, lr(x0 + 48.0, ys[0]), Align2::LEFT_CENTER, &format!("{:.2}", t.volume.get()), theme::font_numbers(theme::FONT_BODY), theme::TEXT);
+    let bw = left.layout_no_wrap(badge.clone(), theme::font_semibold(theme::FONT_SMALL), fg).size().x + 14.0;
+    let br = Rect::from_min_size(lr(x0, y1 - 9.0), Vec2::new(bw, 18.0));
+    widgets::pill_in(&left, br, &badge, fg, pill_bg);
     if !position {
-        widgets::pill_in(&painter, Rect::from_min_size(lr(x0 + 96.0, ys[0] - 9.0), Vec2::new(76.0, 18.0)), &kind_text(&t.side), theme::TEXT_SECONDARY, theme::BG_RAISED);
+        tip(ui, br, ("kind", ticket), &format!("Pending: {}", kind_text(&t.side)));
     }
+    let r = text(&left, lr(br.right() + 8.0, y1), Align2::LEFT_CENTER, &format!("{:.2}", t.volume.get()), theme::font_numbers(theme::FONT_BODY), theme::TEXT);
+    let mut px = r.right() + 8.0;
     if t.symbol != book.symbol {
-        widgets::pill_in(&painter, Rect::from_min_size(lr(x0 + 176.0, ys[0] - 9.0), Vec2::new(72.0, 18.0)), &t.symbol, theme::TEXT_SECONDARY, theme::BG_RAISED);
+        let w = left.layout_no_wrap(t.symbol.clone(), theme::font_semibold(theme::FONT_SMALL), theme::TEXT_SECONDARY).size().x + 14.0;
+        widgets::pill_in(&left, Rect::from_min_size(lr(px, y1 - 9.0), Vec2::new(w, 18.0)), &t.symbol, theme::TEXT_SECONDARY, theme::BG_RAISED);
+        px += w + 6.0;
     }
     if overheld {
-        widgets::pill_in(&painter, Rect::from_min_size(lr(x0 + 252.0, ys[0] - 9.0), Vec2::new(80.0, 18.0)), "OVERHELD", theme::DOWN, theme::DOWN_BG);
+        widgets::pill_in(&left, Rect::from_min_size(lr(px, y1 - 9.0), Vec2::new(76.0, 18.0)), "OVERHELD", theme::DOWN, theme::DOWN_BG);
     }
+
+    let y2 = rect.top() + 55.0;
     match f.pl {
         Some(pl) => {
-            text(&painter, lr(right - 64.0, ys[0]), Align2::RIGHT_CENTER, &theme::fmt_signed_money(pl), theme::font_numbers(theme::FONT_BODY), if pl >= 0.0 { theme::UP } else { theme::DOWN });
+            let r = text(&left, lr(x0, y2), Align2::LEFT_CENTER, &theme::fmt_signed_money(pl), theme::font_numbers(theme::FONT_TITLE), if pl >= 0.0 { theme::UP } else { theme::DOWN });
             if let Some(p) = &f.pl_pct {
-                let r = text(&painter, lr(right, ys[0]), Align2::RIGHT_CENTER, p, nums(), theme::TEXT_MUTED);
-                tip(ui, r, ("pl_pct", t.ticket), "Share of your equity right now");
+                let r = text(&left, lr(r.right() + 6.0, y2 + 1.0), Align2::LEFT_CENTER, p, nums(), theme::TEXT_MUTED);
+                tip(ui, r, ("pl_pct", ticket), "Share of your equity right now");
             }
         }
         None => {
-            text(&painter, lr(right - 64.0, ys[0]), Align2::RIGHT_CENTER, theme::PLACEHOLDER, theme::font_numbers(theme::FONT_BODY), theme::TEXT_MUTED);
+            text(&left, lr(x0, y2), Align2::LEFT_CENTER, theme::PLACEHOLDER, theme::font_numbers(theme::FONT_TITLE), theme::TEXT_MUTED);
         }
     }
 
-    // Line 2: entry -> target, if stopped, if hit, the way to the target.
-    text(&painter, lr(x0, ys[1]), Align2::LEFT_CENTER, if position { "Entry" } else { "Waits at" }, small(), theme::TEXT_MUTED);
-    text(&painter, lr(x0 + 54.0, ys[1]), Align2::LEFT_CENTER, &theme::fmt_level(t.price.get()), nums(), theme::TEXT);
-    widgets::arrow_right(&painter, lr(x0 + 136.0, ys[1]), theme::TEXT_MUTED);
-    text(&painter, lr(x0 + 150.0, ys[1]), Align2::LEFT_CENTER, "Target", small(), theme::TEXT_MUTED);
-    let target = if t.tp > Price::ZERO { theme::fmt_level(t.tp.get()) } else { "None".into() };
-    text(&painter, lr(x0 + 196.0, ys[1]), Align2::LEFT_CENTER, &target, nums(), theme::TEXT);
-    text(&painter, lr(x0 + 290.0, ys[1]), Align2::LEFT_CENTER, "If stopped", small(), theme::TEXT_MUTED);
-    let (stopped, color, why) = match f.if_stopped {
-        IfStopped::Loss(r) => (theme::fmt_signed_money(r), theme::DOWN, "Estimated loss if the stop triggers. A fast market can fill it a little worse."),
-        IfStopped::Locks(r) => (theme::fmt_signed_money(r), theme::UP, "This stop is past the entry, so it locks in a profit."),
-        IfStopped::NoStop => ("No stop".into(), theme::WARNING, "No stop is set, so the loss has no limit."),
-        IfStopped::Unknown => (theme::PLACEHOLDER.into(), theme::TEXT_MUTED, "MetaTrader 5 sent no figure for this stop."),
+    // Who placed it, when, and how long ago.
+    let y3 = rect.top() + 80.0;
+    let src_color = match t.source.as_str() {
+        "aurum" | "app" => theme::EMA20,
+        "ea" => theme::GOLD,
+        _ => theme::TEXT_SECONDARY,
     };
-    let r = text(&painter, lr(x0 + 356.0, ys[1]), Align2::LEFT_CENTER, &stopped, nums(), color);
-    tip(ui, r, ("stopped", t.ticket), why);
-    text(&painter, lr(x0 + 450.0, ys[1]), Align2::LEFT_CENTER, "If hit", small(), theme::TEXT_MUTED);
-    let hit = f.if_hit.map_or_else(|| theme::PLACEHOLDER.into(), theme::fmt_signed_money);
-    text(&painter, lr(x0 + 486.0, ys[1]), Align2::LEFT_CENTER, &hit, nums(), if f.if_hit.is_some() { theme::UP } else { theme::TEXT_MUTED });
-    if let Some(reach) = f.reach {
-        let bar = Rect::from_min_max(lr(x0 + 580.0, ys[1] - 3.0), lr(right - 44.0, ys[1] + 3.0));
-        if bar.width() > 20.0 {
-            painter.rect_filled(bar, CornerRadius::same(3), theme::BG_RAISED);
-            painter.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * reach as f32, bar.height())), CornerRadius::same(3), theme::UP);
-        }
-        text(&painter, lr(right, ys[1]), Align2::RIGHT_CENTER, &format!("{:.0}%", reach * 100.0), nums(), theme::TEXT_MUTED);
+    let mut x = x0;
+    if !t.source_name.is_empty() {
+        let r = text(&left, lr(x, y3), Align2::LEFT_CENTER, &t.source_name, theme::font_semibold(theme::FONT_SMALL), src_color);
+        tip(ui, r, ("source", ticket), &source_title(&t.source, t.magic));
+        x = r.right();
+    }
+    if t.time_utc > 0 {
+        let local = t.time_utc + snap.config.timezone_offset_mins as i64 * 60;
+        let clock = format!("{:02}:{:02}", local.rem_euclid(86_400) / 3600, local.rem_euclid(3600) / 60);
+        let sep = if t.source_name.is_empty() { "" } else { " \u{b7} " };
+        let r = text(&left, lr(x, y3), Align2::LEFT_CENTER, &format!("{sep}{clock} \u{b7} "), small(), theme::TEXT_MUTED);
+        // Aurum's scalping cue: the age turns amber after two minutes, red when overheld.
+        let age_color = if overheld { theme::DOWN } else if position && held >= 120 { theme::WARNING } else { theme::TEXT_MUTED };
+        text(&left, lr(r.right(), y3), Align2::LEFT_CENTER, &theme::fmt_age(held), small(), age_color);
     }
 
-    // Line 3: the facts (positions with a live price; "-" where a figure is not known).
+    // ---- Right block: the facts, then the three buttons on one line under them ----
+    let rx = right - right_w;
     let ph = || theme::PLACEHOLDER.to_string();
-    let facts: [(&str, f32, String, Color32); 5] = [
-        ("Closes at", 0.0, f.closes_at.map_or_else(ph, |(p, s)| format!("{} {s}", theme::fmt_level(p))), theme::TEXT),
-        ("To target", 170.0, f.to_target.map_or_else(ph, Distance::text), if f.to_target == Some(Distance::Reached) { theme::UP } else { theme::TEXT }),
+    let per = match (f.per_dollar, f.spread_cost) {
+        (None, None) => ph(),
+        (pd, sc) => format!("{} \u{b7} {}", pd.map_or_else(ph, theme::fmt_money), sc.map_or_else(ph, theme::fmt_money)),
+    };
+    let facts: [(&str, String, Color32); 4] = [
+        ("To target", f.to_target.map_or_else(ph, Distance::text), if f.to_target == Some(Distance::Reached) { theme::UP } else { theme::TEXT }),
         (
             "To stop",
-            300.0,
             f.to_stop.map_or_else(ph, Distance::text),
             match f.to_stop {
                 Some(Distance::Reached) => theme::DOWN,
@@ -575,24 +771,30 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
                 _ => theme::TEXT,
             },
         ),
-        ("Per $1", 430.0, f.per_dollar.map_or_else(ph, theme::fmt_money), theme::TEXT),
-        ("Spread cost", 548.0, f.spread_cost.map_or_else(ph, theme::fmt_money), theme::TEXT),
+        ("Per $1 \u{b7} spread", per, theme::TEXT),
+        ("Swap", if t.swap != 0.0 { theme::fmt_signed_money(t.swap) } else { ph() }, if t.swap < 0.0 { theme::DOWN } else { theme::TEXT }),
     ];
-    for (label, dx, value, color) in facts {
-        let r = text(&painter, lr(x0 + dx, ys[2]), Align2::LEFT_CENTER, label, small(), theme::TEXT_MUTED);
-        text(&painter, lr(r.right() + 6.0, ys[2]), Align2::LEFT_CENTER, &value, nums(), color);
+    let facts_p = painter.with_clip_rect(Rect::from_min_max(lr(rx, rect.top()), lr(right, rect.bottom())).intersect(rect));
+    // A small ledger: the label at the left, its figure at the block's right edge.
+    for (i, (label, value, color)) in facts.into_iter().enumerate() {
+        let fy = rect.top() + 16.0 + i as f32 * 16.0;
+        text(&facts_p, lr(rx, fy), Align2::LEFT_CENTER, label, small(), theme::TEXT_MUTED);
+        text(&facts_p, lr(right, fy), Align2::RIGHT_CENTER, &value, nums(), color);
     }
+    tip(ui, Rect::from_min_max(lr(rx, rect.top() + 40.0), lr(right, rect.top() + 56.0)), ("per", ticket), "What the order makes or loses for each $1 gold moves, and what the spread costs it now");
 
-    // Line 4: the buttons (right), then the foot in the room left of them.
-    let ticket = t.ticket;
-    let close_r = Rect::from_min_size(lr(right - 72.0, ys[3] - BUTTON_H / 2.0), Vec2::new(72.0, BUTTON_H));
-    let sl_r = close_r.translate(Vec2::new(-(84.0 + 6.0), 0.0)).with_min_x(close_r.left() - 90.0);
-    let sl_r = Rect::from_min_size(sl_r.min, Vec2::new(84.0, BUTTON_H));
-    let be_r = Rect::from_min_size(lr(sl_r.left() - 6.0 - 104.0, sl_r.top()), Vec2::new(104.0, BUTTON_H));
+    let by = rect.top() + 78.0;
+    let room = right_w - 12.0;
+    let be_r = Rect::from_min_size(lr(rx, by), Vec2::new(room * 0.42, BUTTON_H));
+    let sl_r = Rect::from_min_size(lr(be_r.right() + 6.0, by), Vec2::new(room * 0.30, BUTTON_H));
+    let close_r = Rect::from_min_max(lr(sl_r.right() + 6.0, by), lr(right, by + BUTTON_H));
+    let small_button = |label: String, color: Color32| {
+        egui::Button::new(RichText::new(label).size(theme::FONT_SMALL).color(color)).wrap_mode(egui::TextWrapMode::Truncate).corner_radius(CornerRadius::same(theme::RADIUS_S))
+    };
 
     let be = stop_to_entry(t, f.pl);
     // Both stay in place and look disabled when they do not apply; the tooltip says why.
-    let resp = put_enabled(ui, be_r, be.is_ok(), egui::Button::new(RichText::new("Stop to entry").size(theme::FONT_SMALL)));
+    let resp = put_enabled(ui, be_r, be.is_ok(), small_button("Stop to entry".into(), theme::TEXT).min_size(be_r.size()));
     let resp = match be {
         Ok(()) => resp.on_hover_text("Moves the stop just past your entry price (0.05 on the winning side)."),
         Err(why) => resp.on_disabled_hover_text(why),
@@ -606,7 +808,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let dollars = snap.config.discipline.default_emergency_sl;
     let plus = plus_sl(book, t, dollars);
     let label = format!("+SL \u{2212}${:.0}", dollars.get());
-    let resp = put_enabled(ui, sl_r, plus.is_ok(), egui::Button::new(RichText::new(label).size(theme::FONT_SMALL)));
+    let resp = put_enabled(ui, sl_r, plus.is_ok(), small_button(label, theme::TEXT).min_size(sl_r.size()));
     let resp = match &plus {
         Ok(level) => resp.on_hover_text(plus_sl_tooltip(book, t, *level)),
         Err(why) => resp.on_disabled_hover_text(why.as_str()),
@@ -622,7 +824,7 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let can_close = state.close_unlocked && !snap.busy_trade;
     let (resp, confirmed) = widgets::two_step_button(ui, close_r, Id::new(("close_row", ticket)), can_close, |armed| {
         let label = if busy_here { "\u{2026}" } else if armed { "Confirm?" } else if position { "Close" } else { "Cancel" };
-        egui::Button::new(RichText::new(label).size(theme::FONT_SMALL).color(theme::DOWN))
+        small_button(label.into(), theme::DOWN)
     });
     resp.on_disabled_hover_text(if state.close_unlocked { "Busy with another order." } else { "Unlock the list to close orders" });
     if confirmed {
@@ -632,34 +834,107 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
         }
     }
 
-    // The foot: who placed it, when, how long ago, the stop and the swap.
-    let foot = painter.with_clip_rect(Rect::from_min_max(lr(x0, ys[3] - 10.0), lr(be_r.left() - 8.0, ys[3] + 10.0)).intersect(rect));
-    let src_color = match t.source.as_str() {
-        "aurum" | "app" => theme::EMA20,
-        "ea" => theme::GOLD,
-        _ => theme::TEXT_SECONDARY,
-    };
-    let mut x = x0;
-    if !t.source_name.is_empty() {
-        let r = text(&foot, lr(x, ys[3]), Align2::LEFT_CENTER, &t.source_name, theme::font_semibold(theme::FONT_SMALL), src_color);
-        tip(ui, r, ("source", ticket), &source_title(&t.source, t.magic));
-        x = r.right();
+    // ---- Centre: the track from the stop to the target ----
+    let tx0 = x0 + left_w + gap;
+    let tx1 = rx - gap;
+    if tx1 - tx0 > 40.0 {
+        let k = track(t, &f);
+        // A wide track keeps each label on one line; a narrow one puts what a level makes
+        // under its price.
+        let wide = tx1 - tx0 >= TRACK_ONE_LINE_W;
+        let bar_y = rect.top() + if wide { 53.0 } else { 47.0 };
+        let bar = Rect::from_min_max(lr(tx0, bar_y - 3.0), lr(tx1, bar_y + 3.0));
+        painter.rect_filled(bar, CornerRadius::same(3), theme::BG_RAISED);
+        let px = |at: f64| bar.left() + at as f32 * bar.width();
+        if let Some(n) = k.now {
+            let (a, b) = (px(k.entry.min(n)), px(k.entry.max(n)));
+            let fill = Rect::from_min_max(lr(a, bar.top()), lr(b.max(a + 2.0), bar.bottom()));
+            painter.rect_filled(fill, CornerRadius::same(3), if k.gain { theme::UP } else { theme::DOWN });
+        }
+        if let Some(reach) = f.reach {
+            tip(ui, bar.expand2(Vec2::new(0.0, 6.0)), ("reach", ticket), &format!("{:.0}% of the way to the target", reach * 100.0));
+        }
+
+        let key = |s: &str| seg(format!("{s} "), small(), theme::TEXT_MUTED);
+        let level = |p: f64| seg(theme::fmt_level(p), nums(), theme::TEXT);
+        let two = |wide: bool, first: Vec<Seg>, second: Vec<Seg>| -> Vec<Vec<Seg>> {
+            if second.is_empty() {
+                vec![first]
+            } else if wide {
+                let mut l = first;
+                l.push(seg(" ", nums(), theme::TEXT));
+                l.extend(second);
+                vec![l]
+            } else {
+                vec![first, second]
+            }
+        };
+        let mut marks: Vec<Mark> = Vec::new();
+        // The entry (where it waits, for a pending order) and where it closes now.
+        let entry_key = if position { "Entry" } else { "Waits at" };
+        marks.push(Mark { at: k.entry, color: theme::TEXT_MUTED, above: true, full: vec![vec![key(entry_key), level(t.price.get())]], short: vec![vec![level(t.price.get())]], tip: None });
+        if let (Some(n), Some((p, side))) = (k.now, f.closes_at) {
+            let tail = seg(format!(" {side}"), small(), theme::TEXT_MUTED);
+            marks.push(Mark {
+                at: n,
+                color: theme::GOLD,
+                above: true,
+                full: vec![vec![key("Now"), level(p), seg(format!(" {side}"), small(), theme::TEXT_MUTED)]],
+                short: vec![vec![level(p), tail]],
+                tip: Some(format!("Closes at {} now", theme::fmt_level(p))),
+            });
+        }
+        // The stop and what it makes; "No stop" in amber at the losing end when there is none.
+        let (stopped, color, why) = match f.if_stopped {
+            IfStopped::Loss(r) => (theme::fmt_signed_money(r), theme::DOWN, "Estimated loss if the stop triggers. A fast market can fill it a little worse."),
+            IfStopped::Locks(r) => (theme::fmt_signed_money(r), theme::UP, "This stop is past the entry, so it locks in a profit."),
+            IfStopped::NoStop => ("No stop".into(), theme::WARNING, "No stop is set, so the loss has no limit."),
+            IfStopped::Unknown => (theme::PLACEHOLDER.into(), theme::TEXT_MUTED, "MetaTrader 5 sent no figure for this stop."),
+        };
+        match k.stop {
+            Some(at) => marks.push(Mark {
+                at,
+                color: theme::DOWN,
+                above: false,
+                full: two(wide, vec![key("Stop"), level(t.sl.get())], vec![seg(stopped.clone(), nums(), color)]),
+                short: two(wide, vec![level(t.sl.get())], vec![seg(stopped, nums(), color)]),
+                tip: Some(why.into()),
+            }),
+            None => marks.push(Mark { at: 0.0, color: theme::WARNING, above: false, full: vec![vec![seg(stopped.clone(), small(), color)]], short: vec![vec![seg(stopped, small(), color)]], tip: Some(why.into()) }),
+        }
+        // The target and what it makes if hit; "No target" at the winning end when there is none.
+        match k.target {
+            Some(at) => {
+                let hit = f.if_hit.map_or_else(|| seg(theme::PLACEHOLDER, nums(), theme::TEXT_MUTED), |h| seg(theme::fmt_signed_money(h), nums(), theme::UP));
+                let hit2 = f.if_hit.map_or_else(|| seg(theme::PLACEHOLDER, nums(), theme::TEXT_MUTED), |h| seg(theme::fmt_signed_money(h), nums(), theme::UP));
+                marks.push(Mark {
+                    at,
+                    color: theme::UP,
+                    above: false,
+                    full: two(wide, vec![key("Target"), level(t.tp.get())], vec![hit]),
+                    short: two(wide, vec![level(t.tp.get())], vec![hit2]),
+                    tip: Some("What it makes if the target is hit".into()),
+                });
+            }
+            None => marks.push(Mark { at: 1.0, color: theme::TEXT_MUTED, above: false, full: vec![vec![seg("No target", small(), theme::TEXT_MUTED)]], short: vec![vec![seg("No target", small(), theme::TEXT_MUTED)]], tip: None }),
+        }
+
+        // The ticks: above the bar for the entry and now, below it for the stop and target.
+        for m in &marks {
+            let x = px(m.at).clamp(bar.left() + 1.0, bar.right() - 1.0);
+            let (top, bottom) = if m.above { (bar_y - 10.0, bar_y + 3.0) } else { (bar_y - 3.0, bar_y + 10.0) };
+            let dashed = k.stop.is_none() && !m.above && m.at == 0.0 || k.target.is_none() && !m.above && m.at == 1.0;
+            let c = if dashed { faded(m.color, 0.6) } else { m.color };
+            painter.rect_filled(Rect::from_min_max(lr(x - 1.0, top), lr(x + 1.0, bottom)), CornerRadius::same(1), c);
+        }
+        let mut sorted: Vec<&Mark> = marks.iter().collect();
+        sorted.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let above: Vec<&Mark> = sorted.iter().copied().filter(|m| m.above).collect();
+        let below: Vec<&Mark> = sorted.iter().copied().filter(|m| !m.above).collect();
+        let tp = painter.with_clip_rect(Rect::from_min_max(lr(tx0, rect.top()), lr(tx1, rect.bottom())).intersect(rect));
+        paint_labels(ui, &tp, bar, &above, bar_y - 18.0, 0.0, ticket);
+        paint_labels(ui, &tp, bar, &below, bar_y + 18.0, 15.0, ticket);
     }
-    if t.time_utc > 0 {
-        let local = t.time_utc + snap.config.timezone_offset_mins as i64 * 60;
-        let clock = format!("{:02}:{:02}", local.rem_euclid(86_400) / 3600, local.rem_euclid(3600) / 60);
-        let sep = if t.source_name.is_empty() { "" } else { " \u{b7} " };
-        let r = text(&foot, lr(x, ys[3]), Align2::LEFT_CENTER, &format!("{sep}{clock} \u{b7} "), small(), theme::TEXT_MUTED);
-        // Aurum's scalping cue: the age turns amber after two minutes, red when overheld.
-        let age_color = if overheld { theme::DOWN } else if position && held >= 120 { theme::WARNING } else { theme::TEXT_MUTED };
-        let r = text(&foot, lr(r.right(), ys[3]), Align2::LEFT_CENTER, &theme::fmt_age(held), small(), age_color);
-        x = r.right();
-    }
-    let mut rest = format!(" \u{b7} {}", if t.sl > Price::ZERO { format!("Stop {}", theme::fmt_level(t.sl.get())) } else { "No stop".into() });
-    if t.swap != 0.0 {
-        rest.push_str(&format!(" \u{b7} Swap {}", theme::fmt_signed_money(t.swap)));
-    }
-    text(&foot, lr(x, ys[3]), Align2::LEFT_CENTER, &rest, small(), theme::TEXT_MUTED);
 
     if row_resp.on_hover_text("Show this order on the chart").clicked() {
         ChartFocus::toggle(focus, ChartFocus::Order(ticket));
@@ -751,6 +1026,106 @@ mod tests {
         assert_eq!(kind_text("sell stop limit"), "Stop Limit");
         assert_eq!(kind_text("buy"), "Waiting");
         assert_eq!(side_title("sell stop limit", 0.1), "Sell Stop Limit 0.10");
+    }
+
+    fn close(a: Option<f64>, b: f64) -> bool {
+        a.is_some_and(|a| (a - b).abs() < 1e-9)
+    }
+
+    #[test]
+    fn the_track_runs_from_the_stop_to_the_target() {
+        // A buy 0.05 from 3,770.00, stop 3,763.20, target 3,775.20 (12.00 apart); bid 3,773.46.
+        let t = pos(1, "buy", 0.05, 3770.0, 3763.2, 3775.2);
+        let snap = snap_with(vec![t.clone()], vec![]);
+        let book = Book::new(&snap);
+        let k = track(&t, &row_figures(&book, &t));
+        assert!(close(k.stop, 0.0) && close(k.target, 1.0));
+        // Entry 6.80 of 12.00 = 0.5667; now 10.26 of 12.00 = 0.855.
+        assert!(close(Some(k.entry), 6.8 / 12.0));
+        assert!(close(k.now, 10.26 / 12.0));
+        assert!(k.gain);
+
+        // A losing buy: from 3,775.00, stop 3,765.00, target 3,785.00; now 8.46 of 20.00.
+        let l = pos(2, "buy", 0.05, 3775.0, 3765.0, 3785.0);
+        let k = track(&l, &row_figures(&book, &l));
+        assert!(close(Some(k.entry), 0.5) && close(k.now, 8.46 / 20.0));
+        assert!(!k.gain);
+    }
+
+    #[test]
+    fn a_sell_runs_the_same_way_and_a_missing_stop_leaves_room() {
+        // A sell 0.03 from 3,779.85, no stop, target 3,769.85; it closes at the ask 3,773.60.
+        // Entry to target is 10.00; the missing stop adds a quarter (2.50) at the left, so the
+        // track is 12.50: entry at 2.50 = 0.2, now at 2.50 + 6.25 = 0.7, target at 1.
+        let s = pos(1, "sell", 0.03, 3779.85, 0.0, 3769.85);
+        let snap = snap_with(vec![s.clone()], vec![]);
+        let book = Book::new(&snap);
+        let k = track(&s, &row_figures(&book, &s));
+        assert_eq!(k.stop, None);
+        assert!(close(Some(k.entry), 0.2) && close(k.now, 0.7) && close(k.target, 1.0));
+        assert!(k.gain);
+
+        // A sell whose stop locks a profit sits inside: entry 3,780.00 at the left, now 3,773.60
+        // at the right (6.40); stop 3,778.00 at 2/6.4, target 3,775.00 at 5/6.4.
+        let locked = pos(2, "sell", 0.10, 3780.0, 3778.0, 3775.0);
+        let k = track(&locked, &row_figures(&book, &locked));
+        assert!(close(Some(k.entry), 0.0) && close(k.now, 1.0));
+        assert!(close(k.stop, 2.0 / 6.4) && close(k.target, 5.0 / 6.4));
+    }
+
+    #[test]
+    fn a_pending_order_has_no_now_and_a_bare_one_sits_in_the_middle() {
+        let snap = snap_with(vec![], vec![]);
+        let book = Book::new(&snap);
+        // A buy limit at 3,760.00, stop 3,753.00, target 3,765.00: entry 7 of 12.
+        let o = pos(1, "buy limit", 0.05, 3760.0, 3753.0, 3765.0);
+        let k = track(&o, &row_figures(&book, &o));
+        assert_eq!(k.now, None);
+        assert!(close(k.stop, 0.0) && close(Some(k.entry), 7.0 / 12.0) && close(k.target, 1.0));
+        // No stop, no target, no price: the entry alone, in the middle.
+        let bare = pos(2, "sell limit", 0.05, 3790.0, 0.0, 0.0);
+        let k = track(&bare, &row_figures(&book, &bare));
+        assert_eq!((k.stop, k.now, k.target), (None, None, None));
+        assert!(close(Some(k.entry), 0.5));
+        // A position without a target: room at the right. Buy from 3,770.00, stop 3,765.00,
+        // bid 3,773.46: the span 8.46 gets 2.115 more, so now sits at 8.46 / 10.575 = 0.8.
+        let p = pos(3, "buy", 0.05, 3770.0, 3765.0, 0.0);
+        let k = track(&p, &row_figures(&book, &p));
+        assert_eq!(k.target, None);
+        assert!(close(k.stop, 0.0) && close(k.now, 0.8) && close(Some(k.entry), 5.0 / 10.575));
+    }
+
+    #[test]
+    fn the_row_columns_grow_with_the_dock_and_leave_the_track_room() {
+        // The narrowest dock (600), the 1,100 px window's (about 700), the default window's
+        // (about 1,120) and a wide one: the track keeps at least 120 px and grows the most.
+        let mut last = (0.0, 0.0, 0.0, 0.0);
+        for w in [600.0, 700.0, 1120.0, 1600.0] {
+            let (l, r, g) = row_columns(w);
+            let track = w - 28.0 - l - r - 2.0 * g;
+            assert!(track >= 120.0, "width {w}: the track is only {track} px");
+            assert!(l >= last.0 && r >= last.1 && g >= last.2 && track > last.3, "width {w}: a column shrank");
+            last = (l, r, g, track);
+        }
+        assert_eq!(row_columns(600.0), (160.0, 250.0, 18.0));
+        assert_eq!(row_columns(1600.0), (230.0, 330.0, 36.0));
+    }
+
+    #[test]
+    fn track_labels_stay_inside_and_apart() {
+        // Room for both: each centred on its tick, except where that would leave the track.
+        assert_eq!(label_lefts(&[(100.0, 60.0), (300.0, 60.0)], 400.0), Some(vec![70.0, 270.0]));
+        assert_eq!(label_lefts(&[(0.0, 80.0), (400.0, 80.0)], 400.0), Some(vec![0.0, 320.0]));
+        // Close ticks push the labels apart around their midpoint, 16 px between them.
+        let l = label_lefts(&[(190.0, 80.0), (210.0, 80.0)], 400.0).unwrap();
+        assert_eq!(l, vec![112.0, 208.0]);
+        // Close ticks at the right edge: the pair moves left so the right one stays inside.
+        let l = label_lefts(&[(390.0, 80.0), (400.0, 80.0)], 400.0).unwrap();
+        assert_eq!(l, vec![224.0, 320.0]);
+        // Too wide for the track: none.
+        assert_eq!(label_lefts(&[(50.0, 120.0), (150.0, 120.0)], 200.0), None);
+        assert_eq!(label_lefts(&[(50.0, 220.0)], 200.0), None);
+        assert_eq!(label_lefts(&[], 200.0), Some(vec![]));
     }
 
     #[test]
@@ -852,6 +1227,9 @@ mod tests {
                 assert!(out.head.contains_rect(*b), "width {w}: a bulk button leaves the header");
             }
             assert!(out.head.contains_rect(out.switch), "width {w}: the lock leaves the header");
+            for (_, c) in &out.close {
+                assert!(c.right() <= out.list.right() + 0.5 && c.left() >= out.list.left(), "width {w}: a row's Close leaves the dock");
+            }
             assert!(out.list.bottom() <= screen.bottom() + 0.5, "width {w}: the list runs {} px past the dock", out.list.bottom() - screen.bottom());
         }
     }

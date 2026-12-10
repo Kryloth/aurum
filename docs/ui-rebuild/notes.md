@@ -943,3 +943,33 @@ Left for Mulla (minor, from the final review and earlier "final pass" notes):
   (the fix pass had returned before that clean-up). No Harness test drives a disconnect mid-drag.
 - Left for Mulla (minor): at 1,100 px the toolbar's Sessions, News and Legend are reached by
   scrolling it sideways, and nothing hints that it scrolls.
+
+## UI polish (after the rebuild)
+
+Mulla likes the rebuilt look ("it has its own soul") and wants it polished one part at a time,
+every figure kept. Mockups live on the private design canvas "Aurum UI directions".
+
+### Orders dock: "Path" (Mulla's pick, option C)
+
+- Each row is a card in three blocks. Left: the side badge (with the kind for a pending order),
+  lots, the symbol pill for another symbol, OVERHELD; the P/L large with its share of equity;
+  source, time and age. Centre: a track from the stop to the target with ticks for the entry
+  (`Waits at` while pending) and now (the closing price and its side), the stretch between them
+  green when winning and red when losing, and the levels with what they make under the bar;
+  "No stop" in amber and "No target" muted at the ends that have none. Right: a small ledger (to
+  target, to stop, per $1 · spread, swap) with Stop to entry, +SL and Close/Cancel on one line
+  under it (Mulla: "make it so that the buttons are aligned horizontally below the information").
+- The header: count chips (open, waiting), the floating total chip tinted by its sign, the
+  closing lock just left of the bulk closes, and the three bulk closes with tinted borders.
+- Pure parts: `track` (each marker 0-1 from the losing end; the track spans every level the
+  order has, a missing stop or target leaves a quarter of the span as room), `label_lefts`
+  (labels centred on their ticks, kept inside, 16 px apart, `None` when they cannot fit, and then
+  the key words are dropped), `row_columns` (the three blocks grow with the dock's width between
+  floors and ceilings; Mulla asked for it to be responsive, not bunched).
+- Fixed slots: `ROW_H` 106 (was 92), so the default 260 px dock shows a little under two rows. A
+  track narrower than 420 px puts what a level makes under its price; that follows the width,
+  never the data.
+- Moved, not dropped: "Closes at" is the Now marker; the stop level is the Stop marker; the way
+  to the target ("67%") is the track's tooltip; the old "If stopped" / "If hit" figures sit by
+  the Stop and Target markers.
+- No order path changed: the buttons call the same engine functions with the same guards.
