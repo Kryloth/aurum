@@ -19,14 +19,17 @@ const PAD: f32 = 12.0;
 const GAP: f32 = 6.0;
 // The Outlook card's boxes, in lines.
 const HEADLINE_LINES: f32 = 2.0;
-const RANGE_BAR_H: f32 = 46.0;
+/// The range ladder with "8 / 10" beside it, and the swing figure with the lean dial.
+const LADDER_H: f32 = 112.0;
 const RANGE_LINES: f32 = 3.0;
-const SWING_LINES: f32 = 3.0;
+const SWING_ROW_H: f32 = 66.0;
 /// The badge's line and four for "Why: ..." with all three reasons.
 const LEAN_LINES: f32 = 5.0;
 const NEWS_NOTE_LINES: f32 = 2.0;
-/// The watch list's rows (design "Fixed slots in practice": 5) and each row's lines.
-const WATCH_ROWS: usize = 5;
+/// The watch list's rows (the design said 5; three since "B · Pictures", with "+N more" past
+/// that, because one or two releases is usual and five left the card mostly empty) and each
+/// row's lines.
+const WATCH_ROWS: usize = 3;
 const WATCH_ROW_LINES: f32 = 2.0;
 const FOOTER_LINES: f32 = 1.0;
 
@@ -34,16 +37,18 @@ const FOOTER_LINES: f32 = 1.0;
 pub const OUTLOOK_H: f32 = PAD * 2.0
     + HEADLINE_LINES * 20.0
     + GAP
-    + RANGE_BAR_H
+    + LADDER_H
     + RANGE_LINES * LINE
-    + 3.0 * (HEAD + GAP)
-    + SWING_LINES * LINE
-    + LEAN_LINES * LINE
+    + 2.0 * (GAP + 1.0 + GAP)
+    + SWING_ROW_H
+    + (LEAN_LINES - 1.0) * LINE
+    + GAP
+    + HEAD
     + NEWS_NOTE_LINES * LINE
     + WATCH_ROWS as f32 * WATCH_ROW_LINES * LINE
     + GAP
     + FOOTER_LINES * LINE;
-pub const FLOW_H: f32 = 132.0;
+pub const FLOW_H: f32 = 116.0;
 /// The Daily summary's slot; its cards grow inside it and it scrolls (design "Fixed slots in
 /// practice": expanding rows only inside a fixed outer slot, the digest named).
 pub const DIGEST_H: f32 = 620.0;
@@ -106,9 +111,9 @@ pub fn change_chip(d: &DayDigest) -> Option<(String, Color32)> {
 /// the Release desk to show.
 fn digest(ui: &mut egui::Ui, days: &[DayDigest], state: &mut CockpitState, span: &mut Option<ChartSpan>, now: i64, tz: i32) -> Option<Vec<i64>> {
     let rect = ui.max_rect();
-    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
+    edged(&ui.painter_at(rect), rect, theme::BORDER_POPOVER);
     let mut picked = None;
-    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(PAD)));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + Vec2::new(3.0 + PAD, PAD), rect.max - Vec2::new(PAD, PAD))));
     inner.shrink_clip_rect(rect);
     let ui = &mut inner;
     ui.label(egui::RichText::new("Daily summary").font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
@@ -119,13 +124,31 @@ fn digest(ui: &mut egui::Ui, days: &[DayDigest], state: &mut CockpitState, span:
         }
         let tzs = tz as i64 * 60;
         let today_start = (now + tzs).div_euclid(86_400) * 86_400 - tzs;
-        for d in days {
+        // Each day folds (Mulla's pick, "B · Pictures"): today open, the others folded, a choice
+        // kept for the session.
+        let fold_id = egui::Id::new("digest_folds");
+        let mut saved: std::collections::HashMap<String, bool> = ui.data(|m| m.get_temp(fold_id)).unwrap_or_default();
+        for (i, d) in days.iter().enumerate() {
+            let open = crate::ui::history::day_open(i, saved.get(&d.date).copied());
             let label = day_title(d, today_start);
             let day_span = ChartSpan { start: d.start_utc, end: d.start_utc + 86_400, label: label.clone(), live: d.is_today };
             let on = span.as_ref().is_some_and(|s| s.start == day_span.start && s.end == day_span.end);
             ui.horizontal(|ui| {
+                // The arrow and the day's name fold it; the chip shades the day on the chart.
+                // A painted arrow (the font has no arrow glyph): down when open, right when folded.
+                let (ar, arrow_resp) = ui.allocate_exact_size(Vec2::new(12.0, 18.0), Sense::click());
+                let c = ar.center();
+                let tri = if open {
+                    vec![c + Vec2::new(-4.0, -2.0), c + Vec2::new(4.0, -2.0), c + Vec2::new(0.0, 3.0)]
+                } else {
+                    vec![c + Vec2::new(-2.0, -4.0), c + Vec2::new(3.0, 0.0), c + Vec2::new(-2.0, 4.0)]
+                };
+                ui.painter().add(egui::Shape::convex_polygon(tri, theme::TEXT_SECONDARY, Stroke::NONE));
                 let title = ui.add(egui::Label::new(egui::RichText::new(&label).font(theme::font_semibold(theme::FONT_BODY)).color(theme::TEXT)).sense(Sense::click()));
-                let mut toggle = title.on_hover_text("Show this day on the chart").clicked();
+                if arrow_resp.clicked() | title.on_hover_text(if open { "Fold this day" } else { "Show this day's summary" }).clicked() {
+                    saved.insert(d.date.clone(), !open);
+                }
+                let mut toggle = false;
                 if let Some((text, color)) = change_chip(d) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let chip = egui::Button::new(egui::RichText::new(text).font(theme::font_numbers(theme::FONT_SMALL)).color(color))
@@ -137,6 +160,10 @@ fn digest(ui: &mut egui::Ui, days: &[DayDigest], state: &mut CockpitState, span:
                     *span = if on { None } else { Some(day_span.clone()) };
                 }
             });
+            if !open {
+                ui.separator();
+                continue;
+            }
             ui.label(egui::RichText::new(&d.summary).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
             if !d.key_releases.is_empty() {
                 ui.label(egui::RichText::new("Key news").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
@@ -188,6 +215,7 @@ fn digest(ui: &mut egui::Ui, days: &[DayDigest], state: &mut CockpitState, span:
             }
             ui.separator();
         }
+        ui.data_mut(|m| m.insert_temp(fold_id, saved));
         ui.label(
             egui::RichText::new("Headline history starts from when the app was first run, so older days show calendar news only.")
                 .size(theme::FONT_SMALL)
@@ -220,6 +248,23 @@ pub fn bar_pos(v: f64, low: f64, high: f64) -> f64 {
     ((v - min) / (max - min)).clamp(0.0, 1.0)
 }
 
+/// The lean dial's needle angle, in radians from the right: the lean score -1 (left, falling)
+/// through 0 (up, no clear direction) to +1 (right, rising), clamped.
+pub fn dial_angle(score: f64) -> f32 {
+    ((1.0 - score.clamp(-1.0, 1.0)) / 2.0 * std::f64::consts::PI) as f32
+}
+
+/// The typical swing as one figure: "~$8".
+pub fn swing_figure(typical: f64) -> String {
+    format!("~${typical:.0}")
+}
+
+/// Under the swing figure: the bigger swing, which happens about 1 in 5 times (its 80th
+/// percentile, as the old text says).
+pub fn swing_note(big: f64) -> String {
+    format!("swing \u{b7} ${big:.0} or more about 1 in 5 times")
+}
+
 /// The lean badge's colour.
 pub fn lean_color(lean: &str) -> Color32 {
     match lean {
@@ -246,61 +291,118 @@ fn para(ui: &egui::Ui, x: f32, y: f32, w: f32, lines: f32, line_h: f32, text: &s
     rect.bottom()
 }
 
-fn heading(ui: &egui::Ui, x: f32, y: f32, text: &str) -> f32 {
-    ui.painter().text(Pos2::new(x, y + HEAD / 2.0), Align2::LEFT_CENTER, text, theme::font_semibold(theme::FONT_SMALL), theme::TEXT);
-    y + HEAD
+/// A dark card with a colour edge, as the rest of the panel.
+fn edged(painter: &egui::Painter, rect: Rect, edge: Color32) {
+    painter.rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: theme::RADIUS_M, se: theme::RADIUS_M }, theme::BG_BASE);
+    painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, edge);
 }
 
-/// Draws the Outlook card; returns the releases a watch-list click asked for.
+/// A thin line across the card between its parts.
+fn hairline(ui: &egui::Ui, x: f32, y: f32, w: f32) -> f32 {
+    ui.painter().hline(x..=x + w, y + GAP, Stroke::new(1.0_f32, theme::BORDER));
+    y + GAP + 1.0 + GAP
+}
+
+/// The lean dial: a half ring, red on the falling side and green on the rising side past the
+/// outlook's own thresholds (±0.25), and a needle at the score.
+fn lean_dial(painter: &egui::Painter, c: Pos2, r: f32, score: f64) {
+    let at = |a: f32| Pos2::new(c.x + r * a.cos(), c.y - r * a.sin());
+    let arc = |from: f32, to: f32, color: Color32| {
+        let n = 24;
+        let pts: Vec<Pos2> = (0..=n).map(|i| at(from + (to - from) * i as f32 / n as f32)).collect();
+        painter.add(egui::Shape::line(pts, Stroke::new(6.0_f32, color)));
+    };
+    arc(std::f32::consts::PI, 0.0, theme::BG_RAISED);
+    arc(std::f32::consts::PI, dial_angle(-0.25), theme::DOWN);
+    arc(dial_angle(0.25), 0.0, theme::UP);
+    let a = dial_angle(score);
+    let tip = Pos2::new(c.x + 0.85 * r * a.cos(), c.y - 0.85 * r * a.sin());
+    painter.line_segment([c, tip], Stroke::new(2.5_f32, theme::TEXT));
+    painter.circle_filled(c, 3.0, theme::TEXT);
+}
+
+/// Draws the Outlook card ("B · Pictures", Mulla's pick, 2026-12-11); returns the releases a
+/// watch-list click asked for.
 fn outlook_card(ui: &mut egui::Ui, est: Option<&SwingEstimate>) -> Option<Vec<i64>> {
     let rect = ui.max_rect();
-    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
+    let painter = ui.painter_at(rect);
+    edged(&painter, rect, theme::GOLD);
     let Some(o) = est else {
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Not enough candle data yet.", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+        painter.text(rect.center(), Align2::CENTER_CENTER, "Not enough candle data yet.", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
         return None;
     };
-    let (x, w) = (rect.left() + PAD, rect.width() - 2.0 * PAD);
+    let (x, w) = (rect.left() + 3.0 + PAD, rect.width() - 3.0 - 2.0 * PAD);
     let small = theme::font(theme::FONT_SMALL);
+    let nums = theme::font_numbers(theme::FONT_SMALL);
     let mut y = rect.top() + PAD;
     y = para(ui, x, y, w, HEADLINE_LINES, 20.0, &o.headline, theme::font_semibold(theme::FONT_BODY), theme::TEXT, "headline") + GAP;
 
-    // The range bar (F5.3): the likely band, "now" above it, low and high under it.
-    let bar = Rect::from_min_size(Pos2::new(x, y + 18.0), Vec2::new(w, 8.0));
-    let at = |v: f64| bar.left() + bar.width() * bar_pos(v, o.likely_low, o.likely_high) as f32;
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(bar, CornerRadius::same(4), theme::BG_RAISED);
-    painter.rect_filled(Rect::from_x_y_ranges(at(o.likely_low)..=at(o.likely_high), bar.y_range()), CornerRadius::same(4), theme::EMA20.gamma_multiply(0.6));
-    let now_x = at(o.price);
-    painter.line_segment([Pos2::new(now_x, bar.top() - 4.0), Pos2::new(now_x, bar.bottom() + 4.0)], Stroke::new(2.0_f32, theme::GOLD));
-    let now_r = painter.text(Pos2::new(now_x, bar.top() - 6.0), Align2::CENTER_BOTTOM, &format!("now ${}", theme::fmt_price(o.price)), theme::font_numbers(theme::FONT_SMALL), theme::GOLD);
+    // The range as a ladder: the likely band on an upright bar, high and low beside their ends,
+    // now in gold on its place; "8 / 10" beside it (the band is the 10th to the 90th percentile).
+    let bar = Rect::from_min_size(Pos2::new(x, y + 6.0), Vec2::new(14.0, LADDER_H - 12.0));
+    let yv = |v: f64| bar.bottom() - bar.height() * bar_pos(v, o.likely_low, o.likely_high) as f32;
+    painter.rect_filled(bar, CornerRadius::same(7), theme::BG_RAISED);
+    painter.rect_filled(Rect::from_x_y_ranges(bar.x_range(), yv(o.likely_high)..=yv(o.likely_low)), CornerRadius::same(7), theme::EMA20.gamma_multiply(0.75));
+    let (hy, ly) = (yv(o.likely_high), yv(o.likely_low));
+    let ny = yv(o.price);
+    painter.line_segment([Pos2::new(bar.left() - 4.0, ny), Pos2::new(bar.right() + 4.0, ny)], Stroke::new(2.0_f32, theme::GOLD));
+    let lx = bar.right() + 10.0;
+    let label = |yy: f32, key: &str, v: f64, color: Color32| {
+        let r = painter.text(Pos2::new(lx, yy), Align2::LEFT_CENTER, format!("{key} "), small.clone(), theme::TEXT_MUTED);
+        painter.text(Pos2::new(r.right(), yy), Align2::LEFT_CENTER, format!("${}", theme::fmt_price(v)), nums.clone(), color)
+    };
+    label(hy, "High", o.likely_high, theme::TEXT);
+    label(ly, "Low", o.likely_low, theme::TEXT);
+    // Now keeps clear of the high and low labels.
+    let now_y = ny.clamp(hy + 15.0, ly - 15.0);
+    let now_r = label(now_y, "now", o.price, theme::GOLD);
     ui.interact(now_r, ui.id().with("outlook_now"), Sense::hover()).on_hover_text("Price now");
-    let nums = theme::font_numbers(theme::FONT_SMALL);
-    painter.text(Pos2::new(at(o.likely_low), bar.bottom() + 4.0), Align2::LEFT_TOP, &format!("${}", theme::fmt_price(o.likely_low)), nums.clone(), theme::TEXT_SECONDARY);
-    painter.text(Pos2::new(at(o.likely_high), bar.bottom() + 4.0), Align2::RIGHT_TOP, &format!("${}", theme::fmt_price(o.likely_high)), nums, theme::TEXT_SECONDARY);
-    y += RANGE_BAR_H;
+    let rc = Pos2::new(rect.right() - PAD - 44.0, bar.center().y);
+    painter.text(rc - Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, "8 / 10", theme::font_numbers(theme::FONT_PRICE - 2.0), theme::EMA20);
+    painter.text(rc + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, "times right", theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
+    painter.text(rc + Vec2::new(0.0, 25.0), Align2::CENTER_CENTER, "last 60 days", theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
+    y += LADDER_H;
+    y = para(ui, x, y, w, RANGE_LINES, LINE, &o.explain_range, small.clone(), theme::TEXT_SECONDARY, "range");
+    y = hairline(ui, x, y, w);
 
-    y = para(ui, x, y, w, RANGE_LINES, LINE, &o.explain_range, small.clone(), theme::TEXT_SECONDARY, "range") + GAP;
-    y = heading(ui, x, y, "How much will it move?");
-    y = para(ui, x, y, w, SWING_LINES, LINE, &o.explain_swing, small.clone(), theme::TEXT_SECONDARY, "swing") + GAP;
-    y = heading(ui, x, y, "Which way?");
-    // The lean badge, then "Why: ..." beside it on the first line.
-    let badge_w = 120.0;
-    let badge = Rect::from_min_size(Pos2::new(x, y + 1.0), Vec2::new(badge_w, LINE - 2.0));
-    widgets::pill_in(&painter, badge, &o.lean.to_uppercase(), lean_color(&o.lean), theme::BG_RAISED);
+    // How much it may move, as one figure, and which way, as a dial.
+    painter.text(Pos2::new(x, y + 8.0), Align2::LEFT_CENTER, "How much will it move?", theme::font_semibold(theme::FONT_SMALL), theme::GOLD);
+    let fr = painter.text(Pos2::new(x, y + 32.0), Align2::LEFT_CENTER, swing_figure(o.typical_swing), theme::font_numbers(theme::FONT_PRICE - 4.0), theme::TEXT);
+    let note = painter.text(Pos2::new(x, y + 52.0), Align2::LEFT_CENTER, swing_note(o.big_swing), theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
+    ui.interact(fr.union(note), ui.id().with("outlook_swing"), Sense::hover()).on_hover_text(&o.explain_swing);
+    let dc = Pos2::new(rect.right() - PAD - 44.0, y + 40.0);
+    lean_dial(&painter, dc, 34.0, o.bias_score);
+    painter.text(Pos2::new(dc.x, y + 54.0), Align2::CENTER_CENTER, o.lean.to_uppercase(), theme::font_semibold(theme::FONT_SMALL - 1.0), lean_color(&o.lean));
+    ui.interact(Rect::from_center_size(dc - Vec2::new(0.0, 12.0), Vec2::new(80.0, 50.0)), ui.id().with("outlook_dial"), Sense::hover())
+        .on_hover_text("Which way: the needle leans by the recent trend and today's headlines.");
+    y += SWING_ROW_H;
     let why = why_text(&o.explain_lean);
-    y = para(ui, x, y + LINE, w, LEAN_LINES - 1.0, LINE, &why, small.clone(), theme::TEXT_SECONDARY, "lean") + GAP;
-    y = heading(ui, x, y, "Scheduled news");
+    y = para(ui, x, y, w, LEAN_LINES - 1.0, LINE, &why, small.clone(), theme::TEXT_SECONDARY, "lean");
+    y = hairline(ui, x, y, w);
+
+    // Scheduled news, as before.
+    painter.text(Pos2::new(x, y + HEAD / 2.0), Align2::LEFT_CENTER, "Scheduled news", theme::font_semibold(theme::FONT_SMALL), theme::GOLD);
+    y += HEAD;
     y = para(ui, x, y, w, NEWS_NOTE_LINES, LINE, &o.events_note, small.clone(), theme::TEXT_SECONDARY, "news_note");
     let mut picked = None;
-    for (i, wr) in o.watch.iter().take(WATCH_ROWS).enumerate() {
+    // More releases than rows: all but the last row, then "+N more" with every one on hover.
+    let (shown, more) = if o.watch.len() > WATCH_ROWS { (WATCH_ROWS - 1, o.watch.len() - (WATCH_ROWS - 1)) } else { (o.watch.len(), 0) };
+    if more > 0 {
+        let yy = y + shown as f32 * WATCH_ROW_LINES * LINE + LINE / 2.0;
+        let r = painter.text(Pos2::new(x, yy), Align2::LEFT_CENTER, format!("+{more} more releases"), small.clone(), theme::TEXT_MUTED);
+        let all: Vec<String> = o.watch.iter().map(|w| format!("{}  {}", w.time_local, w.text)).collect();
+        ui.interact(r, ui.id().with("watch_more"), Sense::hover()).on_hover_text(all.join("\n"));
+    }
+    for (i, wr) in o.watch.iter().take(shown).enumerate() {
         let row = Rect::from_min_size(Pos2::new(x, y + i as f32 * WATCH_ROW_LINES * LINE), Vec2::new(w, WATCH_ROW_LINES * LINE));
         let resp = ui.interact(row, ui.id().with(("watch", wr.time_utc)), Sense::click());
         if resp.hovered() {
-            painter.rect_filled(row, CornerRadius::same(theme::RADIUS_S), theme::BG_RAISED);
+            painter.rect_filled(row, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
         }
         let chip = Rect::from_min_size(Pos2::new(x, row.top() + 1.0), Vec2::new(44.0, LINE - 2.0));
         let chip_color = if wr.importance >= 3 { theme::NEWS_BIG } else { theme::GOLD };
-        widgets::pill_in(&painter, chip, &wr.time_local, chip_color, theme::BG_BASE);
+        painter.rect_stroke(chip, CornerRadius::same(8), Stroke::new(1.0_f32, chip_color), StrokeKind::Inside);
+        painter.text(chip.center(), Align2::CENTER_CENTER, &wr.time_local, theme::font_numbers(theme::FONT_SMALL - 1.0), chip_color);
         para(ui, x + 50.0, row.top(), w - 50.0, WATCH_ROW_LINES, LINE, &wr.text, small.clone(), theme::TEXT_SECONDARY, &format!("watch{i}"));
         if resp.on_hover_text("Show this release in the Release desk").clicked() && !wr.value_ids.is_empty() {
             picked = Some(wr.value_ids.clone());
@@ -312,32 +414,67 @@ fn outlook_card(ui: &mut egui::Ui, est: Option<&SwingEstimate>) -> Option<Vec<i6
     picked
 }
 
+/// Market flow and crowd as two split bars (buying against selling, the crowd long against
+/// short) and a line of the rest, as the top strip draws them.
 fn flow_card(ui: &mut egui::Ui, snap: &LiveSnapshot) {
     let rect = ui.max_rect();
-    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
     let painter = ui.painter_at(rect);
-    let x = rect.left() + PAD;
+    edged(&painter, rect, theme::EMA20);
+    let x = rect.left() + 3.0 + PAD;
+    let right = rect.right() - PAD;
     painter.text(Pos2::new(x, rect.top() + 18.0), Align2::LEFT_CENTER, "Market flow and crowd", theme::font_semibold(theme::FONT_SMALL), theme::TEXT);
     let ph = theme::PLACEHOLDER.to_string();
     let flow = snap.flow.as_ref();
     let crowd = snap.retail.as_ref();
-    let tone = |buy: f64| if buy >= 56.0 { theme::UP } else if buy <= 44.0 { theme::DOWN } else { theme::TEXT };
-    let cells: [(&str, String, Color32, &str); 6] = [
-        ("Buying, last 5 min", flow.map_or(ph.clone(), |f| format!("{:.0}%", f.buy_pct)), flow.map_or(theme::TEXT_MUTED, |f| tone(f.buy_pct)), "Share of price ticks that went up in the last 5 minutes."),
-        ("Activity", flow.and_then(|f| f.activity).map_or(ph.clone(), |a| format!("{a:.1}\u{d7} usual")), theme::TEXT, "Ticks per minute against the usual rate."),
-        ("Moved, 5 min", flow.map_or(ph.clone(), |f| theme::fmt_signed(f.moved)), flow.map_or(theme::TEXT_MUTED, |f| if f.moved >= 0.0 { theme::UP } else { theme::DOWN }), "How far the price moved in the last 5 minutes."),
-        ("Crowd long", crowd.map_or(ph.clone(), |c| format!("{:.0}%", c.long_pct)), theme::UP, "Share of retail traders buying gold."),
-        ("Crowd short", crowd.map_or(ph.clone(), |c| format!("{:.0}%", c.short_pct)), theme::DOWN, "Share of retail traders selling gold."),
-        ("Crowd source", crowd.map_or(ph, |c| c.source.clone()), theme::TEXT_SECONDARY, "Where the crowd figures come from."),
-    ];
-    let cell_w = (rect.width() - 2.0 * PAD) / 3.0;
-    for (i, (label, value, color, tip)) in cells.into_iter().enumerate() {
-        let (col, row) = (i % 3, i / 3);
-        let r = Rect::from_min_size(Pos2::new(x + col as f32 * cell_w, rect.top() + 38.0 + row as f32 * 44.0), Vec2::new(cell_w - 4.0, 40.0));
-        painter.text(Pos2::new(r.left(), r.top() + 4.0), Align2::LEFT_TOP, label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
-        painter.text(Pos2::new(r.left(), r.bottom() - 4.0), Align2::LEFT_BOTTOM, &value, theme::font_numbers(theme::FONT_SMALL), color);
-        ui.interact(r, ui.id().with(("flow", i)), Sense::hover()).on_hover_text(tip);
-    }
+    let nums = theme::font_numbers(theme::FONT_SMALL);
+    let split = |y: f32, left: String, right_text: String, left_pct: Option<f64>, id: &str, tip: &str| {
+        let l = painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, left, nums.clone(), theme::UP);
+        let r = painter.text(Pos2::new(right, y), Align2::RIGHT_CENTER, right_text, nums.clone(), theme::DOWN);
+        let bar = Rect::from_min_max(Pos2::new(x + 118.0, y - 3.0), Pos2::new(r.left().min(right - 80.0) - 10.0, y + 3.0));
+        painter.rect_filled(bar, CornerRadius::same(3), theme::BG_RAISED);
+        if let Some(p) = left_pct {
+            let split_x = bar.left() + bar.width() * (p / 100.0).clamp(0.0, 1.0) as f32;
+            painter.rect_filled(Rect::from_min_max(bar.min, Pos2::new(split_x, bar.bottom())), CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, theme::UP);
+            painter.rect_filled(Rect::from_min_max(Pos2::new(split_x, bar.top()), bar.max), CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, theme::DOWN);
+        }
+        ui.interact(l.union(r).union(bar), ui.id().with(("flow", id)), Sense::hover()).on_hover_text(tip);
+    };
+    split(
+        rect.top() + 42.0,
+        flow.map_or(ph.clone(), |f| format!("Buying {:.0}%", f.buy_pct)),
+        flow.map_or(ph.clone(), |f| format!("{:.0}% selling", 100.0 - f.buy_pct)),
+        flow.map(|f| f.buy_pct),
+        "buying",
+        "Share of price ticks that went up (buying) and down (selling) in the last 5 minutes.",
+    );
+    split(
+        rect.top() + 64.0,
+        crowd.map_or(ph.clone(), |c| format!("Crowd long {:.0}%", c.long_pct)),
+        crowd.map_or(ph.clone(), |c| format!("{:.0}% short", c.short_pct)),
+        crowd.map(|c| c.long_pct),
+        "crowd",
+        "Share of retail traders buying (long) and selling (short) gold.",
+    );
+    // Activity, the 5-minute move and the crowd's source on one line.
+    let y = rect.top() + 90.0;
+    let small = theme::font(theme::FONT_SMALL - 1.0);
+    let pair = |xx: f32, align: Align2, key: &str, value: String, color: Color32, id: &str, tip: &str| {
+        let g1 = painter.layout_no_wrap(format!("{key} "), small.clone(), theme::TEXT_MUTED);
+        let g2 = painter.layout_no_wrap(value, nums.clone(), color);
+        let total = g1.size().x + g2.size().x;
+        let left = match align {
+            Align2::RIGHT_CENTER => xx - total,
+            Align2::CENTER_CENTER => xx - total / 2.0,
+            _ => xx,
+        };
+        let r = Rect::from_min_size(Pos2::new(left, y - 8.0), Vec2::new(total, 16.0));
+        painter.galley(Pos2::new(left, y - g1.size().y / 2.0), g1.clone(), theme::TEXT_MUTED);
+        painter.galley(Pos2::new(left + g1.size().x, y - g2.size().y / 2.0), g2, color);
+        ui.interact(r, ui.id().with(("flow_line", id)), Sense::hover()).on_hover_text(tip);
+    };
+    pair(x, Align2::LEFT_CENTER, "Activity", flow.and_then(|f| f.activity).map_or(ph.clone(), |a| format!("{a:.1}\u{d7} usual")), theme::WARNING, "activity", "Ticks per minute against the usual rate.");
+    pair((x + right) / 2.0, Align2::CENTER_CENTER, "Moved 5 min", flow.map_or(ph.clone(), |f| theme::fmt_signed(f.moved)), flow.map_or(theme::TEXT_MUTED, |f| if f.moved >= 0.0 { theme::UP } else { theme::DOWN }), "moved", "How far the price moved in the last 5 minutes.");
+    pair(right, Align2::RIGHT_CENTER, "Source", crowd.map_or(ph, |c| c.source.clone()), theme::TEXT_SECONDARY, "source", "Where the crowd figures come from.");
 }
 
 #[cfg(test)]
@@ -374,6 +511,20 @@ mod tests {
         assert_eq!((horizon_label(1.0), horizon_label(4.0), horizon_label(12.0)), ("Next hour", "Next 4 hours", "Next 12 hours"));
     }
 
+    #[test]
+    fn the_dial_points_where_the_lean_score_is() {
+        // "B · Pictures" (Mulla's pick, 2026-12-11): the needle from left (-1) through up (0) to
+        // right (+1), as the outlook's lean score runs.
+        let pi = std::f32::consts::PI;
+        assert!((dial_angle(-1.0) - pi).abs() < 1e-6);
+        assert!((dial_angle(0.0) - pi / 2.0).abs() < 1e-6);
+        assert!(dial_angle(1.0).abs() < 1e-6);
+        assert_eq!(dial_angle(5.0), dial_angle(1.0), "clamped");
+        // The swing as one figure, and its bigger swing in words.
+        assert_eq!(swing_figure(7.6), "~$8");
+        assert_eq!(swing_note(12.3), "swing \u{b7} $12 or more about 1 in 5 times");
+    }
+
     /// Every Outlook text fits its box at the narrowest panel (360 px less the tab's margins),
     /// on the demo's three horizons.
     #[test]
@@ -387,7 +538,6 @@ mod tests {
             let checks: Vec<(&str, String, FontId, f32, f32)> = vec![
                 ("headline", o.headline.clone(), theme::font_semibold(theme::FONT_BODY), HEADLINE_LINES, 20.0),
                 ("range", o.explain_range.clone(), small.clone(), RANGE_LINES, LINE),
-                ("swing", o.explain_swing.clone(), small.clone(), SWING_LINES, LINE),
                 ("lean", why_text(&o.explain_lean), small.clone(), LEAN_LINES - 1.0, LINE),
                 ("news", o.events_note.clone(), small.clone(), NEWS_NOTE_LINES, LINE),
             ];
@@ -395,7 +545,6 @@ mod tests {
             let mut checks = checks;
             checks.extend([
                 ("headline, longest", "In 12 hours, gold will most likely be between $10,999.99 and $11,999.99.".to_string(), theme::font_semibold(theme::FONT_BODY), HEADLINE_LINES, 20.0),
-                ("swing, longest", "Along the way, expect the price to swing about $188 between its lowest and highest point. Bigger swings of $288 or more happen about 1 in 5 times.".to_string(), small.clone(), SWING_LINES, LINE),
                 ("lean, longest", why_text("Leaning no clear direction: the price trend over the last few days is falling, the last few hours are falling, today's headlines lean negative for gold. This is a weak hint, not a forecast; the range above is the more reliable part."), small.clone(), LEAN_LINES - 1.0, LINE),
                 ("range, longest", "This range was right about 8 out of 10 times in similar 12-hour periods over the last 60 days. 1 in 10 times the price ended higher, and 1 in 10 times lower.".to_string(), small.clone(), RANGE_LINES, LINE),
                 ("news, longest", "Scheduled news in this window can cause sudden jumps, so the range has been widened.".to_string(), small.clone(), NEWS_NOTE_LINES, LINE),

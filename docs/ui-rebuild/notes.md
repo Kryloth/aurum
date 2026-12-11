@@ -1245,3 +1245,18 @@ Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build i
   peak lock gold, loss limit and +SL red, cooldown and the alerts amber, news purple, the rest
   neutral. The pending note moved here. The curve card is 264 px again.
 - (Mulla) The lock sits above the Active Rules card, right under the curve.
+
+### Market tab: "B · Pictures" (Mulla's pick, 2026-12-11)
+
+- Outlook (gold edge): the range as an upright ladder with high, low and now in gold beside it
+  (now kept clear of the other two labels), "8 / 10 times right, last 60 days" beside it (the band
+  is the 10th to the 90th percentile, as its paragraph says); the swing as one figure, "~$8", with
+  "swing · $12 or more about 1 in 5 times" under it (the paragraph on hover) (`swing_figure`,
+  `swing_note`); the lean as a dial whose needle follows `bias_score` (-1 to +1, red and green
+  past the outlook's ±0.25) (`dial_angle`), the lean's words under it; hairlines between parts.
+- The watch list keeps three rows (was five): past three, two show and "+N more releases" lists
+  every one on hover. One or two is usual, and five left the card mostly empty.
+- Flow and crowd (blue edge): buying against selling and the crowd long against short as split
+  bars, then activity, the 5-minute move and the source on one line.
+- Daily summary: each day folds from a painted arrow or its name (today open, the rest folded,
+  kept for the session via `history::day_open`); its change chip still shades the day.
