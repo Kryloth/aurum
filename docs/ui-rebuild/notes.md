@@ -1196,3 +1196,19 @@ Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build i
 - The Today card is a dark card with a gold edge. `widgets::progress_bar` now draws its empty
   track in `BG_RAISED` (it was `BG_BASE`, the dark card's own colour); the Guard tab's bars use
   it too and read as before.
+
+### History tab: "C · Pictures" with folding days (Mulla's pick, 2026-12-11)
+
+- The nine tiles became one summary card in the same slot (`history.tiles`, now `SUMMARY_H`
+  196): "Net this period" and the net, the period's running P/L as a curve from its first trade
+  to its last with the zero line (`pnl_curve`), wins against losses as a split bar, and win rate,
+  best win, worst loss, avg win, avg loss and profit factor three to a row. The card's edge
+  follows the net's sign.
+- The scorecard has a gold edge, and each row draws its net as a bar between its label and its
+  figure: right of the middle when it made money, left when it lost, against the largest net of
+  the rows (`bar_fraction`). The bar is left out when the room is under 24 px.
+- The trades are dark rows with their side's colour as the edge, as the Orders dock.
+- Each day folds (Mulla: "i want the per day history be able to be folded so i can see better"):
+  a click on its header (a painted arrow, the day, its count and net) folds or opens it. The
+  newest day starts open and the earlier days folded; a choice is kept in egui's memory for the
+  session (`day_open`). No Harness test clicks a header yet; the choice logic is unit-tested.

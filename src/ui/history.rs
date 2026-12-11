@@ -14,8 +14,9 @@ use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind,
 use std::sync::Arc;
 
 pub const RANGE_H: f32 = 32.0;
-pub const TILE_H: f32 = 42.0;
-const TILES_PER_ROW: usize = 3;
+/// The summary card: the net and its curve, wins against losses, and six figures.
+pub const SUMMARY_H: f32 = 196.0;
+const CURVE_H: f32 = 56.0;
 pub const SCORECARD_H: f32 = 150.0;
 /// The list's fixed height; it scrolls inside.
 pub const LIST_H: f32 = 460.0;
@@ -42,8 +43,10 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, focu
     let ready = matches!(snap.history_status, HistoryStatus::Ready | HistoryStatus::Stale);
     let stats = snap.history_stats.as_ref().filter(|_| ready);
     let tiles = stat_tiles(stats.map(|s| &s.total), stats.and_then(|s| s.best), stats.and_then(|s| s.worst));
-    let rows = tiles.len().div_ceil(TILES_PER_ROW);
-    slot(ui, "history.tiles", Vec2::new(w, rows as f32 * TILE_H + (rows - 1) as f32 * 4.0), |ui| draw_tiles(ui, &tiles));
+    let (shown, total) = latest(&snap.history_trades);
+    // "C · Pictures" (Mulla's pick, 2026-12-11): the net with the period's curve, wins against
+    // losses, and the other six figures, in the slot the tiles had.
+    slot(ui, "history.tiles", Vec2::new(w, SUMMARY_H), |ui| summary(ui, &tiles, &pnl_curve(if ready { &shown } else { &[] })));
     slot(ui, "history.scorecard", Vec2::new(w, SCORECARD_H), |ui| scorecard(ui, stats));
     slot(ui, "history.list", Vec2::new(w, LIST_H), |ui| {
         if let Some(text) = status_text(snap.history_status, snap.history_trades.is_empty()) {
@@ -56,13 +59,21 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, focu
             if let Some(note) = stale_note(snap.history_status) {
                 ui.label(egui::RichText::new(note).size(theme::FONT_SMALL).color(theme::WARNING));
             }
-            let (shown, total) = latest(&snap.history_trades);
-            for group in day_groups(&shown, tz, now) {
-                day_header(ui, &group);
-                for t in &group.trades {
-                    trade_row(ui, t, tz, focus);
+            // Each day folds (Mulla, 2026-12-11); the newest starts open, a choice is remembered.
+            let id = egui::Id::new("history_folds");
+            let mut saved: std::collections::HashMap<i64, bool> = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            for (i, group) in day_groups(&shown, tz, now).into_iter().enumerate() {
+                let open = day_open(i, saved.get(&group.day).copied());
+                if day_header(ui, &group, open) {
+                    saved.insert(group.day, !open);
+                }
+                if open {
+                    for t in &group.trades {
+                        trade_row(ui, t, tz, focus);
+                    }
                 }
             }
+            ui.data_mut(|d| d.insert_temp(id, saved));
             if shown.len() < total {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(format!("Showing the latest {} of {}.", shown.len(), total)).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
@@ -99,8 +110,32 @@ pub fn latest(trades: &[ClosedTrade]) -> (Vec<&ClosedTrade>, usize) {
     (v, trades.len())
 }
 
+/// The period's running P/L, oldest trade first, from 0: what the curve draws. `trades` come
+/// newest first, as the list holds them.
+pub fn pnl_curve(trades: &[&ClosedTrade]) -> Vec<f64> {
+    let mut sum = 0.0;
+    let mut out = vec![0.0];
+    for t in trades.iter().rev() {
+        sum += t.net;
+        out.push((sum * 100.0_f64).round() / 100.0);
+    }
+    out
+}
+
+/// Whether day `index` (0 = the newest) shows its trades: as last chosen, else only the newest.
+pub fn day_open(index: usize, saved: Option<bool>) -> bool {
+    saved.unwrap_or(index == 0)
+}
+
+/// A scorecard row's bar: its net against the largest net of the rows, -1 to 1.
+pub fn bar_fraction(net: f64, max_abs: f64) -> f32 {
+    if max_abs <= 0.0 { 0.0 } else { (net / max_abs).clamp(-1.0, 1.0) as f32 }
+}
+
 /// One close day in the configured zone.
 pub struct DayGroup<'a> {
+    /// The local day number: the key a day's folding is remembered by.
+    pub day: i64,
     pub label: String,
     pub net: f64,
     pub trades: Vec<&'a ClosedTrade>,
@@ -132,7 +167,7 @@ pub fn day_groups<'a>(trades: &[&'a ClosedTrade], tz: i64, now: i64) -> Vec<DayG
                 g.net += t.net;
                 g.trades.push(t);
             }
-            _ => out.push((day, DayGroup { label: day_label(day, today), net: t.net, trades: vec![t] })),
+            _ => out.push((day, DayGroup { day, label: day_label(day, today), net: t.net, trades: vec![t] })),
         }
     }
     out.into_iter().map(|(_, g)| g).collect()
@@ -243,59 +278,136 @@ pub fn bucket_text(b: &BucketStats) -> String {
 // Drawing
 // ---------------------------------------------------------------------------------------------
 
-fn draw_tiles(ui: &mut egui::Ui, tiles: &[Tile]) {
+/// A dark card with a colour edge, as the rest of the panel.
+fn edged(painter: &egui::Painter, rect: Rect, edge: Color32, radius: u8) {
+    painter.rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: radius, se: radius }, theme::BG_BASE);
+    painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, edge);
+}
+
+/// The summary card: "Net this period" and the net, the running P/L as a curve, wins against
+/// losses as a split bar, then win rate, best win, worst loss, avg win, avg loss, profit factor.
+fn summary(ui: &mut egui::Ui, tiles: &[Tile], curve: &[f64]) {
     let rect = ui.max_rect();
-    let cell = (rect.width() - 8.0) / TILES_PER_ROW as f32;
-    for (i, t) in tiles.iter().enumerate() {
-        let (col, row) = (i % TILES_PER_ROW, i / TILES_PER_ROW);
-        let min = Pos2::new(rect.left() + col as f32 * (cell + 4.0), rect.top() + row as f32 * (TILE_H + 4.0));
-        let r = Rect::from_min_size(min, Vec2::new(cell, TILE_H));
-        let painter = ui.painter_at(r);
-        painter.rect_filled(r, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
-        painter.text(Pos2::new(r.left() + 8.0, r.top() + 5.0), Align2::LEFT_TOP, t.label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
-        painter.text(Pos2::new(r.left() + 8.0, r.bottom() - 5.0), Align2::LEFT_BOTTOM, &t.value, theme::font_numbers(theme::FONT_SMALL), t.color);
+    let painter = ui.painter_at(rect);
+    let net = &tiles[0];
+    let edge = if net.color == theme::UP || net.color == theme::DOWN { net.color } else { theme::BORDER_POPOVER };
+    edged(&painter, rect, edge, theme::RADIUS_M);
+    let (x0, x1) = (rect.left() + 3.0 + 12.0, rect.right() - 12.0);
+    let mut y = rect.top() + 10.0;
+    painter.text(Pos2::new(x0, y + 9.0), Align2::LEFT_CENTER, "Net this period", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+    painter.text(Pos2::new(x1, y + 9.0), Align2::RIGHT_CENTER, &net.value, theme::font_numbers(theme::FONT_TITLE + 3.0), net.color);
+    y += 24.0;
+
+    // The curve: the running P/L from the period's first trade to its last, with the zero line.
+    let area = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + CURVE_H));
+    if curve.len() >= 2 {
+        let (lo, hi) = curve.iter().fold((0.0_f64, 0.0_f64), |(l, h), v| (l.min(*v), h.max(*v)));
+        let span = (hi - lo).max(1e-9);
+        let py = |v: f64| area.bottom() - ((v - lo) / span) as f32 * area.height();
+        crate::ui::chart::overlays::draw::hdash(&painter, py(0.0), area.left(), area.right(), 3.0, 3.0, Stroke::new(1.0_f32, theme::BORDER));
+        let step = area.width() / (curve.len() - 1) as f32;
+        let points: Vec<Pos2> = curve.iter().enumerate().map(|(i, v)| Pos2::new(area.left() + i as f32 * step, py(*v))).collect();
+        let last = *curve.last().unwrap_or(&0.0);
+        painter.add(egui::Shape::line(points, Stroke::new(2.0_f32, if last >= 0.0 { theme::UP } else { theme::DOWN })));
+    } else {
+        painter.text(area.center(), Align2::CENTER_CENTER, "No closed trades to draw", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+    }
+    y += CURVE_H + 8.0;
+
+    // Wins against losses.
+    let (wins, losses) = (&tiles[1], &tiles[2]);
+    let lw = painter.text(Pos2::new(x0, y + 7.0), Align2::LEFT_CENTER, format!("{} wins", wins.value), theme::font_numbers(theme::FONT_SMALL), theme::UP);
+    let rw = painter.text(Pos2::new(x1, y + 7.0), Align2::RIGHT_CENTER, format!("{} losses", losses.value), theme::font_numbers(theme::FONT_SMALL), theme::DOWN);
+    let bar = Rect::from_min_max(Pos2::new(lw.right() + 8.0, y + 4.0), Pos2::new(rw.left() - 8.0, y + 10.0));
+    let (w, l) = (wins.value.parse::<f64>().unwrap_or(0.0), losses.value.parse::<f64>().unwrap_or(0.0));
+    painter.rect_filled(bar, CornerRadius::same(3), theme::BG_RAISED);
+    if w + l > 0.0 {
+        let split = bar.left() + bar.width() * (w / (w + l)) as f32;
+        painter.rect_filled(Rect::from_min_max(bar.min, Pos2::new(split, bar.bottom())), CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, theme::UP);
+        painter.rect_filled(Rect::from_min_max(Pos2::new(split, bar.top()), bar.max), CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, theme::DOWN);
+    }
+    y += 20.0;
+
+    // The other six, three to a row.
+    let cell = (x1 - x0) / 3.0;
+    for (i, t) in tiles[3..].iter().enumerate() {
+        let (col, row) = (i % 3, i / 3);
+        let at = Pos2::new(x0 + col as f32 * cell, y + row as f32 * 30.0);
+        painter.text(at, Align2::LEFT_TOP, t.label, theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
+        painter.text(at + Vec2::new(0.0, 13.0), Align2::LEFT_TOP, &t.value, theme::font_numbers(theme::FONT_SMALL), t.color);
         if let Some(tip) = t.tooltip {
-            ui.interact(r, ui.id().with(("history_tile", t.label)), Sense::hover()).on_hover_text(tip);
+            ui.interact(Rect::from_min_size(at, Vec2::new(cell, 28.0)), ui.id().with(("history_tile", t.label)), Sense::hover()).on_hover_text(tip);
         }
     }
 }
 
 fn scorecard(ui: &mut egui::Ui, stats: Option<&HistoryAnalytics>) {
     let rect = ui.max_rect();
-    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
     let painter = ui.painter_at(rect);
-    let x0 = rect.left() + 12.0;
+    edged(&painter, rect, theme::GOLD, theme::RADIUS_M);
+    let x0 = rect.left() + 3.0 + 12.0;
+    let right = rect.right() - 12.0;
     painter.text(Pos2::new(x0, rect.top() + 16.0), Align2::LEFT_CENTER, "Discipline and leak scorecard", theme::font_semibold(theme::FONT_SMALL), theme::GOLD);
     let Some(s) = stats else {
         painter.text(rect.center(), Align2::CENTER_CENTER, theme::PLACEHOLDER, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
         return;
     };
     let rows: Vec<&BucketStats> = s.by_hold.iter().chain([&s.with_m15, &s.counter_m15]).collect();
+    let max_abs = rows.iter().filter(|b| b.count > 0).map(|b| b.net.abs()).fold(0.0, f64::max);
     for (i, b) in rows.iter().enumerate() {
         // A gap between the hold buckets and the trend rows.
         let y = rect.top() + 38.0 + i as f32 * 20.0 + if i >= s.by_hold.len() { 6.0 } else { 0.0 };
-        painter.text(Pos2::new(x0, y), Align2::LEFT_CENTER, &b.label, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+        let l = painter.text(Pos2::new(x0, y), Align2::LEFT_CENTER, &b.label, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
         let color = if b.count == 0 { theme::TEXT_MUTED } else if b.net >= 0.0 { theme::UP } else { theme::DOWN };
-        painter.text(Pos2::new(rect.right() - 12.0, y), Align2::RIGHT_CENTER, &bucket_text(b), theme::font_numbers(theme::FONT_SMALL), color);
+        let r = painter.text(Pos2::new(right, y), Align2::RIGHT_CENTER, &bucket_text(b), theme::font_numbers(theme::FONT_SMALL), color);
+        // The row's net as a bar in the room between its label and its figure: right of the
+        // middle when it made money, left when it lost.
+        let (a, z) = (l.right() + 10.0, r.left() - 10.0);
+        if z - a >= 24.0 && b.count > 0 {
+            let track = Rect::from_min_max(Pos2::new(a, y - 3.0), Pos2::new(z, y + 3.0));
+            painter.rect_filled(track, CornerRadius::same(3), theme::BG_RAISED);
+            let mid = track.center().x;
+            let reach = bar_fraction(b.net, max_abs) * track.width() / 2.0;
+            let fill = if reach >= 0.0 { Rect::from_min_max(Pos2::new(mid, track.top()), Pos2::new(mid + reach, track.bottom())) } else { Rect::from_min_max(Pos2::new(mid + reach, track.top()), Pos2::new(mid, track.bottom())) };
+            painter.rect_filled(fill, CornerRadius::same(3), color);
+        }
     }
 }
 
-fn day_header(ui: &mut egui::Ui, g: &DayGroup) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), DAY_H), Sense::hover());
+/// A day's header: the fold arrow, "Today · 7" and the day's net; true when it was clicked.
+fn day_header(ui: &mut egui::Ui, g: &DayGroup, open: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), DAY_H), Sense::click());
     let painter = ui.painter_at(rect);
+    if resp.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
+    }
     let y = rect.center().y;
-    painter.text(Pos2::new(rect.left() + 4.0, y), Align2::LEFT_CENTER, &format!("{} \u{b7} {}", g.label, g.trades.len()), theme::font_semibold(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+    // A painted arrow: down when open, right when folded.
+    let c = Pos2::new(rect.left() + 9.0, y);
+    let pts = if open {
+        vec![c + Vec2::new(-4.0, -2.0), c + Vec2::new(4.0, -2.0), c + Vec2::new(0.0, 3.0)]
+    } else {
+        vec![c + Vec2::new(-2.0, -4.0), c + Vec2::new(3.0, 0.0), c + Vec2::new(-2.0, 4.0)]
+    };
+    painter.add(egui::Shape::convex_polygon(pts, theme::TEXT_SECONDARY, Stroke::NONE));
+    painter.text(Pos2::new(rect.left() + 20.0, y), Align2::LEFT_CENTER, &format!("{} \u{b7} {}", g.label, g.trades.len()), theme::font_semibold(theme::FONT_SMALL), theme::TEXT_SECONDARY);
     painter.text(Pos2::new(rect.right() - 4.0, y), Align2::RIGHT_CENTER, &theme::fmt_signed_money(g.net), theme::font_numbers(theme::FONT_SMALL), if g.net >= 0.0 { theme::UP } else { theme::DOWN });
+    resp.on_hover_text(if open { "Fold this day" } else { "Show this day's trades" }).clicked()
 }
 
 fn trade_row(ui: &mut egui::Ui, t: &ClosedTrade, tz: i64, focus: &mut Option<ChartFocus>) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
     let selected = *focus == Some(ChartFocus::Closed(t.position));
     let sell = t.side.starts_with("sell");
-    let bg = if selected { theme::BG_RAISED } else if resp.hovered() { theme::BG_CARD } else { theme::BG_BASE };
     let painter = ui.painter_at(rect);
-    painter.rect(rect, CornerRadius::same(theme::RADIUS_S), bg, Stroke::new(1.0_f32, if selected { theme::GOLD } else { theme::BORDER }), StrokeKind::Inside);
-    let (x0, right) = (rect.left() + 8.0, rect.right() - 8.0);
+    // A dark row with its side's colour as the edge, as the Orders dock's cards.
+    let bg = if selected { theme::BG_RAISED } else if resp.hovered() { theme::BG_CARD } else { theme::BG_BASE };
+    painter.rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: theme::RADIUS_S, se: theme::RADIUS_S }, bg);
+    painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, if sell { theme::DOWN } else { theme::UP });
+    if selected {
+        painter.rect_stroke(rect, CornerRadius::same(theme::RADIUS_S), Stroke::new(1.0_f32, theme::GOLD), StrokeKind::Inside);
+    }
+    let (x0, right) = (rect.left() + 3.0 + 7.0, rect.right() - 8.0);
     let (y1, y2) = (rect.top() + 14.0, rect.top() + 33.0);
     let (fg, pill_bg) = if sell { (theme::DOWN, theme::DOWN_BG) } else { (theme::UP, theme::UP_BG) };
     widgets::pill_in(&painter, Rect::from_min_size(Pos2::new(x0, y1 - 8.0), Vec2::new(36.0, 16.0)), if sell { "SELL" } else { "BUY" }, fg, pill_bg);
@@ -379,6 +491,31 @@ mod tests {
             vec![("Today".into(), 2, -1.5), ("Yesterday".into(), 1, 10.0), ("Tue, Dec 8".into(), 1, 1.0)]
         );
         assert_eq!(total, 4);
+    }
+
+    #[test]
+    fn the_curve_adds_the_trades_up_from_the_oldest() {
+        // Newest first, as the list holds them: +5 (newest), -3, +2 (oldest).
+        let (a, b, c) = (closed(1, 3000, 2.0), closed(2, 4000, -3.0), closed(3, 5000, 5.0));
+        let shown = vec![&c, &b, &a];
+        assert_eq!(pnl_curve(&shown), vec![0.0, 2.0, -1.0, 4.0]);
+        assert_eq!(pnl_curve(&[]), vec![0.0]);
+    }
+
+    #[test]
+    fn the_newest_day_starts_open_and_a_choice_sticks() {
+        // Mulla: "i want the per day history be able to be folded so i can see better".
+        assert!(day_open(0, None));
+        assert!(!day_open(1, None));
+        assert!(day_open(3, Some(true)));
+        assert!(!day_open(0, Some(false)));
+    }
+
+    #[test]
+    fn a_scorecard_bar_is_its_net_against_the_largest() {
+        assert_eq!(bar_fraction(20.0, 20.0), 1.0);
+        assert_eq!(bar_fraction(-5.0, 20.0), -0.25);
+        assert_eq!(bar_fraction(3.0, 0.0), 0.0);
     }
 
     #[test]
