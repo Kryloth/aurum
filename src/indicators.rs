@@ -42,13 +42,16 @@ pub struct SessionInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupVerdict {
-    BuyDip,
-    SellBounce,
     AlignedUp,
     AlignedDown,
     Chasing,
     Chop,
     DangerSession,
+    /// 15m up, 1m pulling back: described only. Replayed on Aurum's bars, the old "A+ Buy-Dip"
+    /// did worse than a random buy (docs/radar-research.md), so no side and no A+.
+    Pullback,
+    /// 15m down, 1m bouncing: the mirror of `Pullback` (was "A+ Sell-Bounce").
+    Bounce,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,6 +296,10 @@ pub fn suggested_lot_for_equity(equity: Option<f64>) -> f64 {
     (raw * 100.0).floor() / 100.0
 }
 
+/// The score of a `Pullback` or `Bounce`: a little over Chop (25), since the 15m does trend, but
+/// with no side, because the 1m counter-move showed no edge.
+const COUNTER_MOVE_SCORE: i32 = 30;
+
 pub fn build_setup_radar(
     m1: &[Candle],
     m5: &[Candle],
@@ -307,6 +314,7 @@ pub fn build_setup_radar(
     tz_offset_mins: i32,
     day_start_utc: i64,
     upcoming_high_mins: Option<i64>,
+    recent_high_mins: Option<i64>,
 ) -> SetupRadar {
     let r1 = analyze_tf("M1", m1, live_bid);
     let r5 = analyze_tf("M5", m5, live_bid);
@@ -340,9 +348,21 @@ pub fn build_setup_radar(
             cautions.push(format!("Wide spread (${sp:.3}) — fills will eat your scalp."));
         }
     }
+    // News: from 15 minutes before a big USD release to 30 minutes after it, when the swings
+    // are widest. A release under a minute old reads "just out" only, not also "in 0m".
+    let just_out = recent_high_mins == Some(0);
     if let Some(mins) = upcoming_high_mins {
-        if (0..=15).contains(&mins) {
+        if (0..=15).contains(&mins) && !(mins == 0 && just_out) {
             cautions.push(format!("High-impact USD news in {mins}m — expect violent spikes."));
+        }
+    }
+    if let Some(mins) = recent_high_mins {
+        if (0..=crate::calendar::AFTER_SHOCK_SECS / 60).contains(&mins) {
+            cautions.push(if mins == 0 {
+                "High-impact USD news just out — swings run hardest for 30m.".to_string()
+            } else {
+                format!("High-impact USD news {mins}m ago — swings run hardest for 30m.")
+            });
         }
     }
     if session.quality == SessionQuality::Danger {
@@ -392,32 +412,21 @@ pub fn build_setup_radar(
     } else {
         match (r15.as_ref(), r1.as_ref()) {
             (Some(t15), Some(t1)) => match (&t15.dir, &t1.dir) {
-                (TrendDir::Up, TrendDir::Down) => {
-                    let s = if rh1.as_ref().map(|x| x.dir == TrendDir::Up).unwrap_or(false) {
-                        92
-                    } else {
-                        84
-                    };
-                    (
-                        SetupVerdict::BuyDip,
-                        "A+ Setup: 1m Pullback in 15m Uptrend (Buy-Dip Zone)".to_string(),
-                        Some("buy".into()),
-                        s,
-                    )
-                }
-                (TrendDir::Down, TrendDir::Up) => {
-                    let s = if rh1.as_ref().map(|x| x.dir == TrendDir::Down).unwrap_or(false) {
-                        92
-                    } else {
-                        84
-                    };
-                    (
-                        SetupVerdict::SellBounce,
-                        "A+ Setup: 1m Bounce in 15m Downtrend (Sell-Bounce Zone)".to_string(),
-                        Some("sell".into()),
-                        s,
-                    )
-                }
+                // The 1m against the 15m. These were "A+" Buy-Dip / Sell-Bounce (92 with the H1
+                // agreeing, else 84); replayed on Aurum's own bars they did worse than a random
+                // entry on the same side (docs/radar-research.md), so they are described only.
+                (TrendDir::Up, TrendDir::Down) => (
+                    SetupVerdict::Pullback,
+                    "15m Up, 1m Pulling Back — No Edge, Wait".to_string(),
+                    None,
+                    COUNTER_MOVE_SCORE,
+                ),
+                (TrendDir::Down, TrendDir::Up) => (
+                    SetupVerdict::Bounce,
+                    "15m Down, 1m Bouncing — No Edge, Wait".to_string(),
+                    None,
+                    COUNTER_MOVE_SCORE,
+                ),
                 (TrendDir::Up, TrendDir::Up) => {
                     if stretch_atr.unwrap_or(0.0) >= 1.5 {
                         (
@@ -525,6 +534,59 @@ mod tests {
         let r2 = analyze_tf("M1", &dn, None).unwrap();
         assert_eq!(r2.dir, TrendDir::Down);
         assert!(r2.ema20 < r2.ema50);
+    }
+
+    // Wednesday 2023-11-15 13:13 UTC: the London–NY overlap (Prime), so no session penalty.
+    const PRIME_NOW: i64 = 1_700_000_000 + 15 * 3600;
+
+    /// The radar for these 15m, 1m and H1 bars, with no spread, Caution session or news in the
+    /// way unless given.
+    fn radar_with(m15: &[Candle], m1: &[Candle], h1: &[Candle], upcoming: Option<i64>, recent: Option<i64>) -> SetupRadar {
+        let bid = m1.last().unwrap().close;
+        build_setup_radar(m1, m1, m15, h1, h1, Some(bid), Some(0.1), 1.0, Some(400.0), PRIME_NOW, 0, PRIME_NOW - 3600, upcoming, recent)
+    }
+
+    fn dir(r: &SetupRadar, tf: &str) -> TrendDir {
+        r.mtf.iter().find(|t| t.tf == tf).unwrap().dir.clone()
+    }
+
+    #[test]
+    fn a_1m_pullback_in_a_15m_uptrend_is_described_not_favoured() {
+        let up = synthetic_candles(3700.0, 1.0, 60);
+        let down = synthetic_candles(3800.0, -1.0, 60);
+        let r = radar_with(&up, &down, &up, None, None);
+        assert_eq!((dir(&r, "M15"), dir(&r, "M1")), (TrendDir::Up, TrendDir::Down), "set-up");
+        assert_eq!(r.verdict, SetupVerdict::Pullback);
+        assert_eq!(r.headline, "15m Up, 1m Pulling Back — No Edge, Wait");
+        assert_eq!(r.favored_side, None);
+        assert!(r.quality_score <= 30, "score {}", r.quality_score);
+    }
+
+    #[test]
+    fn a_1m_bounce_in_a_15m_downtrend_is_described_not_favoured() {
+        let up = synthetic_candles(3700.0, 1.0, 60);
+        let down = synthetic_candles(3800.0, -1.0, 60);
+        let r = radar_with(&down, &up, &down, None, None);
+        assert_eq!((dir(&r, "M15"), dir(&r, "M1")), (TrendDir::Down, TrendDir::Up), "set-up");
+        assert_eq!(r.verdict, SetupVerdict::Bounce);
+        assert_eq!(r.headline, "15m Down, 1m Bouncing — No Edge, Wait");
+        assert_eq!(r.favored_side, None);
+        assert!(r.quality_score <= 30, "score {}", r.quality_score);
+    }
+
+    #[test]
+    fn news_caution_runs_from_15_minutes_before_to_30_after_a_release() {
+        let up = synthetic_candles(3700.0, 1.0, 60);
+        let news = |r: &SetupRadar| r.cautions.iter().filter(|c| c.contains("High-impact USD news")).cloned().collect::<Vec<_>>();
+        assert_eq!(news(&radar_with(&up, &up, &up, Some(10), None)), vec!["High-impact USD news in 10m — expect violent spikes.".to_string()]);
+        assert_eq!(news(&radar_with(&up, &up, &up, None, Some(0))), vec!["High-impact USD news just out — swings run hardest for 30m.".to_string()]);
+        assert_eq!(news(&radar_with(&up, &up, &up, None, Some(12))), vec!["High-impact USD news 12m ago — swings run hardest for 30m.".to_string()]);
+        assert_eq!(news(&radar_with(&up, &up, &up, None, Some(30))).len(), 1);
+        assert!(news(&radar_with(&up, &up, &up, None, Some(31))).is_empty());
+        assert!(news(&radar_with(&up, &up, &up, Some(16), None)).is_empty());
+        // One release can be both just out and the next one's neighbour: each line once.
+        assert_eq!(news(&radar_with(&up, &up, &up, Some(5), Some(3))).len(), 2);
+        assert_eq!(news(&radar_with(&up, &up, &up, Some(0), Some(0))), vec!["High-impact USD news just out — swings run hardest for 30m.".to_string()]);
     }
 
     #[test]

@@ -62,10 +62,8 @@ fn radar_card(ui: &mut egui::Ui, radar: Option<&SetupRadar>) -> f32 {
         return 0.0;
     };
     let (accent, bg) = match radar.verdict {
-        SetupVerdict::BuyDip => (theme::UP, theme::UP_BG),
-        SetupVerdict::SellBounce => (theme::DOWN, theme::DOWN_BG),
         SetupVerdict::AlignedUp | SetupVerdict::AlignedDown => (theme::EMA20, Color32::from_rgb(13, 28, 44)),
-        SetupVerdict::Chasing | SetupVerdict::Chop => (theme::WARNING, theme::WARNING_BG),
+        SetupVerdict::Chasing | SetupVerdict::Chop | SetupVerdict::Pullback | SetupVerdict::Bounce => (theme::WARNING, theme::WARNING_BG),
         SetupVerdict::DangerSession => (theme::DOWN, theme::DOWN_BG),
     };
     ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), bg, Stroke::new(1.0_f32, accent.gamma_multiply(0.55)), StrokeKind::Inside);

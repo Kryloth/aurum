@@ -943,3 +943,33 @@ Left for Mulla (minor, from the final review and earlier "final pass" notes):
   (the fix pass had returned before that clean-up). No Harness test drives a disconnect mid-drag.
 - Left for Mulla (minor): at 1,100 px the toolbar's Sessions, News and Legend are reached by
   scrolling it sideways, and nothing hints that it scrolls.
+
+## Radar: no side on the counter-move, news after-shock (fix/radar-caution)
+
+From `docs/radar-research.md` (2026-12-11): Mulla chose its proposals 2 and 4. The replay
+scripts are in `tools/radar-research/`.
+
+- The 1m-against-15m verdicts no longer favour a side. `SetupVerdict::BuyDip` and `SellBounce`
+  ("A+ Setup ...", 92 with the H1 agreeing, else 84) are gone. In their place are
+  `SetupVerdict::Pullback`, "15m Up, 1m Pulling Back — No Edge, Wait", and `Bounce`, "15m Down,
+  1m Bouncing — No Edge, Wait". Both score `COUNTER_MOVE_SCORE` 30 with no favoured side. Why:
+  replayed on Aurum's own bars, the old A+ calls did worse than random entries on the same side
+  on the same days (1m/15m BuyDip −0.64 ATR at 60 min, p .003). With no side, the ticket's
+  counter-trend warning stays quiet for them. The card tints them amber, as Chop.
+- The news caution now covers the after-shock. A new radar input, `recent_high_mins` (minutes
+  since the latest high-impact USD release, from `NewsBook::big_usd_since`), adds "High-impact
+  USD news Nm ago — swings run hardest for 30m." from the release until 30 minutes after it
+  (`calendar::AFTER_SHOCK_SECS`). It counts a release whether or not its actual figure has
+  arrived, because the upcoming list drops a release as soon as it does. The "in Nm" line before
+  the release is unchanged, except that a release under a minute old reads "just out" only.
+  Why: over 33 releases the 5m range ran 1.7x normal at and after the release, 1.4x at +15 min,
+  and back to normal by +30.
+- Unchanged: the Iron Guard's news block and its own `next_high_mins`; Aligned, Chasing, Chop
+  and Danger; the scores' Caution and spread penalties. The MCP radar passes no news in either
+  direction, as before; its description names the new verdicts, and they serialise as
+  `"pullback"` / `"bounce"`.
+- Tests: `indicators::tests` (both verdicts, the news window's edges at 0, 12, 30, 31 and 16
+  minutes, and both lines at once) and `calendar::tests::big_usd_since_...` (released or not,
+  the 30-minute edge, not USD, not big, the latest of two). All were watched failing first.
+- For the UI polish: the radar card has two new amber verdicts, and its cautions can now carry
+  an after-release news line.

@@ -49,7 +49,7 @@ pub fn run_stdio_mcp() {
                 "tools": [
                     {
                         "name": "get_setup_radar",
-                        "description": "Live MTF trend (1m/5m/15m/1h/4h), Setup Verdict (Buy-Dip / Sell-Bounce / Chasing / Chop), VWAP, ATR stretch, and WIB session quality.",
+                        "description": "Live MTF trend (1m/5m/15m/1h/4h), Setup Verdict (Aligned / Chasing / Chop, or Pullback / Bounce: the 1m against the 15m, described with no side), VWAP, ATR stretch, and WIB session quality.",
                         "inputSchema": { "type": "object", "properties": {} }
                     },
                     {
@@ -130,6 +130,7 @@ fn dispatch_tool(
                 now,
                 cfg.timezone_offset_mins,
                 day_start,
+                None,
                 None,
             );
             serde_json::to_value(radar).unwrap_or(Value::Null)
