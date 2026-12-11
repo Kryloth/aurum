@@ -1236,3 +1236,11 @@ Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build i
   on hover). The card is 384 px at any width. During a cooldown the status ring drains with the
   time left and shows it inside, "7m 00s left" (`ring_words`, `cooldown_fraction`; Mulla: "add a
   time for the cooldown active").
+- (Mulla: "The tile design looks shit, redo it", then "A, i think it's better to show the full
+  currently active rules / name the section Active Rules") The four plain tiles became their own
+  card, "Active Rules" (`guard.active`, between the curve and the lock): every rule in force as
+  an edged tile, two to a row, under "Frozen until the next trading day" (the thirteen frozen
+  limits, from the guard's `effective_rules`) and "Live, from the saved settings" (the four that
+  apply at once, from the saved config) (`active_rules`). Edges: target green, ceiling and the
+  peak lock gold, loss limit and +SL red, cooldown and the alerts amber, news purple, the rest
+  neutral. The pending note moved here. The curve card is 264 px again.

@@ -8,6 +8,7 @@ use crate::discipline::{GuardSnapshot, GuardStateKind};
 use crate::engine::{Engine, LiveSnapshot};
 use crate::model::{Dollars, Lots};
 use crate::ui::cockpit::CockpitState;
+use crate::ui::account::TILE_NEUTRAL;
 use crate::ui::theme;
 use crate::ui::widgets::{self, slot};
 use egui::{Align2, Color32, Pos2, RichText, Stroke, Vec2};
@@ -15,11 +16,13 @@ use std::sync::Arc;
 
 /// The title and up to three lines of the lock or cooldown reason, in full (as the old banner).
 pub const STATUS_H: f32 = 96.0;
-/// The curve card: the title, the curve, the separator, the gauges, the four tiles of the rules
-/// in force and the one-line pending note, at any panel width.
-pub const CURVE_H: f32 = 384.0;
-/// A tile of the rules in force.
-const ACTIVE_TILE_H: f32 = 34.0;
+/// The curve card: the title, the curve, the separator and the gauges, at any panel width (the
+/// rules in force moved to the Active Rules card).
+pub const CURVE_H: f32 = 264.0;
+/// A tile of the Active Rules card, and the card: its title, two headings, seven rows of today's
+/// rules and two of the live ones, the pending line and the padding.
+const RULE_TILE_H: f32 = 42.0;
+pub const ACTIVE_H: f32 = 22.0 + 2.0 * 22.0 + 9.0 * (RULE_TILE_H + 4.0) + 20.0 + 16.0;
 /// The lock button alone.
 pub const ACTIONS_H: f32 = 40.0;
 /// A rule's row, a group's header, and the card's fixed parts (title, padding, Save).
@@ -40,6 +43,7 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
     ui.spacing_mut().item_spacing.y = theme::SPACE_S;
     slot(ui, "guard.status", Vec2::new(w, STATUS_H), |ui| status_card(ui, snap.guard.as_ref()));
     slot(ui, "guard.curve", Vec2::new(w, CURVE_H), |ui| curve_card(ui, snap));
+    slot(ui, "guard.active", Vec2::new(w, ACTIVE_H), |ui| active_card(ui, snap));
     slot(ui, "guard.actions", Vec2::new(w, ACTIONS_H), |ui| actions_card(ui, engine, snap, state));
     slot(ui, "guard.rules", Vec2::new(w, rules_h(state.guard_rules_open)), |ui| rules_card(ui, engine, snap, state));
 }
@@ -138,15 +142,79 @@ fn status_card(ui: &mut egui::Ui, g: Option<&GuardSnapshot>) -> f32 {
     over
 }
 
-/// The rules in force today as four tiles: label and figure (Mulla's idea, 2026-12-11).
-pub fn active_tiles(g: &GuardSnapshot) -> [(&'static str, String); 4] {
-    let eff = &g.effective_rules;
-    [
-        ("Loss limit", format!("\u{2212}${:.0}", eff.daily_loss_limit)),
-        ("Give-back lock", format!("${:.0} \u{b7} arms at +${:.0}", eff.peak_giveback_limit, eff.peak_lock_arm_at)),
-        ("Per order", format!("{:.2} lot", eff.max_order_lots)),
-        ("Per batch", format!("{:.2} lot", eff.max_batch_lots)),
-    ]
+/// One rule in force as a tile: its name, its figure, and the colour of its edge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleTile {
+    pub label: &'static str,
+    pub value: String,
+    pub edge: Color32,
+}
+
+/// Every rule in force (Mulla, 2026-12-11, "Active Rules"): today's frozen limits from `frozen`,
+/// and the four that apply as soon as they are saved from `live`.
+pub fn active_rules(frozen: &DisciplineConfig, live: &DisciplineConfig) -> (Vec<RuleTile>, Vec<RuleTile>) {
+    let t = |label, value: String, edge| RuleTile { label, value, edge };
+    let n = TILE_NEUTRAL;
+    let on = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
+    let f = frozen;
+    let frozen_tiles = vec![
+        t("Daily profit target", format!("+${:.0}", f.daily_profit_target), theme::UP),
+        t("Hard daily ceiling", format!("+${:.0}", f.daily_profit_ceiling), theme::GOLD),
+        t("Peak lock arms at", format!("+${:.0}", f.peak_lock_arm_at), theme::GOLD),
+        t("Peak give-back lock", format!("${:.0}", f.peak_giveback_limit), theme::GOLD),
+        t("Daily loss limit", format!("\u{2212}${:.0}", f.daily_loss_limit), theme::DOWN),
+        t("Post-loss cooldown", if f.loss_cooldown_secs > 0 { theme::fmt_duration(f.loss_cooldown_secs) } else { "Off".into() }, theme::WARNING),
+        t("Max open positions", f.max_open_positions.to_string(), n),
+        t("Max total lots", format!("{:.2} lot", f.max_total_lots), n),
+        t("Max lots per order", format!("{:.2} lot", f.max_order_lots), n),
+        t("Max lots per batch", format!("{:.2} lot", f.max_batch_lots), n),
+        t("News block", if f.news_block_mins > 0 { format!("\u{b1}{} min", f.news_block_mins) } else { "Warn only".into() }, theme::NEWS_BIG),
+        t("Stop on every order", on(f.require_stop_loss), n),
+        t("Override phrase", on(f.allow_override), n),
+    ];
+    let l = live;
+    let live_tiles = vec![
+        t("Scalp overhold alert", if l.scalp_time_warn_secs > 0 { theme::fmt_duration(l.scalp_time_warn_secs) } else { "Off".into() }, theme::WARNING),
+        t("Counter-trend warning", on(l.warn_counter_trend), theme::WARNING),
+        t("Emergency stop, +SL", format!("${:.0}", l.default_emergency_sl), theme::DOWN),
+        t("Spread warning above", format!("${:.2}", l.max_spread_warn), n),
+    ];
+    (frozen_tiles, live_tiles)
+}
+
+/// The "Active Rules" card: today's frozen rules and the live ones, each as an edged tile, two
+/// to a row (the last of an odd group spans the row), under their headings.
+fn active_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
+    let frozen = snap.guard.as_ref().map(|g| g.effective_rules.clone()).unwrap_or_else(|| snap.config.discipline.clone());
+    let (today, live) = active_rules(&frozen, &snap.config.discipline);
+    let pending = snap.guard.as_ref().is_some_and(|g| g.has_pending_rule_changes);
+    edged_card(ui, theme::BORDER_POPOVER, 0.0, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(RichText::new("Active Rules").font(theme::font_semibold(theme::FONT_BODY)).color(theme::TEXT));
+        for (heading, color, tiles) in [("Frozen until the next trading day", theme::TEXT_MUTED, &today), ("Live, from the saved settings", theme::WARNING, &live)] {
+            ui.add_space(2.0);
+            ui.label(RichText::new(heading).size(theme::FONT_SMALL).color(color));
+            let rows = tiles.len().div_ceil(2);
+            let (grid, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), rows as f32 * (RULE_TILE_H + 4.0) - 4.0), egui::Sense::hover());
+            let p = ui.painter_at(grid);
+            let cell = (grid.width() - 4.0) / 2.0;
+            for (i, tile) in tiles.iter().enumerate() {
+                let (col, row) = (i % 2, i / 2);
+                let wide = i + 1 == tiles.len() && tiles.len() % 2 == 1;
+                let w = if wide { grid.width() } else { cell };
+                let r = egui::Rect::from_min_size(grid.min + Vec2::new(col as f32 * (cell + 4.0), row as f32 * (RULE_TILE_H + 4.0)), Vec2::new(w, RULE_TILE_H));
+                p.rect_filled(r, egui::CornerRadius { nw: 0, sw: 0, ne: theme::RADIUS_S, se: theme::RADIUS_S }, theme::BG_PANEL);
+                p.rect_filled(egui::Rect::from_min_size(r.min, Vec2::new(3.0, r.height())), egui::CornerRadius::ZERO, tile.edge);
+                p.text(r.left_top() + Vec2::new(10.0, 5.0), Align2::LEFT_TOP, tile.label, theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
+                p.text(r.left_bottom() + Vec2::new(10.0, -5.0), Align2::LEFT_BOTTOM, &tile.value, theme::font_numbers(theme::FONT_BODY), theme::TEXT);
+            }
+        }
+        // One line, so the card keeps no empty room for it; the whole sentence on hover.
+        if pending {
+            ui.add(egui::Label::new(RichText::new("[!] Saved rule edits start the next trading day.").size(theme::FONT_SMALL).color(theme::WARNING)).truncate())
+                .on_hover_text("Rule edits are saved and take effect the next trading day (they cannot loosen mid-session).");
+        }
+    })
 }
 
 fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
@@ -216,24 +284,7 @@ fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
             p.text(Pos2::new(cx, c.y + GAUGE_R + 13.0), Align2::CENTER_CENTER, label, theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
             p.text(Pos2::new(cx, c.y + GAUGE_R + 27.0), Align2::CENTER_CENTER, amount, theme::font_numbers(theme::FONT_SMALL), theme::TEXT_SECONDARY);
         }
-        // The rules in force today as four tiles under their heading (Mulla's idea).
-        ui.add_space(4.0);
-        ui.label(RichText::new("Active today, frozen until the next day").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
-        let (grid, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 2.0 * ACTIVE_TILE_H + 4.0), egui::Sense::hover());
-        let p = ui.painter_at(grid);
-        let cell = (grid.width() - 4.0) / 2.0;
-        for (i, (label, value)) in active_tiles(g).into_iter().enumerate() {
-            let (col, row) = (i % 2, i / 2);
-            let r = egui::Rect::from_min_size(grid.min + Vec2::new(col as f32 * (cell + 4.0), row as f32 * (ACTIVE_TILE_H + 4.0)), Vec2::new(cell, ACTIVE_TILE_H));
-            p.rect_filled(r, egui::CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
-            p.text(r.left_top() + Vec2::new(8.0, 4.0), Align2::LEFT_TOP, label, theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
-            p.text(r.left_bottom() + Vec2::new(8.0, -4.0), Align2::LEFT_BOTTOM, &value, theme::font_numbers(theme::FONT_SMALL), theme::TEXT);
-        }
-        if g.has_pending_rule_changes {
-            // One line, so the card keeps no empty room for it; the whole sentence on hover.
-            ui.add(egui::Label::new(RichText::new("[!] Saved rule edits start the next trading day.").size(theme::FONT_SMALL).color(theme::WARNING)).truncate())
-                .on_hover_text("Rule edits are saved and take effect the next trading day (they cannot loosen mid-session).");
-        }
+
     })
 }
 
@@ -431,23 +482,28 @@ mod tests {
     }
 
     #[test]
-    fn the_rules_in_force_read_as_four_tiles() {
-        // Mulla: "we could turn this text into a tile". The same figures as the old line.
-        let mut g = demo::snapshot(DemoState::Normal, 1_796_817_600).guard.unwrap();
-        g.effective_rules.daily_loss_limit = Dollars::new(100.0);
-        g.effective_rules.peak_giveback_limit = Dollars::new(60.0);
-        g.effective_rules.peak_lock_arm_at = Dollars::new(100.0);
-        g.effective_rules.max_order_lots = Lots::new(2.0);
-        g.effective_rules.max_batch_lots = Lots::new(5.0);
-        assert_eq!(
-            active_tiles(&g),
-            [
-                ("Loss limit", "\u{2212}$100".to_string()),
-                ("Give-back lock", "$60 \u{b7} arms at +$100".to_string()),
-                ("Per order", "2.00 lot".to_string()),
-                ("Per batch", "5.00 lot".to_string()),
-            ]
-        );
+    fn active_rules_show_every_rule_in_force() {
+        // Mulla: "it's better to show the full currently active rules / name the section Active
+        // Rules". Today's frozen limits, then the four that apply as soon as they are saved.
+        let d = DisciplineConfig::default();
+        let (frozen, live) = active_rules(&d, &d);
+        assert_eq!((frozen.len(), live.len()), (13, 4));
+        let get = |v: &[RuleTile], l: &str| v.iter().find(|t| t.label == l).map(|t| (t.value.clone(), t.edge)).unwrap();
+        assert_eq!(get(&frozen, "Daily profit target"), ("+$150".into(), theme::UP));
+        assert_eq!(get(&frozen, "Daily loss limit"), ("\u{2212}$100".into(), theme::DOWN));
+        assert_eq!(get(&frozen, "Peak give-back lock"), ("$60".into(), theme::GOLD));
+        assert_eq!(get(&frozen, "Post-loss cooldown").0, theme::fmt_duration(600));
+        assert_eq!(get(&frozen, "Max lots per order").0, "2.00 lot");
+        assert_eq!(get(&frozen, "News block").0, "Warn only");
+        assert_eq!((get(&frozen, "Stop on every order").0, get(&frozen, "Override phrase").0), ("Off".into(), "Off".into()));
+        assert_eq!(get(&live, "Emergency stop, +SL").0, "$35");
+        assert_eq!(get(&live, "Spread warning above").0, "$0.45");
+        assert_eq!(get(&live, "Counter-trend warning").0, "On");
+        // The frozen ones come from today's rules, the live ones from the saved settings.
+        let mut saved = d.clone();
+        (saved.daily_loss_limit, saved.max_spread_warn) = (Dollars::new(50.0), 0.6);
+        let (frozen, live) = active_rules(&d, &saved);
+        assert_eq!((get(&frozen, "Daily loss limit").0, get(&live, "Spread warning above").0), ("\u{2212}$100".into(), "$0.60".into()));
     }
 
     #[test]
@@ -492,6 +548,7 @@ mod tests {
                 let fits = [
                     ("status", slot(ui, "s", Vec2::new(w, STATUS_H), |ui| status_card(ui, snap.guard.as_ref()))),
                     ("curve", slot(ui, "c", Vec2::new(w, CURVE_H), |ui| curve_card(ui, &snap))),
+                    ("active", slot(ui, "x", Vec2::new(w, ACTIVE_H), |ui| active_card(ui, &snap))),
                     ("actions", slot(ui, "a", Vec2::new(w, ACTIONS_H), |ui| actions_card(ui, &engine, &snap, &mut state))),
                     ("rules", slot(ui, "r", Vec2::new(w, rules_h([true, true])), |ui| rules_card(ui, &engine, &snap, &mut state))),
                 ];
