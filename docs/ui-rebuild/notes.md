@@ -1377,3 +1377,23 @@ to manually input the value"). Picks: "Both B".
   cap; target $3 $5 $10 $20 $50; stop $10 $20 $35 $50 $100). Typing, a step or a chip turns its
   band on. The fit test now checks the right edge too, at 340 and 560 px.
 - `widgets::stat_cell` and the strip's `cell` are removed (no users left).
+
+## Orders dock: what is checked sits beside Close (2026-12-12)
+
+Mulla: the row was long, so checking an order meant looking left (profit, OVERHELD) and right
+(Close) every time. Picks: "Header 1" and right block "2", then "B" for Close, with the profit
+and Breakeven swapped.
+
+- Without a stop, a track no longer adds empty room at the losing end. It starts at the lower of
+  now and the entry: while losing, now is the left end and the entry sits along the bar; while
+  winning, the entry is the left end and now moves.
+- Rows are 74 to 86 px. At the left are the details (to target and to stop, per $1 and spread,
+  swap; who and when under them); the track stays in the middle. At the right, one column has
+  the side, lots and OVERHELD over the profit (one size larger, with its share of equity);
+  beside it, Breakeven over Add Stop; then a tall solid red Close (white words, brighter while
+  it asks to confirm, dashed while closing is locked). `row_columns` and `action_columns` set the
+  widths. Below a 900 px dock the details give their room to the track, and who and when move to
+  the profit's tooltip.
+- Header is 40 to 48 px (84 on two lines). The closing lock sits at the far right, with the bulk
+  closes just left of it. "3 open · 2 waiting" and the floating total sit large in the middle
+  after a hairline, centred while they clear the buttons. The old count chips are removed.
