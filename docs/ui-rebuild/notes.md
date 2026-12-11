@@ -1054,3 +1054,14 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   `effective_rules.loss_cooldown_secs`, clamped, so no Guard change was needed) and through each
   warning's five-second turn when there is more than one. While a bar shows, the line asks for a
   repaint every 250 ms.
+
+### Ticket steppers: the buttons say their real steps (Mulla, 2026-12-11)
+
+- "Make the increment button to reflect the actual incremented value": the stepper's buttons read
+  the amount they add or take off (`StepRule::button_label`): lots in the broker's volume step
+  ("−0.05 −0.01 +0.01 +0.05" at 0.01), dollars ("−$5 −$1 +$1 +$5"), counts ("+5"). Each button
+  is as wide as its label, in 11 px numbers.
+- The wider Lots row no longer had room for the Safe button, and it already ran 11 px past the
+  ticket at the narrowest panel (323 of 312 px). Safe now sits under "Lots" in the label column,
+  gold and clickable (`lots_label`); the label column is 64 px and the lots box 40 px.
+  `the_lots_row_fits_the_narrowest_ticket` pins the row at 312 px.

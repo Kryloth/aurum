@@ -382,6 +382,17 @@ impl StepRule {
         }
     }
 
+    /// A button's label: the amount it adds or takes off, "+0.01" lots, "\u{2212}$5".
+    pub fn button_label(&self, steps: i32) -> String {
+        let sign = if steps > 0 { '+' } else { theme::MINUS };
+        let amount = self.step * steps.unsigned_abs() as f64;
+        match self.unit {
+            StepUnit::Lots => format!("{sign}{:.*}", self.decimals(), amount),
+            StepUnit::Dollars => format!("{sign}${amount:.0}"),
+            StepUnit::Count => format!("{sign}{amount:.0}"),
+        }
+    }
+
     /// Tooltip for a button: the exact amount it adds or takes off.
     pub fn describe(&self, steps: i32) -> String {
         let verb = if steps > 0 { "Add" } else { "Take off" };
@@ -396,6 +407,8 @@ impl StepRule {
 
 /// The buttons a stepper shows, in order around the value.
 pub const STEPPER_STEPS: [i32; 4] = [-5, -1, 1, 5];
+/// The step buttons' figures, a size under the small text so "+0.05" fits a narrow row.
+const STEP_FONT: f32 = theme::FONT_SMALL - 1.0;
 
 /// `−5 −1 [value] +1 +5`; returns true when a button was pressed (the value may stay the same
 /// at a clamp; a TP/SL caller still turns its band on). Fixed size: buttons 30 px, the value
@@ -419,10 +432,12 @@ pub fn stepper(ui: &mut Ui, id_salt: &str, rule: &StepRule, value: &mut f64, val
                             theme::TEXT,
                         );
                     }
-                    let sign = if steps > 0 { '+' } else { theme::MINUS };
-                    let label = RichText::new(format!("{sign}{}", steps.abs())).font(theme::font_numbers(theme::FONT_SMALL));
+                    // The button says what it adds: "+0.01" lots, "+$5" (Mulla, 2026-12-11).
+                    let text = rule.button_label(steps);
+                    let font = theme::font_numbers(STEP_FONT);
+                    let w = (ui.painter().layout_no_wrap(text.clone(), font.clone(), theme::TEXT).size().x + 8.0).max(26.0);
                     let resp = ui
-                        .add_sized([30.0, theme::CONTROL_H], egui::Button::new(label))
+                        .add_sized([w, theme::CONTROL_H], egui::Button::new(RichText::new(text).font(font)))
                         .on_hover_text(rule.describe(steps));
                     if resp.clicked() {
                         pressed = Some(steps);
@@ -674,14 +689,28 @@ mod tests {
     }
 
     #[test]
+    fn each_step_button_says_what_it_adds() {
+        // Mulla: "make the increment button reflect the actual incremented value".
+        let lots = StepRule::lots(0.01, 0.01, 2.0);
+        let labels: Vec<String> = STEPPER_STEPS.iter().map(|s| lots.button_label(*s)).collect();
+        assert_eq!(labels, ["\u{2212}0.05", "\u{2212}0.01", "+0.01", "+0.05"]);
+        let usd = StepRule::dollars();
+        let labels: Vec<String> = STEPPER_STEPS.iter().map(|s| usd.button_label(*s)).collect();
+        assert_eq!(labels, ["\u{2212}$5", "\u{2212}$1", "+$1", "+$5"]);
+        assert_eq!(StepRule::count().button_label(5), "+5");
+        // A broker that steps in 0.1 lots says so.
+        assert_eq!(StepRule::lots(0.1, 0.1, 5.0).button_label(-5), "\u{2212}0.5");
+    }
+
+    #[test]
     fn stepper_buttons_change_the_value() {
         let mut h = Harness::new(Vec2::new(400.0, 100.0));
         let lots = StepRule::lots(0.01, 0.01, 2.0);
         let mut value = 0.05;
         h.click_after(|ui| {
             let row = ui.scope(|ui| stepper(ui, "lots", &lots, &mut value, 60.0)).response.rect;
-            // The +5 button is the last 30 px of the row.
-            Pos2::new(row.right() - 15.0, row.center().y)
+            // The +5 button ("+0.05") ends the row.
+            Pos2::new(row.right() - 10.0, row.center().y)
         });
         assert_eq!(value, 0.10);
     }

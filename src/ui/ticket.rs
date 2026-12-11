@@ -181,8 +181,11 @@ pub const TICKET_H: f32 = 404.0;
 /// The note line's fixed room: two lines.
 const NOTE_H: f32 = 32.0;
 const ROW_H: f32 = 30.0;
-/// The label column; with a stepper (176 px) and the Safe button a row fits the 380 px panel.
-const LABEL_W: f32 = 72.0;
+/// The label column ("Take profit" fits); with the Lots stepper and the Safe button a row fits
+/// the narrowest panel's ticket (`the_lots_row_fits_the_narrowest_ticket`).
+const LABEL_W: f32 = 64.0;
+/// The Lots value box ("0.05").
+const LOTS_VALUE_W: f32 = 40.0;
 
 /// Where the ticket's Go button was drawn (tests click it).
 pub struct TicketOutput {
@@ -259,16 +262,17 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
         let rule = StepRule::lots(step, min, cap);
         ui.horizontal(|ui| {
             ui.set_height(ROW_H);
-            field_label(ui, "Lots");
-            let mut lots = state.lots_str.trim().parse::<f64>().unwrap_or(rule.min);
-            if widgets::stepper(ui, "lots", &rule, &mut lots, 48.0) {
-                state.lots_str = rule.format(lots);
-            }
-            if let Some(radar) = snap.radar.as_ref() {
-                if ui.small_button(format!("Safe {:.2}", radar.suggested_lot)).on_hover_text("Auto-scaled to your current equity").clicked() {
+            // Safe sits under "Lots": the stepper's buttons say their real steps and need the room.
+            let safe = snap.radar.as_ref().map(|r| r.suggested_lot);
+            if lots_label(ui, safe) {
+                if let Some(s) = safe {
                     // Kept inside the broker's minimum and the guard's per-order cap, as a step is.
-                    state.lots_str = rule.format(rule.apply(radar.suggested_lot, 0));
+                    state.lots_str = rule.format(rule.apply(s, 0));
                 }
+            }
+            let mut lots = state.lots_str.trim().parse::<f64>().unwrap_or(rule.min);
+            if widgets::stepper(ui, "lots", &rule, &mut lots, LOTS_VALUE_W) {
+                state.lots_str = rule.format(lots);
             }
         });
 
@@ -361,6 +365,23 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
     // Two lines show; the whole text (a long bridge error ends with what to do) is on hover.
     note_ui.label(RichText::new(&text).size(theme::FONT_SMALL).color(color)).on_hover_text(&text);
     go_rect
+}
+
+/// The Lots label with the radar's safe size under it ("Safe 0.10", gold, clickable); true when
+/// it was clicked.
+fn lots_label(ui: &mut egui::Ui, safe: Option<f64>) -> bool {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ROW_H), Sense::hover());
+    let Some(lot) = safe else {
+        ui.painter().text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, "Lots", theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+        return false;
+    };
+    ui.painter().text(Pos2::new(rect.left(), rect.center().y - 7.0), Align2::LEFT_CENTER, "Lots", theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+    let r = ui.painter().text(Pos2::new(rect.left(), rect.center().y + 7.0), Align2::LEFT_CENTER, format!("Safe {lot:.2}"), theme::font_numbers(theme::FONT_SMALL - 1.0), theme::GOLD);
+    let resp = ui.interact(r.expand(2.0), ui.id().with("safe_lot"), Sense::click()).on_hover_text("Auto-scaled to your current equity");
+    if resp.hovered() {
+        ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0_f32, theme::GOLD));
+    }
+    resp.clicked()
 }
 
 fn field_label(ui: &mut egui::Ui, text: &str) {
@@ -514,6 +535,30 @@ mod tests {
         assert!(band_text(three.target.as_ref(), true, Level::Target, true, 3).ends_with("+$75.00 if all 3 hit"));
         assert_eq!(band_text(None, false, Level::Stop, true, 1), "Off · No stop loss on this order.");
         assert_eq!(band_text(None, true, Level::Target, true, 1), "-");
+    }
+
+    #[test]
+    fn the_lots_row_fits_the_narrowest_ticket() {
+        use crate::ui::test_support::Harness;
+        use crate::ui::widgets::StepRule;
+        // The narrowest right panel (360) holds a 340 px ticket, 312 inside its padding; the Lots
+        // row is the label column (Safe sits under "Lots") and the stepper, each button as wide as
+        // "+0.05".
+        let mut h = Harness::new(Vec2::new(400.0, 100.0));
+        let rule = StepRule::lots(0.01, 0.01, 2.0);
+        let mut value = 0.05;
+        let mut row = egui::Rect::NOTHING;
+        h.frame(|ui| {
+            row = ui
+                .horizontal(|ui| {
+                    ui.set_height(ROW_H);
+                    lots_label(ui, Some(0.10));
+                    widgets::stepper(ui, "lots", &rule, &mut value, LOTS_VALUE_W);
+                })
+                .response
+                .rect;
+        });
+        assert!(row.width() <= 340.0 - 2.0 * theme::CARD_PADDING as f32, "the Lots row is {} px", row.width());
     }
 
     #[test]
