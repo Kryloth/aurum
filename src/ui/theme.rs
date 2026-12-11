@@ -114,9 +114,8 @@ pub const PANEL_HEADER_H: f32 = 40.0;
 pub const CONTROL_H: f32 = 28.0;
 
 // Window layout (design "Layout and the fixed-slot rule").
-pub const TOP_STRIP_H: f32 = 56.0;
+pub const TOP_STRIP_H: f32 = 64.0;
 pub const TOOLBAR_H: f32 = 40.0;
-pub const ACCOUNT_STRIP_H: f32 = 52.0;
 pub const TAB_BAR_H: f32 = PANEL_HEADER_H;
 pub const DOCK_DEFAULT_H: f32 = 260.0;
 pub const DOCK_MIN_H: f32 = 160.0;

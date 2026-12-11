@@ -183,28 +183,39 @@ pub fn band_text(band: Option<&Band>, on: bool, level: Level, buy: bool, count: 
 // Drawing
 // ---------------------------------------------------------------------------------------------
 
-/// The ticket's fixed height.
-pub const TICKET_H: f32 = 424.0;
+/// The ticket's fixed height (the value boxes and quick amounts of Mulla's pick "B", 2026-12-12;
+/// the room came from the account strip moving to the top bar).
+pub const TICKET_H: f32 = 608.0;
 /// The note line's fixed room: two lines.
 const NOTE_H: f32 = 32.0;
 const ROW_H: f32 = 30.0;
-/// The label column ("Take profit" fits); with the Lots stepper and the Safe button a row fits
-/// the narrowest panel's ticket (`the_lots_row_fits_the_narrowest_ticket`).
+/// The label column of the Orders row.
 const LABEL_W: f32 = 64.0;
-/// The Lots value box ("0.05").
-const LOTS_VALUE_W: f32 = 40.0;
+/// A tile's heading line: its name, and Safe or the band's switch at the right.
+const HEAD_H: f32 = 20.0;
+/// The quick amounts' row.
+const CHIPS_H: f32 = 22.0;
+/// The room between the rows of a tile.
+const TILE_GAP: f32 = 6.0;
+/// Quick amounts (Mulla's pick "B"): lots, the target's and the stop's dollars.
+const LOT_CHIPS: [f64; 5] = [0.01, 0.02, 0.03, 0.05, 0.10];
+pub const TP_CHIPS: [f64; 5] = [3.0, 5.0, 10.0, 20.0, 50.0];
+pub const SL_CHIPS: [f64; 5] = [10.0, 20.0, 35.0, 50.0, 100.0];
+
+/// The lot chips the rule allows: none under the broker's minimum or over today's per-order cap.
+pub fn lot_chips(rule: &StepRule) -> Vec<f64> {
+    LOT_CHIPS.into_iter().filter(|v| *v >= rule.min - 1e-9 && *v <= rule.max + 1e-9).collect()
+}
 /// The Sell and Buy price tiles.
 const SIDE_H: f32 = 40.0;
 /// Inside a tile: the room after its edge and before its right side.
 const TILE_PAD: f32 = 6.0;
 /// The Orders row inside the Lots tile.
 const ORDERS_ROW_H: f32 = ROW_H;
-/// A row as it lays out inside a tile: its 28 px controls and egui's room around them.
-const TILE_ROW_H: f32 = 32.0;
-/// The Lots tile (Lots and Orders) and a band's tile (its row and its line).
-/// With "Any" on, the Orders row holds a stepper beside the Any button and lays out 36 px.
-const LOTS_TILE_H: f32 = TILE_ROW_H + 36.0 + 6.0;
-const BAND_TILE_H: f32 = TILE_ROW_H + 18.0 + 6.0;
+/// The Lots tile: heading, value box, quick amounts and the Orders row (36 px with "Any" on and
+/// its stepper). A band's tile: heading, value box, quick amounts and its line.
+const LOTS_TILE_H: f32 = 6.0 + HEAD_H + widgets::VALUE_BOX_H + CHIPS_H + 36.0 + 3.0 * TILE_GAP;
+const BAND_TILE_H: f32 = 6.0 + HEAD_H + widgets::VALUE_BOX_H + CHIPS_H + 18.0 + 3.0 * TILE_GAP;
 
 /// Where the ticket's Go button was drawn (tests click it).
 pub struct TicketOutput {
@@ -280,21 +291,22 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
         // Lots and Orders share a tile with a neutral edge.
         let rule = StepRule::lots(step, min, cap);
         let ((), over) = edged_tile(ui, LOTS_TILE_H, theme::BORDER_POPOVER, |ui| {
-        ui.horizontal(|ui| {
-            ui.set_height(ROW_H);
-            // Safe sits under "Lots": the stepper's buttons say their real steps and need the room.
-            let safe = snap.radar.as_ref().map(|r| r.suggested_lot);
-            if lots_label(ui, safe) {
-                if let Some(s) = safe {
-                    // Kept inside the broker's minimum and the guard's per-order cap, as a step is.
-                    state.lots_str = rule.format(rule.apply(s, 0));
-                }
+        // Heading: "Lots", and the radar's safe size at the right (gold, a click takes it).
+        let safe = snap.radar.as_ref().map(|r| r.suggested_lot);
+        if tile_head(ui, "Lots", theme::TEXT_SECONDARY, |ui| safe_lot(ui, safe)) {
+            if let Some(s) = safe {
+                // Kept inside the broker's minimum and the guard's per-order cap, as a step is.
+                state.lots_str = rule.plain(rule.apply(s, 0));
             }
-            let mut lots = state.lots_str.trim().parse::<f64>().unwrap_or(rule.min);
-            if widgets::stepper(ui, "lots", &rule, &mut lots, LOTS_VALUE_W) {
-                state.lots_str = rule.format(lots);
-            }
-        });
+        }
+        ui.add_space(TILE_GAP);
+        widgets::value_box(ui, "lots", &rule, &mut state.lots_str, "");
+        ui.add_space(TILE_GAP);
+        let current = state.lots_str.trim().parse::<f64>().ok();
+        if let Some(v) = widgets::amount_chips(ui, "lot_chips", &rule, &lot_chips(&rule), current, "") {
+            state.lots_str = rule.plain(v);
+        }
+        ui.add_space(TILE_GAP);
 
         // Orders: 1-5, or Any with its own stepper (1-20) in the same row; Any again goes back.
         ui.horizontal(|ui| {
@@ -409,23 +421,6 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
     (go_rect, overflow.max(note.bottom() - card_bottom))
 }
 
-/// The Lots label with the radar's safe size under it ("Safe 0.10", gold, clickable); true when
-/// it was clicked.
-fn lots_label(ui: &mut egui::Ui, safe: Option<f64>) -> bool {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ROW_H), Sense::hover());
-    let Some(lot) = safe else {
-        ui.painter().text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, "Lots", theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
-        return false;
-    };
-    ui.painter().text(Pos2::new(rect.left(), rect.center().y - 7.0), Align2::LEFT_CENTER, "Lots", theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
-    let r = ui.painter().text(Pos2::new(rect.left(), rect.center().y + 7.0), Align2::LEFT_CENTER, format!("Safe {lot:.2}"), theme::font_numbers(theme::FONT_SMALL - 1.0), theme::GOLD);
-    let resp = ui.interact(r.expand(2.0), ui.id().with("safe_lot"), Sense::click()).on_hover_text("Auto-scaled to your current equity");
-    if resp.hovered() {
-        ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0_f32, theme::GOLD));
-    }
-    resp.clicked()
-}
-
 fn field_label(ui: &mut egui::Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ROW_H), Sense::hover());
     ui.painter().text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
@@ -440,30 +435,37 @@ pub fn band_color(level: Level) -> Color32 {
 }
 
 fn band_row(ui: &mut egui::Ui, state: &mut CockpitState, level: Level, plan: Option<&TicketPlan>) {
-    let (name, tip) = match level {
-        Level::Target => ("Take profit", "Turn the target on or off."),
-        Level::Stop => ("Stop loss", "Turn the stop on. It starts at the profit amount."),
+    let (name, tip, chips) = match level {
+        Level::Target => ("Take profit", "Turn the target on or off.", &TP_CHIPS),
+        Level::Stop => ("Stop loss", "Turn the stop on. It starts at the profit amount.", &SL_CHIPS),
     };
     let on = state.band_on(level);
-    let color = if on { band_color(level) } else { theme::TEXT_MUTED };
-    ui.horizontal(|ui| {
-        ui.set_height(ROW_H);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ROW_H), Sense::hover());
-        ui.painter().text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, name, theme::font(theme::FONT_SMALL), if on { color } else { theme::TEXT_SECONDARY });
-        let mut value = state.amount_value(level);
-        // A step turns the band on (the stepper contract).
-        if widgets::stepper(ui, name, &StepRule::dollars(), &mut value, 48.0) {
-            state.set_amount_value(level, value);
-        }
-        // The band's switch, at the right of its row.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let mut switched = on;
-            widgets::switch(ui, &mut switched).on_hover_text(tip);
-            if switched != on {
-                state.set_band(level, switched);
-            }
-        });
+    let color = if on { band_color(level) } else { theme::TEXT_SECONDARY };
+    // Heading: the band's name, and its switch alone at the right of the line.
+    let mut switched = on;
+    tile_head(ui, name, color, |ui| {
+        widgets::switch(ui, &mut switched).on_hover_text(tip);
+        false
     });
+    if switched != on {
+        state.set_band(level, switched);
+    }
+    ui.add_space(TILE_GAP);
+    let rule = StepRule::dollars();
+    let text = match level {
+        Level::Target => &mut state.tp_str,
+        Level::Stop => &mut state.sl_str,
+    };
+    // Typing or a step turns the band on (the stepper contract).
+    if widgets::value_box(ui, name, &rule, text, "$") {
+        state.set_band(level, true);
+    }
+    ui.add_space(TILE_GAP);
+    let current = state.band_on(level).then(|| state.amount_value(level));
+    if let Some(v) = widgets::amount_chips(ui, &format!("{name} chips"), &rule, chips, current, "$") {
+        state.set_amount_value(level, v);
+    }
+    ui.add_space(TILE_GAP);
     let band = plan.and_then(|p| match level {
         Level::Target => p.target,
         Level::Stop => p.stop,
@@ -471,6 +473,31 @@ fn band_row(ui: &mut egui::Ui, state: &mut CockpitState, level: Level, plan: Opt
     // Its price, distance and "if hit".
     let text = band_text(band.as_ref(), state.band_on(level), level, state.side_buy, state.count);
     ui.label(RichText::new(text).font(theme::font_numbers(theme::FONT_SMALL)).color(if state.band_on(level) { band_color(level) } else { theme::TEXT_MUTED }));
+}
+
+/// A tile's heading line: `name` at the left, `right` at the right; returns what `right` returns.
+fn tile_head(ui: &mut egui::Ui, name: &str, color: Color32, right: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(Vec2::new(w, HEAD_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let r = right(ui);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.label(RichText::new(name).size(theme::FONT_SMALL + 1.0).color(color));
+        });
+        r
+    })
+    .inner
+}
+
+/// The radar's safe size ("Safe 0.03", gold, clickable); true when it was clicked.
+fn safe_lot(ui: &mut egui::Ui, safe: Option<f64>) -> bool {
+    let Some(lot) = safe else { return false };
+    let resp = ui
+        .add(egui::Label::new(RichText::new(format!("Safe {lot:.2}")).font(theme::font_numbers(theme::FONT_SMALL)).color(theme::GOLD)).sense(Sense::click()))
+        .on_hover_text("Auto-scaled to your current equity; click to use it");
+    if resp.hovered() {
+        ui.painter().hline(resp.rect.x_range(), resp.rect.bottom(), Stroke::new(1.0_f32, theme::GOLD));
+    }
+    resp.clicked()
 }
 
 /// Sell and Buy as two price tiles; the chosen side outlined in its colour on a light wash.
@@ -507,7 +534,8 @@ fn edged_tile<R>(ui: &mut egui::Ui, h: f32, edge: Color32, content: impl FnOnce(
     child.shrink_clip_rect(rect);
     child.spacing_mut().item_spacing.y = 0.0;
     let r = content(&mut child);
-    (r, child.min_rect().bottom() - inner.bottom())
+    let used = child.min_rect();
+    (r, (used.bottom() - inner.bottom()).max(used.right() - inner.right()))
 }
 
 fn lock_overlay(ui: &mut egui::Ui, engine: &Arc<Engine>, g: &crate::discipline::GuardSnapshot, state: &mut CockpitState) {
@@ -649,29 +677,12 @@ mod tests {
     }
 
     #[test]
-    fn the_lots_row_fits_the_narrowest_ticket() {
-        use crate::ui::test_support::Harness;
+    fn the_quick_amounts_stay_inside_the_rules() {
         use crate::ui::widgets::StepRule;
-        // The narrowest right panel (360) holds a 340 px ticket, 312 inside its padding; the Lots
-        // row is the label column (Safe sits under "Lots") and the stepper, each button as wide as
-        // "+0.05".
-        let mut h = Harness::new(Vec2::new(400.0, 100.0));
-        let rule = StepRule::lots(0.01, 0.01, 2.0);
-        let mut value = 0.05;
-        let mut row = egui::Rect::NOTHING;
-        h.frame(|ui| {
-            row = ui
-                .horizontal(|ui| {
-                    ui.set_height(ROW_H);
-                    lots_label(ui, Some(0.10));
-                    widgets::stepper(ui, "lots", &rule, &mut value, LOTS_VALUE_W);
-                })
-                .response
-                .rect;
-        });
-        // Inside its tile: the edge (3) and the tile's padding on both sides.
-        let room = 340.0 - 2.0 * theme::CARD_PADDING as f32 - 3.0 - 2.0 * TILE_PAD;
-        assert!(row.width() <= room, "the Lots row is {} px of {room}", row.width());
+        // A per-order cap of 0.05 leaves out 0.10; the broker's minimum leaves out what is under it.
+        assert_eq!(lot_chips(&StepRule::lots(0.01, 0.01, 0.05)), vec![0.01, 0.02, 0.03, 0.05]);
+        assert_eq!(lot_chips(&StepRule::lots(0.01, 0.02, 2.0)), vec![0.02, 0.03, 0.05, 0.10]);
+        assert_eq!((TP_CHIPS, SL_CHIPS), ([3.0, 5.0, 10.0, 20.0, 50.0], [10.0, 20.0, 35.0, 50.0, 100.0]));
     }
 
     #[test]
@@ -760,13 +771,16 @@ mod tests {
         for any in [false, true] {
             let mut state = CockpitState { ticket_armed: true, count_any: any, ..CockpitState::default() };
             let mut over = f32::MAX;
-            // The narrowest panel's ticket.
-            let mut h = Harness::new(Vec2::new(360.0, 700.0));
-            h.frame(|ui| {
-                ui.set_width(340.0);
-                over = render(ui, &engine, &snap, &mut state).overflow;
-            });
-            assert!(over <= 0.0, "Any {any}: a row runs {over} px past its room");
+            // The narrowest panel's ticket, and a wide one: nothing runs past its tile, down or
+            // to the right (the old TP switch sat on its "+$5" button).
+            for w in [340.0, 560.0] {
+                let mut h = Harness::new(Vec2::new(w + 20.0, 900.0));
+                h.frame(|ui| {
+                    ui.set_width(w);
+                    over = render(ui, &engine, &snap, &mut state).overflow;
+                });
+                assert!(over <= 0.0, "Any {any}, {w} px: a row runs {over} px past its room");
+            }
         }
     }
 

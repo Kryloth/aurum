@@ -1354,3 +1354,26 @@ Mulla's pick: "B".
   fired, winners and losers. Automatic locks (give-back, loss limit, ceiling) are rebuilt from
   the peak, today's result and the frozen limits on each snapshot (`live_reason`); a lock by hand
   keeps its words. Money in the guard's lines carries its sign (`signed`: "−$146.08").
+
+## Top bar and order ticket: both "B" (2026-12-12)
+
+Mulla asked for a roomier top bar with larger text, the account figures moved up into it, and a
+calmer order ticket ("the button is on top of a button", "my eye just slide around when i wanted
+to manually input the value"). Picks: "Both B".
+
+- Top strip, 56 to 64 px. Labels are 13 px and values 15 px (`TOP_LABEL`, `TOP_VALUE`), and
+  every market cell is wider. After a hairline sit the account's Balance, Equity, Free margin,
+  Today P/L and Open as plain columns (`account::top_cell`); Today P/L alone is an edged tile
+  with its percent beside it. Their cards open as before. The right panel's account strip is
+  gone, and its height went to the ticket.
+- The full strip needs `FULL_WIDTH` 2,440 px (Mulla's 2,560 shows everything). Narrower, items
+  fold into More in `HIDE_ORDER`, the market's first, then Open, Balance, the Outlook, Equity
+  and Free margin. Today P/L never hides, and it fits at the 1,100 px minimum. The first hairline
+  shows only when market items follow it.
+- Ticket, 424 to 608 px. Lots, Take profit and Stop loss each have a heading line (Safe, or the
+  band's own switch, at the right), a value box to type into with one step of − and + on its sides
+  (`widgets::value_box`; it keeps digits and one point and tidies onto the rule's grid when it
+  loses focus), and quick amounts as chips (lots 0.01-0.10 inside the broker's minimum and today's
+  cap; target $3 $5 $10 $20 $50; stop $10 $20 $35 $50 $100). Typing, a step or a chip turns its
+  band on. The fit test now checks the right edge too, at 340 and 560 px.
+- `widgets::stat_cell` and the strip's `cell` are removed (no users left).

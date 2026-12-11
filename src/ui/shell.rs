@@ -15,7 +15,7 @@
 use crate::config::UiState;
 use crate::engine::{Engine, LiveSnapshot};
 use crate::model::Dollars;
-use crate::ui::account::{self, ACCOUNT_POPOVERS};
+use crate::ui::account::ACCOUNT_POPOVERS;
 use crate::ui::chart::{self, ChartState, OrderPreview};
 use crate::ui::cockpit::{self, CockpitState, DeskTab};
 use crate::ui::release_desk::{self, DeskAction, DeskState};
@@ -171,7 +171,7 @@ impl Shell {
         let top = egui::TopBottomPanel::top("top_strip")
             .exact_height(theme::TOP_STRIP_H)
             .frame(Frame::new().fill(theme::BG_PANEL).inner_margin(Margin::symmetric(12, 0)))
-            .show(ctx, |ui| topbar::render_top_strip(ui, engine, &snap, &mut self.cockpit.tab, &mut self.chart.span, chrono::Utc::now().timestamp()));
+            .show(ctx, |ui| topbar::render_top_strip(ui, engine, &snap, &mut self.cockpit.tab, &mut self.dock_tab, &mut self.chart.span, chrono::Utc::now().timestamp()));
         SlotRegistry::record(ctx, "top", top.response.rect);
 
         let panel = egui::SidePanel::right("right_panel")
@@ -224,7 +224,6 @@ impl Shell {
     fn right_panel(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let w = ui.available_width();
-        slot(ui, "panel.account", Vec2::new(w, theme::ACCOUNT_STRIP_H), |ui| account::account_strip(ui, snap, &mut self.dock_tab));
         slot(ui, "panel.tabs", Vec2::new(w, theme::TAB_BAR_H), |ui| tab_bar(ui, &mut self.cockpit.tab));
         let body_h = ui.available_height();
         slot(ui, "panel.body", Vec2::new(w, body_h), |ui| {
@@ -563,7 +562,8 @@ mod tests {
         let engine = Engine::demo(snapshot(state, data), candles);
         let mut shell = Shell::new(UiState { tab: tab.id().into(), ..UiState::default() }, None);
         shell.dock_tab = dock_tab;
-        let mut h = Harness::new(Vec2::new(1520.0, 920.0));
+        // Mulla's window, where every item of the top strip shows.
+        let mut h = Harness::new(Vec2::new(2560.0, 1400.0));
         for _ in 0..4 {
             h.run(Vec::new(), |ctx| shell.show(ctx, &engine));
         }
@@ -585,8 +585,8 @@ mod tests {
         let expected_slots = [
             "top", "top.brand", "top.price", "top.24h", "top.today", "top.week", "top.divider1", "top.pressure",
             "top.traders", "top.divider2", "top.outlook", "top.countdown", "top.mcp", "top.guard",
-            "panel", "panel.account", "panel.tabs", "panel.body",
-            "panel.account.balance", "panel.account.equity", "panel.account.margin", "panel.account.today", "panel.account.open",
+            "top.divider3", "top.balance", "top.equity", "top.margin", "top.todaypl", "top.open",
+            "panel", "panel.tabs", "panel.body",
             "chart.toolbar", "chart.legend", "chart.plot", "dock", "dock.tabs", "dock.body",
         ];
         for tab in DeskTab::ALL {

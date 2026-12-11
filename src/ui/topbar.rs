@@ -1,8 +1,9 @@
-//! The top strip (56 px), market facts only (design "Top strip", parity B1.1-B1.11): brand and
-//! live dot | price | 24h | Today | Week | Spread | Pressure 5m | Traders | Outlook | next big
-//! report | MCP | Guard. Every item is a fixed slot; only its text and colour follow the data.
-//! Below 1500 px the items hide in a fixed order (Traders, Pressure, countdown, MCP, Week) into a
-//! "More" pop-over (`hidden_items`).
+//! The top strip (64 px; design "Top strip", parity B1.1-B1.11, and Mulla's pick "B",
+//! 2026-12-12): brand and live dot | price | 24h | Today | Week | Pressure 5m | Traders | Outlook
+//! | next big report || Balance | Equity | Free margin | Today P/L | Open | MCP | Guard. Every
+//! item is a fixed slot; only its text and colour follow the data. Below `FULL_WIDTH` the items
+//! hide in a fixed order (`HIDE_ORDER`, the market's first) into a "More" pop-over; Today P/L
+//! never hides (`hidden_items`).
 
 use crate::outlook::SwingEstimate;
 use crate::discipline::GuardStateKind;
@@ -10,7 +11,9 @@ use crate::engine::{Engine, LiveSnapshot};
 use crate::market::{mcp_connected, SpreadState, SpreadView};
 use crate::model::TickFlow;
 use crate::news::RetailSentiment;
+use crate::ui::account;
 use crate::ui::chart::ChartSpan;
+use crate::ui::shell::DockTab;
 use crate::ui::cockpit::DeskTab;
 use crate::ui::theme;
 use crate::ui::widgets::{self, slot};
@@ -26,29 +29,56 @@ pub enum Item {
     Countdown,
     Mcp,
     Week,
+    Open,
+    Balance,
+    Outlook,
+    Equity,
+    Margin,
 }
 
-const HIDE_ORDER: [Item; 5] = [Item::Traders, Item::Pressure, Item::Countdown, Item::Mcp, Item::Week];
+const HIDE_ORDER: [Item; 10] = [
+    Item::Traders,
+    Item::Pressure,
+    Item::Countdown,
+    Item::Mcp,
+    Item::Week,
+    Item::Open,
+    Item::Balance,
+    Item::Outlook,
+    Item::Equity,
+    Item::Margin,
+];
+
+/// The strip's text: labels and values a size up from the panel's (Mulla, 2026-12-12: "can be a
+/// bit bigger").
+pub const TOP_LABEL: f32 = theme::FONT_SMALL + 1.0;
+pub const TOP_VALUE: f32 = theme::FONT_BODY + 2.0;
 
 const GAP: f32 = 8.0;
 const BRAND_W: f32 = 112.0;
 /// The price, its last-tick arrow, and under them the ask and the spread (the spread has no
 /// cell of its own since Mulla's mix, 2026-12-11).
-const PRICE_W: f32 = 200.0;
-const CHANGE_W: f32 = 92.0;
-const TODAY_W: f32 = 92.0;
-const WEEK_W: f32 = 92.0;
-const PRESSURE_W: f32 = 136.0;
-const TRADERS_W: f32 = 128.0;
-const OUTLOOK_W: f32 = 132.0;
-const COUNTDOWN_W: f32 = 176.0;
-const MCP_W: f32 = 56.0;
-const GUARD_W: f32 = 156.0;
+const PRICE_W: f32 = 214.0;
+const CHANGE_W: f32 = 108.0;
+const TODAY_W: f32 = 108.0;
+const WEEK_W: f32 = 108.0;
+const PRESSURE_W: f32 = 168.0;
+const TRADERS_W: f32 = 156.0;
+const OUTLOOK_W: f32 = 196.0;
+const COUNTDOWN_W: f32 = 210.0;
+const MCP_W: f32 = 64.0;
+const GUARD_W: f32 = 168.0;
+/// The account's cells (moved up from the right panel, Mulla 2026-12-12).
+const BALANCE_W: f32 = 112.0;
+const EQUITY_W: f32 = 112.0;
+const MARGIN_W: f32 = 120.0;
+const TODAY_PL_W: f32 = 168.0;
+const OPEN_W: f32 = 120.0;
 /// The hairlines between the moves and the market, and between the market and what is ahead.
 const DIVIDER_W: f32 = 1.0;
 const MORE_W: f32 = 64.0;
-/// At or above this window width every item shows (design: "Below 1500 px wide, items hide").
-pub const FULL_WIDTH: f32 = 1500.0;
+/// At or above this window width every item shows; below it items hide (`hidden_items`).
+pub const FULL_WIDTH: f32 = 2440.0;
 /// The strip's inner margin, left and right (shell.rs).
 const STRIP_MARGIN: f32 = 24.0;
 
@@ -62,12 +92,17 @@ fn item_width(item: Item) -> f32 {
         Item::Countdown => COUNTDOWN_W,
         Item::Mcp => MCP_W,
         Item::Week => WEEK_W,
+        Item::Open => OPEN_W,
+        Item::Balance => BALANCE_W,
+        Item::Outlook => OUTLOOK_W,
+        Item::Equity => EQUITY_W,
+        Item::Margin => MARGIN_W,
     }
 }
 
 /// The window width every item needs: the items, the gaps between them and the strip's margins.
 fn full_width() -> f32 {
-    let fixed = [BRAND_W, PRICE_W, CHANGE_W, TODAY_W, OUTLOOK_W, GUARD_W, DIVIDER_W, DIVIDER_W];
+    let fixed = [BRAND_W, PRICE_W, CHANGE_W, TODAY_W, TODAY_PL_W, GUARD_W, DIVIDER_W, DIVIDER_W, DIVIDER_W];
     let all: f32 = fixed.iter().sum::<f32>() + HIDE_ORDER.iter().map(|i| item_width(*i)).sum::<f32>();
     all + GAP * (fixed.len() + HIDE_ORDER.len() - 1) as f32 + STRIP_MARGIN
 }
@@ -90,12 +125,14 @@ pub fn hidden_items(width: f32) -> Vec<Item> {
     hidden
 }
 
-/// Draws the strip. `span` is the chart's shaded span, which the Today and Week cells toggle.
+/// Draws the strip. `span` is the chart's shaded span, which the Today and Week cells toggle;
+/// `dock_tab` is for the Open card's link to the Orders dock.
 pub fn render_top_strip(
     ui: &mut egui::Ui,
     engine: &Arc<Engine>,
     snap: &LiveSnapshot,
     active_tab: &mut DeskTab,
+    dock_tab: &mut DockTab,
     span: &mut Option<ChartSpan>,
     now: i64,
 ) {
@@ -103,6 +140,7 @@ pub fn render_top_strip(
     let hidden = hidden_items(ui.ctx().screen_rect().width());
     let shown = |i: Item| !hidden.contains(&i);
     let tz = snap.config.timezone_offset_mins;
+    let view = account::account_view(snap);
     ui.spacing_mut().item_spacing.x = GAP;
     ui.horizontal(|ui| {
         slot(ui, "top.brand", Vec2::new(BRAND_W, h), |ui| brand(ui, snap.tick_live));
@@ -112,7 +150,10 @@ pub fn render_top_strip(
         if shown(Item::Week) {
             slot(ui, "top.week", Vec2::new(WEEK_W, h), |ui| period(ui, snap, span, Period::Week, now, tz));
         }
-        slot(ui, "top.divider1", Vec2::new(DIVIDER_W, h), divider);
+        // The first hairline only when market items follow it; else the account's stands alone.
+        if [Item::Pressure, Item::Traders, Item::Outlook, Item::Countdown].into_iter().any(shown) {
+            slot(ui, "top.divider1", Vec2::new(DIVIDER_W, h), divider);
+        }
         if shown(Item::Pressure) {
             slot(ui, "top.pressure", Vec2::new(PRESSURE_W, h), |ui| pressure_cell(ui, snap));
         }
@@ -123,7 +164,9 @@ pub fn render_top_strip(
         if shown(Item::Pressure) || shown(Item::Traders) {
             slot(ui, "top.divider2", Vec2::new(DIVIDER_W, h), divider);
         }
-        slot(ui, "top.outlook", Vec2::new(OUTLOOK_W, h), |ui| outlook_cell(ui, snap.outlook_4h.as_ref(), active_tab));
+        if shown(Item::Outlook) {
+            slot(ui, "top.outlook", Vec2::new(OUTLOOK_W, h), |ui| outlook_cell(ui, snap.outlook_4h.as_ref(), active_tab));
+        }
         if shown(Item::Countdown) {
             slot(ui, "top.countdown", Vec2::new(COUNTDOWN_W, h), |ui| countdown_cell(ui, snap, now));
         }
@@ -133,8 +176,24 @@ pub fn render_top_strip(
                 slot(ui, "top.mcp", Vec2::new(MCP_W, h), |ui| mcp_cell(ui, snap, now));
             }
             if !hidden.is_empty() {
-                slot(ui, "top.more", Vec2::new(MORE_W, h), |ui| more_cell(ui, snap, &hidden, span, now));
+                slot(ui, "top.more", Vec2::new(MORE_W, h), |ui| more_cell(ui, snap, &view, &hidden, span, active_tab, dock_tab, now));
             }
+            // The account, right to left: Open, Today P/L (never hides), Free margin, Equity,
+            // Balance, and a hairline before them.
+            if shown(Item::Open) {
+                slot(ui, "top.open", Vec2::new(OPEN_W, h), |ui| account::top_cell(ui, &view, 4, dock_tab));
+            }
+            slot(ui, "top.todaypl", Vec2::new(TODAY_PL_W, h), |ui| account::top_cell(ui, &view, 3, dock_tab));
+            if shown(Item::Margin) {
+                slot(ui, "top.margin", Vec2::new(MARGIN_W, h), |ui| account::top_cell(ui, &view, 2, dock_tab));
+            }
+            if shown(Item::Equity) {
+                slot(ui, "top.equity", Vec2::new(EQUITY_W, h), |ui| account::top_cell(ui, &view, 1, dock_tab));
+            }
+            if shown(Item::Balance) {
+                slot(ui, "top.balance", Vec2::new(BALANCE_W, h), |ui| account::top_cell(ui, &view, 0, dock_tab));
+            }
+            slot(ui, "top.divider3", Vec2::new(DIVIDER_W, h), divider);
         });
     });
 }
@@ -142,18 +201,6 @@ pub fn render_top_strip(
 // ---------------------------------------------------------------------------------------------
 // Cells
 // ---------------------------------------------------------------------------------------------
-
-/// A two-line cell (muted label over a value) that opens pop-over `popover` when clicked.
-fn cell(ui: &mut egui::Ui, label: &str, value: &str, color: Color32, popover: Option<&str>) -> egui::Response {
-    let size = ui.available_size();
-    let resp = widgets::stat_cell(ui, size, label, value, color);
-    if let Some(id) = popover {
-        if resp.clicked() {
-            widgets::toggle_popover(ui.ctx(), id);
-        }
-    }
-    resp
-}
 
 fn brand(ui: &mut egui::Ui, live: bool) {
     let rect = ui.max_rect();
@@ -181,13 +228,13 @@ fn price(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) {
         let id = egui::Id::new("top_price_dir");
         let (last, dir) = tick_dir(ui.data(|d| d.get_temp::<(f64, Option<bool>)>(id)), tick.bid);
         ui.data_mut(|d| d.insert_temp(id, (last, dir)));
-        let p = painter.text(Pos2::new(left, rect.top() + 21.0), Align2::LEFT_CENTER, format!("${}", theme::fmt_price(tick.bid)), theme::font_numbers(theme::FONT_PRICE), theme::TEXT);
+        let p = painter.text(Pos2::new(left, rect.top() + 24.0), Align2::LEFT_CENTER, format!("${}", theme::fmt_price(tick.bid)), theme::font_numbers(theme::FONT_PRICE + 2.0), theme::TEXT);
         ui.interact(p, ui.id().with("price"), egui::Sense::hover()).on_hover_text("Gold price in US dollars per ounce, from your MetaTrader 5 broker");
         if let Some(up) = dir {
             widgets::triangle(&painter, Pos2::new(p.right() + 9.0, p.center().y + 2.0), up, if up { theme::UP } else { theme::DOWN });
         }
         // The ask and the spread; the spread's state word after it; a click opens the spread card.
-        let y2 = rect.top() + 42.0;
+        let y2 = rect.top() + 48.0;
         match snap.spread {
             Some(s) => {
                 let r = painter.text(Pos2::new(left, y2), Align2::LEFT_CENTER, ask_line(tick.ask, s.ask - s.bid), theme::font_numbers(theme::FONT_SMALL), theme::TEXT_SECONDARY);
@@ -266,22 +313,22 @@ fn arrow_cell(ui: &mut egui::Ui, label: &str, value: &str, color: Color32, dir: 
         painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
     }
     let left = rect.left() + theme::SPACE_S;
-    painter.text(Pos2::new(left, rect.center().y - 1.0), Align2::LEFT_BOTTOM, label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
-    let vy = rect.center().y + 1.0;
+    painter.text(Pos2::new(left, rect.center().y - 1.0), Align2::LEFT_BOTTOM, label, theme::font(TOP_LABEL), theme::TEXT_MUTED);
+    let vy = rect.center().y + 2.0;
     let mut x = left;
     if let Some(up) = dir {
-        let g = painter.layout_no_wrap(value.to_string(), theme::font_numbers(theme::FONT_BODY), color);
+        let g = painter.layout_no_wrap(value.to_string(), theme::font_numbers(TOP_VALUE), color);
         widgets::triangle(&painter, Pos2::new(x + 4.0, vy + g.size().y / 2.0), up, color);
         x += 12.0;
     }
-    painter.text(Pos2::new(x, vy), Align2::LEFT_TOP, value, theme::font_numbers(theme::FONT_BODY), color);
+    painter.text(Pos2::new(x, vy), Align2::LEFT_TOP, value, theme::font_numbers(TOP_VALUE), color);
     resp
 }
 
 /// A hairline between groups of the strip.
 fn divider(ui: &mut egui::Ui) {
     let rect = ui.max_rect();
-    ui.painter().vline(rect.center().x, rect.center().y - 15.0..=rect.center().y + 15.0, Stroke::new(1.0_f32, theme::BORDER));
+    ui.painter().vline(rect.center().x, rect.center().y - 18.0..=rect.center().y + 18.0, Stroke::new(1.0_f32, theme::BORDER));
 }
 
 fn sign_color(v: Option<f64>) -> Color32 {
@@ -414,7 +461,7 @@ pub fn traders_read(long_pct: f64) -> &'static str {
 /// green on the left and red on the right.
 fn split_bar(ui: &egui::Ui, rect: Rect, left: &str, left_pct: f64, right: &str) {
     let painter = ui.painter_at(rect);
-    let small = theme::font_numbers(theme::FONT_SMALL);
+    let small = theme::font_numbers(TOP_LABEL);
     let numbers_y = rect.center().y + 3.0;
     painter.text(Pos2::new(rect.left(), numbers_y), Align2::LEFT_CENTER, left, small.clone(), theme::UP);
     painter.text(Pos2::new(rect.right(), numbers_y), Align2::RIGHT_CENTER, right, small, theme::DOWN);
@@ -427,16 +474,16 @@ fn split_bar(ui: &egui::Ui, rect: Rect, left: &str, left_pct: f64, right: &str) 
 
 fn pressure_cell(ui: &mut egui::Ui, snap: &LiveSnapshot) {
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
-    let inner = rect.shrink2(Vec2::new(theme::SPACE_S, 8.0));
+    let inner = rect.shrink2(Vec2::new(theme::SPACE_S, 10.0));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
     }
     let Some(flow) = snap.flow.as_ref().filter(|f| f.up + f.down > 0) else {
-        ui.painter().text(inner.left_top(), Align2::LEFT_TOP, "Pressure 5m", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
-        ui.painter().text(inner.left_bottom(), Align2::LEFT_BOTTOM, theme::PLACEHOLDER, theme::font(theme::FONT_BODY), theme::TEXT_MUTED);
+        ui.painter().text(inner.left_top(), Align2::LEFT_TOP, "Pressure 5m", theme::font(TOP_LABEL), theme::TEXT_MUTED);
+        ui.painter().text(inner.left_bottom(), Align2::LEFT_BOTTOM, theme::PLACEHOLDER, theme::font(TOP_VALUE), theme::TEXT_MUTED);
         return;
     };
-    let label = ui.painter().text(inner.left_top(), Align2::LEFT_TOP, "Pressure 5m", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+    let label = ui.painter().text(inner.left_top(), Align2::LEFT_TOP, "Pressure 5m", theme::font(TOP_LABEL), theme::TEXT_MUTED);
     if let Some(a) = flow.activity {
         // The pace pill: busy in amber, quiet in grey (B1.9a).
         let (word, color) = match pace(a) {
@@ -444,7 +491,7 @@ fn pressure_cell(ui: &mut egui::Ui, snap: &LiveSnapshot) {
             Pace::Normal => ("normal", theme::TEXT_SECONDARY),
             Pace::Quiet => ("quiet", theme::TEXT_MUTED),
         };
-        ui.painter().text(Pos2::new(label.right() + 6.0, label.top()), Align2::LEFT_TOP, format!("{word} {a:.1}×"), theme::font_semibold(theme::FONT_SMALL), color);
+        ui.painter().text(Pos2::new(label.right() + 6.0, label.top()), Align2::LEFT_TOP, format!("{word} {a:.1}×"), theme::font_semibold(TOP_LABEL), color);
     }
     let buy = flow.buy_pct;
     split_bar(ui, inner, &format!("Buy {buy:.0}%"), buy, &format!("{:.0}% Sell", 100.0 - buy));
@@ -471,13 +518,13 @@ fn pressure_card(ui: &mut egui::Ui, flow: &TickFlow) {
 
 fn traders_cell(ui: &mut egui::Ui, snap: &LiveSnapshot) {
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
-    let inner = rect.shrink2(Vec2::new(theme::SPACE_S, 8.0));
+    let inner = rect.shrink2(Vec2::new(theme::SPACE_S, 10.0));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
     }
-    ui.painter().text(inner.left_top(), Align2::LEFT_TOP, "Traders", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+    ui.painter().text(inner.left_top(), Align2::LEFT_TOP, "Traders", theme::font(TOP_LABEL), theme::TEXT_MUTED);
     let Some(r) = snap.retail.clone() else {
-        ui.painter().text(inner.left_bottom(), Align2::LEFT_BOTTOM, theme::PLACEHOLDER, theme::font(theme::FONT_BODY), theme::TEXT_MUTED);
+        ui.painter().text(inner.left_bottom(), Align2::LEFT_BOTTOM, theme::PLACEHOLDER, theme::font(TOP_VALUE), theme::TEXT_MUTED);
         return;
     };
     split_bar(ui, inner, &format!("Long {:.0}%", r.long_pct), r.long_pct, &format!("{:.0}% Short", r.short_pct));
@@ -512,7 +559,7 @@ fn outlook_cell(ui: &mut egui::Ui, o: Option<&SwingEstimate>, active_tab: &mut D
     let value = o
         .map(|o| format!("${} \u{2013} ${}", theme::fmt_price(o.likely_low).trim_end_matches(".00"), theme::fmt_price(o.likely_high).trim_end_matches(".00")))
         .unwrap_or_else(|| theme::PLACEHOLDER.into());
-    let resp = cell(ui, "Next 4 hours likely", &value, if o.is_some() { theme::GOLD } else { theme::TEXT_MUTED }, None);
+    let resp = arrow_cell(ui, "Next 4 hours likely", &value, if o.is_some() { theme::GOLD } else { theme::TEXT_MUTED }, None);
     if resp.on_hover_text("Click for an explanation").clicked() {
         *active_tab = DeskTab::Market;
     }
@@ -521,7 +568,7 @@ fn outlook_cell(ui: &mut egui::Ui, o: Option<&SwingEstimate>, active_tab: &mut D
 fn countdown_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, now: i64) {
     let next = snap.news.upcoming(now).into_iter().find(|e| e.event.importance >= 3 && e.event.time_utc >= now);
     let rect = ui.max_rect();
-    let pill = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 4.0, theme::CONTROL_H));
+    let pill = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 4.0, theme::CONTROL_H + 4.0));
     let painter = ui.painter_at(rect);
     let (text, color, tip) = match &next {
         Some(e) => (countdown_text(&crate::explain::short_name(&e.plain_name), e.event.time_utc - now), theme::NEWS_BIG, format!("Next big report: {}", e.plain_name)),
@@ -534,7 +581,7 @@ fn countdown_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, now: i64) {
     painter.circle_stroke(c, 5.0, s);
     painter.line_segment([c, c + Vec2::new(0.0, -3.0)], s);
     painter.line_segment([c, c + Vec2::new(2.5, 0.0)], s);
-    painter.with_clip_rect(pill.shrink(2.0)).text(Pos2::new(pill.left() + 26.0, pill.center().y), Align2::LEFT_CENTER, text, theme::font(theme::FONT_SMALL), color);
+    painter.with_clip_rect(pill.shrink(2.0)).text(Pos2::new(pill.left() + 26.0, pill.center().y), Align2::LEFT_CENTER, text, theme::font(TOP_LABEL), color);
     ui.interact(pill, ui.id().with("countdown"), egui::Sense::hover()).on_hover_text(tip);
 }
 
@@ -554,7 +601,7 @@ fn mcp_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, now: i64) {
     ui.painter().rect_filled(chip, CornerRadius::same(theme::RADIUS_S), fill);
     let dot = Pos2::new(chip.left() + 12.0, chip.center().y);
     ui.painter().circle_filled(dot, 4.0, if connected { theme::UP } else { theme::TEXT_MUTED });
-    ui.painter().text(Pos2::new(dot.x + 9.0, dot.y), Align2::LEFT_CENTER, "MCP", theme::font_semibold(theme::FONT_SMALL), if connected { theme::UP } else { theme::TEXT_SECONDARY });
+    ui.painter().text(Pos2::new(dot.x + 9.0, dot.y), Align2::LEFT_CENTER, "MCP", theme::font_semibold(TOP_LABEL), if connected { theme::UP } else { theme::TEXT_SECONDARY });
     let resp = resp.on_hover_text(if connected { "The AI data connection is live" } else { "The AI data connection is not running" });
     if resp.clicked() {
         widgets::toggle_popover(ui.ctx(), "mcp");
@@ -589,11 +636,11 @@ fn guard_chip(ui: &mut egui::Ui, snap: &LiveSnapshot, active_tab: &mut DeskTab) 
     let _ = bg;
     // Outlined in the state's colour, with the Guard's shield before the words.
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
-    let chip = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 2.0, theme::CONTROL_H));
+    let chip = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 2.0, theme::CONTROL_H + 4.0));
     let painter = ui.painter_at(rect);
     let fill = if resp.hovered() { fg.gamma_multiply(0.12) } else { Color32::TRANSPARENT };
     painter.rect(chip, CornerRadius::same(theme::RADIUS_S), fill, Stroke::new(1.0_f32, fg), StrokeKind::Inside);
-    let font = theme::font_semibold(theme::FONT_SMALL);
+    let font = theme::font_semibold(TOP_LABEL);
     let w = painter.layout_no_wrap(label.clone(), font.clone(), fg).size().x + 16.0;
     let x = chip.center().x - w / 2.0;
     widgets::shield(&painter, Pos2::new(x + 5.0, chip.center().y), fg);
@@ -603,11 +650,12 @@ fn guard_chip(ui: &mut egui::Ui, snap: &LiveSnapshot, active_tab: &mut DeskTab) 
     }
 }
 
-fn more_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, hidden: &[Item], span: &mut Option<ChartSpan>, now: i64) {
+#[allow(clippy::too_many_arguments)]
+fn more_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, view: &account::AccountView, hidden: &[Item], span: &mut Option<ChartSpan>, active_tab: &mut DeskTab, dock_tab: &mut DockTab, now: i64) {
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
-    let chip = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 4.0, theme::CONTROL_H));
+    let chip = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 4.0, theme::CONTROL_H + 4.0));
     ui.painter().rect(chip, CornerRadius::same(theme::RADIUS_S), if resp.hovered() { theme::BG_RAISED } else { theme::BG_CARD }, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
-    ui.painter().text(chip.center(), Align2::CENTER_CENTER, "More", theme::font_semibold(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+    ui.painter().text(chip.center(), Align2::CENTER_CENTER, "More", theme::font_semibold(TOP_LABEL), theme::TEXT_SECONDARY);
     if resp.clicked() {
         widgets::toggle_popover(ui.ctx(), "more");
     }
@@ -615,17 +663,33 @@ fn more_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, hidden: &[Item], span: &mut
     // Anchored on the button itself; the card is kept on screen, so it opens leftwards.
     widgets::popover(ui.ctx(), "more", rect, 240.0, |ui| {
         // The hidden items, in strip order, each in a row of the strip's height.
-        let order = [Item::Week, Item::Pressure, Item::Traders, Item::Countdown, Item::Mcp];
+        let order = [
+            Item::Week,
+            Item::Pressure,
+            Item::Traders,
+            Item::Outlook,
+            Item::Countdown,
+            Item::Balance,
+            Item::Equity,
+            Item::Margin,
+            Item::Open,
+            Item::Mcp,
+        ];
         for item in order.into_iter().filter(|i| hidden.contains(i)) {
-            let size = Vec2::new(240.0, 56.0);
+            let size = Vec2::new(240.0, theme::TOP_STRIP_H);
             ui.allocate_ui(size, |ui| {
                 ui.set_min_size(size);
                 match item {
                     Item::Week => period(ui, snap, span, Period::Week, now, tz),
                     Item::Pressure => pressure_cell(ui, snap),
                     Item::Traders => traders_cell(ui, snap),
+                    Item::Outlook => outlook_cell(ui, snap.outlook_4h.as_ref(), active_tab),
                     Item::Countdown => countdown_cell(ui, snap, now),
                     Item::Mcp => mcp_cell(ui, snap, now),
+                    Item::Balance => account::top_cell(ui, view, 0, dock_tab),
+                    Item::Equity => account::top_cell(ui, view, 1, dock_tab),
+                    Item::Margin => account::top_cell(ui, view, 2, dock_tab),
+                    Item::Open => account::top_cell(ui, view, 4, dock_tab),
                 }
             });
         }
@@ -722,27 +786,29 @@ mod tests {
     #[test]
     fn every_item_fits_at_full_width() {
         assert!(full_width() <= FULL_WIDTH, "the strip needs {} px", full_width());
-        assert!(hidden_items(1500.0).is_empty());
-        assert!(hidden_items(1920.0).is_empty());
+        assert!(hidden_items(FULL_WIDTH).is_empty());
+        // Mulla's window shows everything.
+        assert!(hidden_items(2560.0).is_empty());
     }
 
     #[test]
-    fn items_hide_in_the_fixed_order_below_1500() {
-        // Just below: one hides, Traders first, even though the rest would fit.
-        assert_eq!(hidden_items(1499.0), [Item::Traders]);
-        // At the app's smallest window (1100 px) four go, in order; Week still fits:
-        // 1,494 + 8 + 64 (More) - (128 + 136 + 176 + 56) - 4 x 8 = 1,038.
-        assert_eq!(hidden_items(1100.0), HIDE_ORDER[..4]);
-        // The order never changes: each width hides a prefix of it.
-        for w in (1100..1500).step_by(7) {
+    fn items_hide_in_the_fixed_order_and_today_pl_never_hides() {
+        // Just below full width one hides, Traders first.
+        assert_eq!(hidden_items(FULL_WIDTH - 1.0), [Item::Traders]);
+        // The market items go before the account's; the order never changes.
+        assert_eq!(HIDE_ORDER[..5], [Item::Traders, Item::Pressure, Item::Countdown, Item::Mcp, Item::Week]);
+        for w in (1100..FULL_WIDTH as i32).step_by(7) {
             let h = hidden_items(w as f32);
             assert_eq!(h[..], HIDE_ORDER[..h.len()], "at {w} px");
         }
+        // Today P/L has no place in the order: it shows at every width.
+        assert!(HIDE_ORDER.iter().all(|i| item_width(*i) > 0.0));
+        assert_eq!(HIDE_ORDER.len(), 10);
     }
 
     #[test]
     fn what_hides_leaves_room_for_the_rest() {
-        for w in (1100..1500).step_by(7) {
+        for w in (1100..FULL_WIDTH as i32).step_by(7) {
             let hidden = hidden_items(w as f32);
             let used = full_width() + GAP + MORE_W - hidden.iter().map(|i| item_width(*i) + GAP).sum::<f32>();
             assert!(used <= w as f32, "at {w} px the strip needs {used}");

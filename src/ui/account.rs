@@ -1,5 +1,6 @@
-//! The account strip at the top of the right panel (design "Account strip", parity B1.8a-e):
-//! Balance | Equity | Free margin | Today P/L | Open, each a fixed cell that opens its card.
+//! The account's figures (design "Account strip", parity B1.8a-e): Balance | Equity | Free
+//! margin | Today P/L | Open, each a fixed cell that opens its card. Since Mulla's pick "B"
+//! (2026-12-12) they sit in the top strip as plain columns, Today P/L as an edged tile.
 //! Figures follow the live tick (B1.8): equity, floating and free margin shift by the difference
 //! between the tick-computed profit and the server's, and the margin level is recomputed.
 //! Account figures use the account's currency; gold moves stay in `$`.
@@ -9,8 +10,8 @@ use crate::model::{AccountInfo, AccountTrade, Price};
 use crate::ui::chart::overlays::order_lines::live_profit;
 use crate::ui::shell::DockTab;
 use crate::ui::theme;
-use crate::ui::widgets::{self, slot};
-use egui::{Align2, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use crate::ui::widgets;
+use egui::{Align2, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Vec2};
 
 /// Pop-over ids of the account strip cells, in order.
 pub const ACCOUNT_POPOVERS: [&str; 5] = ["balance", "equity", "margin", "today", "open"];
@@ -168,27 +169,24 @@ pub fn open_rows(positions: &[AccountTrade], pending: usize) -> Vec<(&'static st
 // Drawing
 // ---------------------------------------------------------------------------------------------
 
-/// A cell of up to three lines in a dark tile with a colour edge: a muted label, the value, and
-/// an optional small figure under it.
-fn cell(ui: &mut egui::Ui, size: Vec2, label: &str, value: &str, color: Color32, extra: Option<(String, Color32)>, edge: Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let painter = ui.painter_at(rect);
-    let tile = rect.shrink2(Vec2::new(2.0, 3.0));
-    painter.rect_filled(tile, CornerRadius { nw: 0, sw: 0, ne: 5, se: 5 }, if resp.hovered() { theme::BG_CARD } else { theme::BG_BASE });
-    painter.rect_filled(Rect::from_min_size(tile.min, Vec2::new(3.0, tile.height())), CornerRadius::ZERO, edge);
-    let left = tile.left() + 3.0 + 6.0;
-    // The same lines in every cell, whatever the data: label, value, then the small figure.
-    let top = tile.top() + 1.0;
-    painter.text(Pos2::new(left, top), Align2::LEFT_TOP, label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
-    painter.text(Pos2::new(left, top + 15.0), Align2::LEFT_TOP, value, theme::font_numbers(theme::FONT_BODY), color);
-    if let Some((text, c)) = extra {
-        painter.text(Pos2::new(left, top + 31.0), Align2::LEFT_TOP, text, theme::font_numbers(theme::FONT_SMALL), c);
-    }
-    resp
+/// One account figure: its label, its value and colour, and a small figure after it.
+pub struct Figure {
+    pub label: String,
+    pub value: String,
+    pub color: Color32,
+    pub extra: Option<(String, Color32)>,
 }
 
-pub fn account_strip(ui: &mut egui::Ui, snap: &LiveSnapshot, dock_tab: &mut DockTab) {
-    let rect = ui.max_rect();
+/// The account as the top strip shows it, worked out once a frame.
+pub struct AccountView<'a> {
+    acct: Option<&'a AccountInfo>,
+    live: Option<LiveAccount>,
+    positions: &'a [AccountTrade],
+    pending: usize,
+    pub figures: [Figure; 5],
+}
+
+pub fn account_view(snap: &LiveSnapshot) -> AccountView<'_> {
     let desk = snap.desk.as_ref();
     let acct = desk.and_then(|d| d.account.as_ref());
     let positions: &[AccountTrade] = desk.map_or(&[], |d| &d.positions);
@@ -198,54 +196,59 @@ pub fn account_strip(ui: &mut egui::Ui, snap: &LiveSnapshot, dock_tab: &mut Dock
     let per_lot = desk.and_then(|d| d.spec.as_ref()).map(|s| s.value_per_lot);
     let live = acct.map(|a| live_account(a, positions, symbol, quote, per_lot));
     let cur = acct.map_or("", |a| a.currency.as_str());
-    let none = || (theme::PLACEHOLDER.to_string(), theme::TEXT_MUTED, None);
-
+    let fig = |label: &str, value: String, color: Color32, extra: Option<(String, Color32)>| Figure { label: label.into(), value, color, extra };
+    let none = |label: &str| fig(label, theme::PLACEHOLDER.into(), theme::TEXT_MUTED, None);
     // The Open cell names its count in the label ("Open 3"), so the floating total fits under it.
-    let open_label = format!("Open {}", positions.len());
-    let cells: [(&str, (String, Color32, Option<(String, Color32)>)); 5] = match (acct, &live) {
-        (Some(a), Some(l)) => {
-            let open = open_pct(l);
-            [
-                ("Balance", (cash(l.balance, cur), theme::TEXT, None)),
-                ("Equity", (cash(l.equity, cur), tone(l.equity - l.balance), None)),
-                (
-                    "Free margin",
-                    (cash(l.margin_free, cur), margin_tone(l.margin_level), l.margin_level.map(|m| (level_text(m), margin_tone(Some(m))))),
-                ),
-                ("Today P/L", (signed_cash(a.realized_today, cur), tone(a.realized_today), a.today_pct.map(|p| (signed_pct(p), tone(p))))),
-                (
-                    open_label.as_str(),
-                    if positions.is_empty() {
-                        ("No trades".into(), theme::TEXT_MUTED, None)
-                    } else {
-                        (signed_cash(l.floating, cur), tone(l.floating), open.map(|p| (signed_pct(p), tone(p))))
-                    },
-                ),
-            ]
-        }
-        _ => [("Balance", none()), ("Equity", none()), ("Free margin", none()), ("Today P/L", none()), ("Open", none())],
+    let figures = match (acct, &live) {
+        (Some(a), Some(l)) => [
+            fig("Balance", cash(l.balance, cur), theme::TEXT, None),
+            fig("Equity", cash(l.equity, cur), tone(l.equity - l.balance), None),
+            fig("Free margin", cash(l.margin_free, cur), margin_tone(l.margin_level), l.margin_level.map(|m| (level_text(m), margin_tone(Some(m))))),
+            fig("Today P/L", signed_cash(a.realized_today, cur), tone(a.realized_today), a.today_pct.map(|p| (signed_pct(p), tone(p)))),
+            if positions.is_empty() {
+                fig(&format!("Open {}", positions.len()), "No trades".into(), theme::TEXT_MUTED, None)
+            } else {
+                fig(&format!("Open {}", positions.len()), signed_cash(l.floating, cur), tone(l.floating), open_pct(l).map(|p| (signed_pct(p), tone(p))))
+            },
+        ],
+        _ => [none("Balance"), none("Equity"), none("Free margin"), none("Today P/L"), none("Open")],
     };
-    let cell_w = rect.width() / cells.len() as f32;
-    ui.spacing_mut().item_spacing.x = 0.0;
-    ui.horizontal(|ui| {
-        for (i, ((label, (value, color, extra)), id)) in cells.into_iter().zip(ACCOUNT_POPOVERS).enumerate() {
-            // Balance's figure has no direction; Free margin's edge follows its warnings.
-            let edge = if i == 0 { TILE_NEUTRAL } else { tile_edge(color, i == 2) };
-            let resp = slot(ui, &format!("panel.account.{id}"), Vec2::new(cell_w, rect.height()), |ui| {
-                cell(ui, Vec2::new(cell_w, rect.height()), label, &value, color, extra, edge)
-            });
-            if resp.clicked() {
-                widgets::toggle_popover(ui.ctx(), id);
-            }
-            widgets::popover(ui.ctx(), id, resp.rect, 280.0, |ui| match (acct, &live) {
-                (Some(a), Some(l)) => card(ui, id, a, l, positions, pending, dock_tab),
-                _ => {
-                    ui.label(RichText::new("Not connected to MT5, so there is no account to show.").color(theme::TEXT_MUTED));
-                }
-            });
+    AccountView { acct, live, positions, pending, figures }
+}
+
+/// Figure `i` of `view` in the top strip: a plain column like the market's, Today P/L (3) alone
+/// as a dark tile with its colour edge; a click opens its card.
+pub fn top_cell(ui: &mut egui::Ui, view: &AccountView, i: usize, dock_tab: &mut DockTab) {
+    use crate::ui::topbar::{TOP_LABEL, TOP_VALUE};
+    let f = &view.figures[i];
+    let id = ACCOUNT_POPOVERS[i];
+    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+    let painter = ui.painter_at(rect);
+    let tiled = i == 3;
+    let body = if tiled { rect.shrink2(Vec2::new(1.0, 9.0)) } else { rect };
+    if tiled {
+        let edge = if f.color == theme::UP || f.color == theme::DOWN { f.color } else { TILE_NEUTRAL };
+        painter.rect_filled(body, CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, if resp.hovered() { theme::BG_CARD } else { theme::BG_BASE });
+        painter.rect_filled(Rect::from_min_size(body.min, Vec2::new(3.0, body.height())), CornerRadius::ZERO, edge);
+    } else if resp.hovered() {
+        painter.rect_filled(body, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
+    }
+    let left = body.left() + if tiled { 12.0 } else { theme::SPACE_S };
+    painter.text(Pos2::new(left, rect.center().y - 1.0), Align2::LEFT_BOTTOM, &f.label, theme::font(TOP_LABEL), theme::TEXT_MUTED);
+    let v = painter.text(Pos2::new(left, rect.center().y + 2.0), Align2::LEFT_TOP, &f.value, theme::font_numbers(TOP_VALUE), f.color);
+    // Today's percent beside its figure; the other cells keep theirs in the card.
+    if let (true, Some((text, c))) = (tiled, &f.extra) {
+        painter.text(Pos2::new(v.right() + 6.0, v.bottom() - 1.0), Align2::LEFT_BOTTOM, text, theme::font_numbers(theme::FONT_SMALL), *c);
+    }
+    if resp.clicked() {
+        widgets::toggle_popover(ui.ctx(), id);
+    }
+    widgets::popover(ui.ctx(), id, resp.rect, 280.0, |ui| match (view.acct, &view.live) {
+        (Some(a), Some(l)) => card(ui, id, a, l, view.positions, view.pending, dock_tab),
+        _ => {
+            ui.label(RichText::new("Not connected to MT5, so there is no account to show.").color(theme::TEXT_MUTED));
         }
     });
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
 }
 
 fn card(ui: &mut egui::Ui, id: &str, a: &AccountInfo, l: &LiveAccount, positions: &[AccountTrade], pending: usize, dock_tab: &mut DockTab) {

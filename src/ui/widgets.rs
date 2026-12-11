@@ -382,6 +382,16 @@ impl StepRule {
         }
     }
 
+    /// The value as a text field holds it: `0.05` lots, `5` or `2.50` dollars, `3` orders.
+    pub fn plain(&self, value: f64) -> String {
+        match self.unit {
+            StepUnit::Lots => format!("{:.*}", self.decimals(), value),
+            StepUnit::Dollars if value.fract().abs() < 1e-9 => format!("{value:.0}"),
+            StepUnit::Dollars => format!("{value:.2}"),
+            StepUnit::Count => format!("{value:.0}"),
+        }
+    }
+
     /// A button's label: the amount it adds or takes off, "+0.01" lots, "\u{2212}$5".
     pub fn button_label(&self, steps: i32) -> String {
         let sign = if steps > 0 { '+' } else { theme::MINUS };
@@ -458,6 +468,126 @@ pub fn stepper(ui: &mut Ui, id_salt: &str, rule: &StepRule, value: &mut f64, val
     }
 }
 
+/// What a value box keeps of typed text: the digits and the first point.
+pub fn numeric_text(typed: &str) -> String {
+    let mut point = false;
+    typed
+        .chars()
+        .filter(|c| match c {
+            '0'..='9' => true,
+            '.' if !point => {
+                point = true;
+                true
+            }
+            _ => false,
+        })
+        .collect()
+}
+
+/// A value box's text after `steps` steps of `rule`, from what is typed (from the rule's minimum
+/// when it cannot be read).
+pub fn step_text(rule: &StepRule, text: &str, steps: i32) -> String {
+    let value = text.trim().parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(rule.min);
+    rule.plain(rule.apply(value, steps))
+}
+
+/// The value box's height.
+pub const VALUE_BOX_H: f32 = 34.0;
+
+/// A value to type by hand, with one step of `rule` on each side (Mulla's pick for the ticket,
+/// "B", 2026-12-12): [\u{2212}] [ $5 ] [+]. The box is a text field holding `text`; `prefix`
+/// ("$") is drawn before the figure. Returns true when the text changed, typed or stepped.
+pub fn value_box(ui: &mut Ui, id_salt: &str, rule: &StepRule, text: &mut String, prefix: &str) -> bool {
+    let mut changed = false;
+    ui.push_id(id_salt, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let btn = Vec2::new(32.0, VALUE_BOX_H);
+            let w = ui.available_width();
+            let step = |ui: &mut Ui, steps: i32| {
+                let word = if steps < 0 { theme::MINUS.to_string() } else { "+".into() };
+                ui.add_sized(btn, egui::Button::new(RichText::new(word).font(theme::font_semibold(theme::FONT_TITLE))))
+                    .on_hover_text(rule.describe(steps))
+                    .clicked()
+            };
+            if step(ui, -1) {
+                *text = step_text(rule, text, -1);
+                changed = true;
+            }
+            let box_w = (w - 2.0 * btn.x - 12.0).max(40.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(box_w, VALUE_BOX_H), Sense::hover());
+            let font = theme::font_numbers(theme::FONT_TITLE + 2.0);
+            let edit = egui::TextEdit::singleline(text)
+                .font(font.clone())
+                .horizontal_align(egui::Align::Center)
+                .vertical_align(egui::Align::Center)
+                .frame(false)
+                .char_limit(10)
+                .margin(egui::Margin::symmetric(4, 0));
+            let resp = ui.put(rect.shrink2(Vec2::new(prefix.len() as f32 * 6.0 + 4.0, 1.0)), edit);
+            let focused = resp.has_focus();
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(theme::RADIUS_S),
+                Stroke::new(1.0_f32, if focused { theme::GOLD } else if resp.hovered() { theme::TEXT_MUTED } else { theme::BORDER_POPOVER }),
+                StrokeKind::Inside,
+            );
+            if !prefix.is_empty() {
+                // The prefix sits just before the centred figure.
+                let fig = ui.painter().layout_no_wrap(text.clone(), font.clone(), theme::TEXT).size().x;
+                let x = rect.center().x - fig / 2.0 - 2.0;
+                ui.painter().text(Pos2::new(x, rect.center().y), Align2::RIGHT_CENTER, prefix, font.clone(), theme::TEXT_SECONDARY);
+            }
+            if resp.changed() {
+                let kept = numeric_text(text);
+                if kept != *text {
+                    *text = kept;
+                }
+                changed = true;
+            }
+            if resp.lost_focus() && text.trim().parse::<f64>().is_ok() {
+                // Leaving the box tidies the figure onto the rule's grid and range.
+                let tidy = step_text(rule, text, 0);
+                if tidy != *text {
+                    *text = tidy;
+                    changed = true;
+                }
+            }
+            if step(ui, 1) {
+                *text = step_text(rule, text, 1);
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
+/// A row of quick amounts as outlined chips, the one equal to `current` in gold; returns the
+/// amount clicked.
+pub fn amount_chips(ui: &mut Ui, id_salt: &str, rule: &StepRule, amounts: &[f64], current: Option<f64>, prefix: &str) -> Option<f64> {
+    let mut picked = None;
+    ui.push_id(id_salt, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            for &v in amounts {
+                let on = current.is_some_and(|c| (c - v).abs() < 1e-9);
+                let words = format!("{prefix}{}", rule.plain(v));
+                let font = theme::font_numbers(theme::FONT_SMALL);
+                let gw = ui.painter().layout_no_wrap(words.clone(), font.clone(), theme::TEXT).size().x;
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(gw + 18.0, 22.0), Sense::click());
+                let color = if on { theme::GOLD } else if resp.hovered() { theme::TEXT } else { theme::TEXT_SECONDARY };
+                let fill = if on { theme::GOLD.gamma_multiply(0.12) } else { Color32::TRANSPARENT };
+                ui.painter().rect(r, CornerRadius::same(11), fill, Stroke::new(1.0_f32, if on { theme::GOLD } else { theme::BORDER_POPOVER }), StrokeKind::Inside);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, words, font, color);
+                if resp.clicked() {
+                    picked = Some(v);
+                }
+            }
+        });
+    });
+    picked
+}
+
 // ---------------------------------------------------------------------------------------------
 // Two-step button
 // ---------------------------------------------------------------------------------------------
@@ -520,31 +650,6 @@ pub fn arrow_right(painter: &egui::Painter, at: Pos2, color: Color32) {
     painter.line_segment([at - Vec2::new(6.0, 0.0), at + Vec2::new(5.0, 0.0)], s);
     painter.line_segment([at + Vec2::new(5.0, 0.0), at + Vec2::new(1.5, -3.5)], s);
     painter.line_segment([at + Vec2::new(5.0, 0.0), at + Vec2::new(1.5, 3.5)], s);
-}
-
-/// A fixed-size cell: a 12 px label over a value in the numbers font. Clickable (for pop-overs).
-pub fn stat_cell(ui: &mut Ui, size: Vec2, label: &str, value: &str, value_color: Color32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let painter = ui.painter_at(rect);
-    if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
-    }
-    let left = rect.left() + theme::SPACE_S;
-    painter.text(
-        Pos2::new(left, rect.center().y - 1.0),
-        Align2::LEFT_BOTTOM,
-        label,
-        theme::font(theme::FONT_SMALL),
-        theme::TEXT_MUTED,
-    );
-    painter.text(
-        Pos2::new(left, rect.center().y + 1.0),
-        Align2::LEFT_TOP,
-        value,
-        theme::font_numbers(theme::FONT_BODY),
-        value_color,
-    );
-    resp
 }
 
 /// A fixed-size bar filled to `fraction` (0..1).
@@ -664,6 +769,25 @@ pub fn arrow(painter: &Painter, from: Pos2, to: Pos2, stroke: Stroke) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_box_reads_and_steps_what_is_typed() {
+        let lots = StepRule::lots(0.01, 0.01, 2.0);
+        let usd = StepRule::dollars();
+        assert_eq!(lots.plain(0.05), "0.05");
+        assert_eq!(usd.plain(5.0), "5");
+        assert_eq!(usd.plain(2.5), "2.50");
+        // Typing keeps the digits and one point.
+        assert_eq!(numeric_text("$1a2.3.4"), "12.34");
+        assert_eq!(numeric_text(""), "");
+        // − and + step from what is typed; text that cannot be read steps from the minimum.
+        assert_eq!(step_text(&lots, "0.05", 1), "0.06");
+        assert_eq!(step_text(&lots, "0.01", -1), "0.01");
+        assert_eq!(step_text(&usd, "35", -1), "34");
+        assert_eq!(step_text(&usd, "", 1), "2");
+        // Inside the rule: lots stop at today's per-order cap.
+        assert_eq!(step_text(&lots, "9", 1), "2.00");
+    }
     use crate::ui::test_support::Harness;
     use egui::{Event, Modifiers};
 
