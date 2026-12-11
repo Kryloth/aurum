@@ -566,7 +566,8 @@ pub fn stat_cell(ui: &mut Ui, size: Vec2, label: &str, value: &str, value_color:
 pub fn progress_bar(ui: &mut Ui, size: Vec2, fraction: f64, color: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let radius = CornerRadius::same((size.y / 2.0).min(255.0) as u8);
-    ui.painter().rect_filled(rect, radius, theme::BG_BASE);
+    // The empty track a step above the darkest surface, so it shows on dark tiles and cards alike.
+    ui.painter().rect_filled(rect, radius, theme::BG_RAISED);
     let w = rect.width() * (fraction as f32).clamp(0.0, 1.0);
     if w > 0.5 {
         ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(w, rect.height())), radius, color);

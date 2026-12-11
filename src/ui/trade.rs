@@ -7,7 +7,7 @@ use crate::discipline::{GuardSnapshot, GuardStateKind};
 use crate::engine::{Engine, LiveSnapshot};
 use crate::indicators::{RadarAlert, SetupRadar, TrendDir};
 use crate::model::{AccountTrade, Price};
-use crate::ui::account::{live_account, margin_tone};
+use crate::ui::account::{live_account, margin_tone, tile_edge, TILE_NEUTRAL};
 use crate::ui::chart::overlays::order_lines::is_position;
 use crate::ui::cockpit::CockpitState;
 use crate::ui::theme;
@@ -330,6 +330,27 @@ pub struct Tile {
 
 const TILES_PER_ROW: usize = 3;
 
+/// A book tile's edge colour from its figure (Mulla's pick, "A · Edged tiles", 2026-12-11).
+pub fn book_tile_edge(t: &Tile) -> Color32 {
+    // A placeholder has no direction.
+    if t.color == theme::TEXT_MUTED && t.value == theme::PLACEHOLDER {
+        return TILE_NEUTRAL;
+    }
+    let has = |v: &str| !v.starts_with("0 ");
+    match t.label {
+        "Sells" if has(&t.value) => theme::DOWN,
+        "Buys" if has(&t.value) => theme::UP,
+        "Sells" | "Buys" => TILE_NEUTRAL,
+        "Net" if t.value.ends_with("long") => theme::UP,
+        "Net" if t.value.ends_with("short") => theme::DOWN,
+        "Net" => TILE_NEUTRAL,
+        // Equity is red below the balance, green at or above it.
+        "Equity" => if t.color == theme::DOWN { theme::DOWN } else { theme::UP },
+        "Free margin" | "Margin level" => tile_edge(t.color, true),
+        _ => tile_edge(t.color, false),
+    }
+}
+
 fn tile(label: &'static str, value: String, color: Color32) -> Tile {
     Tile { label, value, color, wide: false }
 }
@@ -438,9 +459,11 @@ fn draw_tiles(ui: &mut egui::Ui, tiles: &[Tile]) {
         let min = Pos2::new(rect.left() + col as f32 * (cell + 4.0), rect.top() + row as f32 * (TILE_H + 4.0));
         let r = Rect::from_min_size(min, Vec2::new(cell * span as f32 + 4.0 * (span - 1) as f32, TILE_H));
         let painter = ui.painter_at(r);
-        painter.rect_filled(r, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
-        painter.text(Pos2::new(r.left() + 8.0, r.top() + 5.0), Align2::LEFT_TOP, t.label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
-        painter.text(Pos2::new(r.left() + 8.0, r.bottom() - 5.0), Align2::LEFT_BOTTOM, &t.value, theme::font_numbers(theme::FONT_SMALL), t.color);
+        // A dark tile with a colour edge, as the account strip ("A · Edged tiles").
+        painter.rect_filled(r, CornerRadius { nw: 0, sw: 0, ne: theme::RADIUS_S, se: theme::RADIUS_S }, theme::BG_BASE);
+        painter.rect_filled(Rect::from_min_size(r.min, Vec2::new(3.0, r.height())), CornerRadius::ZERO, book_tile_edge(t));
+        painter.text(Pos2::new(r.left() + 3.0 + 7.0, r.top() + 5.0), Align2::LEFT_TOP, t.label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+        painter.text(Pos2::new(r.left() + 3.0 + 7.0, r.bottom() - 5.0), Align2::LEFT_BOTTOM, &t.value, theme::font_numbers(theme::FONT_SMALL), t.color);
         ui.interact(r, ui.id().with(("tile", t.label)), Sense::hover()).on_hover_text(format!("{}: {}", t.label, t.value));
         col += span;
         if col >= TILES_PER_ROW {
@@ -455,8 +478,10 @@ fn draw_tiles(ui: &mut egui::Ui, tiles: &[Tile]) {
 
 fn today_card(ui: &mut egui::Ui, g: Option<&GuardSnapshot>) {
     let rect = ui.max_rect();
-    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
-    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(12.0)));
+    // A dark card with a gold edge ("A · Edged tiles", Mulla's pick, 2026-12-11).
+    ui.painter().rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: theme::RADIUS_M, se: theme::RADIUS_M }, theme::BG_BASE);
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, theme::GOLD);
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + Vec2::new(3.0 + 12.0, 12.0), rect.max - Vec2::new(12.0, 12.0))));
     inner.shrink_clip_rect(rect);
     let ui = &mut inner;
     ui.horizontal(|ui| {
@@ -607,6 +632,9 @@ mod tests {
         let tiles = book_tiles(&snap);
         let get = |l: &str| tiles.iter().find(|t| t.label == l).map(|t| t.value.clone()).unwrap_or_default();
         assert_eq!((get("Net"), get("Per $1 move up"), get("All stops hit")), ("Flat".into(), "$0.00".into(), "No stops set".into()));
+        let edge = |l: &str| tiles.iter().find(|t| t.label == l).map(book_tile_edge).unwrap();
+        assert_eq!((edge("Net"), edge("Sells"), edge("Buys")), (TILE_NEUTRAL, TILE_NEUTRAL, TILE_NEUTRAL));
+        assert_eq!(edge("All stops hit"), theme::WARNING, "no stops set");
         // Without the broker's spec there is no value per lot, so nothing is priced from a guess.
         let desk = snap.desk.as_mut().unwrap();
         desk.spec = None;
@@ -614,5 +642,23 @@ mod tests {
         let tiles = book_tiles(&snap);
         let get = |l: &str| tiles.iter().find(|t| t.label == l).map(|t| t.value.clone()).unwrap_or_default();
         assert_eq!((get("Per $1 move up"), get("Spread total")), ("-".into(), "-".into()));
+    }
+
+    #[test]
+    fn each_book_tile_edge_follows_its_figure() {
+        // "A · Edged tiles" (Mulla's pick, 2026-12-11): sells red, buys green, the net by its
+        // side, the outcomes by their sign, the margins by their warnings, the rest neutral.
+        let now = 1_796_817_600;
+        let snap = demo::snapshot(DemoState::Normal, now);
+        let tiles = book_tiles(&snap);
+        let edge = |l: &str| tiles.iter().find(|t| t.label == l).map(book_tile_edge).unwrap();
+        assert_eq!((edge("Sells"), edge("Buys"), edge("Net")), (theme::DOWN, theme::UP, theme::UP));
+        assert_eq!((edge("Free margin"), edge("Margin level")), (theme::UP, theme::UP));
+        assert_eq!((edge("Used margin"), edge("Spread"), edge("Spread total"), edge("Bid / Ask")), (TILE_NEUTRAL, TILE_NEUTRAL, TILE_NEUTRAL, TILE_NEUTRAL));
+        assert_eq!(edge("All targets hit"), theme::UP);
+        let short = Tile { label: "Net", value: "0.10 lot short".into(), color: theme::TEXT, wide: false };
+        assert_eq!(book_tile_edge(&short), theme::DOWN);
+        let blank = Tile { label: "Equity", value: theme::PLACEHOLDER.into(), color: theme::TEXT_MUTED, wide: false };
+        assert_eq!(book_tile_edge(&blank), TILE_NEUTRAL);
     }
 }

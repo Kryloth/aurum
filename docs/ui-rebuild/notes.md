@@ -1185,3 +1185,14 @@ Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build i
   ring, across the whole card, the two caution lines (Mulla: "the notice should be extended
   further"). Long text is cut with "…" and shows whole on hover (`one_line`).
 - The fit test now also fails when RSI and ATR would run into the trend chips.
+
+### Book tiles and the Today card: "A · Edged tiles" (Mulla's pick, 2026-12-11)
+
+- Each book tile is a dark tile with a colour edge, as the account strip (`book_tile_edge`):
+  Sells red and Buys green while there are any, Net by its side (neutral when flat), Equity red
+  below the balance and green otherwise, Free margin and Margin level by their margin warnings,
+  the two outcomes by their sign (amber with no stops set), everything else neutral. Labels,
+  figures and the grid are unchanged.
+- The Today card is a dark card with a gold edge. `widgets::progress_bar` now draws its empty
+  track in `BG_RAISED` (it was `BG_BASE`, the dark card's own colour); the Guard tab's bars use
+  it too and read as before.
