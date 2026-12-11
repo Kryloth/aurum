@@ -183,7 +183,7 @@ pub fn band_text(band: Option<&Band>, on: bool, level: Level, buy: bool, count: 
 // ---------------------------------------------------------------------------------------------
 
 /// The ticket's fixed height.
-pub const TICKET_H: f32 = 404.0;
+pub const TICKET_H: f32 = 424.0;
 /// The note line's fixed room: two lines.
 const NOTE_H: f32 = 32.0;
 const ROW_H: f32 = 30.0;
@@ -197,15 +197,21 @@ const SIDE_H: f32 = 40.0;
 /// Inside a tile: the room after its edge and before its right side.
 const TILE_PAD: f32 = 6.0;
 /// The Orders row inside the Lots tile.
-const ORDERS_ROW_H: f32 = 26.0;
+const ORDERS_ROW_H: f32 = ROW_H;
+/// A row as it lays out inside a tile: its 28 px controls and egui's room around them.
+const TILE_ROW_H: f32 = 32.0;
 /// The Lots tile (Lots and Orders) and a band's tile (its row and its line).
-const LOTS_TILE_H: f32 = ROW_H + ORDERS_ROW_H + 6.0;
-const BAND_TILE_H: f32 = ROW_H + 16.0 + 6.0;
+/// With "Any" on, the Orders row holds a stepper beside the Any button and lays out 36 px.
+const LOTS_TILE_H: f32 = TILE_ROW_H + 36.0 + 6.0;
+const BAND_TILE_H: f32 = TILE_ROW_H + 18.0 + 6.0;
 
 /// Where the ticket's Go button was drawn (tests click it).
 pub struct TicketOutput {
     #[cfg_attr(not(test), expect(dead_code, reason = "read by the ticket's tests"))]
     pub go: egui::Rect,
+    /// How far any tile's content or the note runs past its room (at most 0 when all fit).
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the ticket's tests"))]
+    pub overflow: f32,
 }
 
 pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> TicketOutput {
@@ -218,7 +224,7 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
     // Narrowed, never widened: inside a scrolled tab the ticket must not draw or take clicks
     // outside the tab's own clip.
     body.shrink_clip_rect(rect);
-    let go = ticket_body(&mut body, engine, snap, state);
+    let (go, overflow) = ticket_body(&mut body, engine, snap, state);
 
     let guard_open = snap.guard.as_ref().is_none_or(|g| g.can_trade);
     if !guard_open {
@@ -226,10 +232,12 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
             widgets::overlay(ui, "ticket_lock", rect, |ui| lock_overlay(ui, engine, &g, state));
         }
     }
-    TicketOutput { go }
+    TicketOutput { go, overflow }
 }
 
-fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> egui::Rect {
+fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> (egui::Rect, f32) {
+    let card_bottom = ui.max_rect().bottom();
+    let mut overflow = f32::MIN;
     ui.spacing_mut().item_spacing.y = 6.0;
     let spec = snap.desk.as_ref().and_then(|d| d.spec.as_ref());
     let step = spec.map_or(0.01, |s| s.volume_step);
@@ -272,7 +280,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
 
         // Lots and Orders share a tile with a neutral edge.
         let rule = StepRule::lots(step, min, cap);
-        edged_tile(ui, LOTS_TILE_H, theme::BORDER_POPOVER, |ui| {
+        let ((), over) = edged_tile(ui, LOTS_TILE_H, theme::BORDER_POPOVER, |ui| {
         ui.horizontal(|ui| {
             ui.set_height(ROW_H);
             // Safe sits under "Lots": the stepper's buttons say their real steps and need the room.
@@ -314,6 +322,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
             }
         });
         });
+        overflow = overflow.max(over);
 
         // Lots the broker and the guard would take: inside the broker's minimum and maximum and
         // today's per-order cap (D3.2); anything else gives no plan, so nothing to send.
@@ -329,7 +338,8 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
         // Take profit and stop loss, each in a tile with its colour edge and its switch inside.
         for level in [Level::Target, Level::Stop] {
             let edge = if state.band_on(level) { band_color(level) } else { theme::BORDER_POPOVER };
-            edged_tile(ui, BAND_TILE_H, edge, |ui| band_row(ui, state, level, plan.as_ref()));
+            let ((), over) = edged_tile(ui, BAND_TILE_H, edge, |ui| band_row(ui, state, level, plan.as_ref()));
+            overflow = overflow.max(over);
         }
 
         // The basis line (D3.6).
@@ -397,7 +407,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
     note_ui.shrink_clip_rect(note);
     // Two lines show; the whole text (a long bridge error ends with what to do) is on hover.
     note_ui.label(RichText::new(&text).size(theme::FONT_SMALL).color(color)).on_hover_text(&text);
-    go_rect
+    (go_rect, overflow.max(note.bottom() - card_bottom))
 }
 
 /// The Lots label with the radar's safe size under it ("Safe 0.10", gold, clickable); true when
@@ -422,11 +432,11 @@ fn field_label(ui: &mut egui::Ui, text: &str) {
     ui.painter().text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
 }
 
-/// The colour of a band that is on: the target's sky blue, the stop's amber.
-fn band_color(level: Level) -> Color32 {
+/// The colour of a band that is on: the target green, the stop red (Mulla, 2026-12-11).
+pub fn band_color(level: Level) -> Color32 {
     match level {
-        Level::Target => theme::TARGET,
-        Level::Stop => theme::WARNING,
+        Level::Target => theme::UP,
+        Level::Stop => theme::DOWN,
     }
 }
 
@@ -488,7 +498,8 @@ fn side_tiles(ui: &mut egui::Ui, side_buy: &mut bool, quote: Option<(Price, Pric
 }
 
 /// A dark tile with a colour edge, as the radar and the status line; `content` lays out inside.
-fn edged_tile<R>(ui: &mut egui::Ui, h: f32, edge: Color32, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+/// Returns what `content` returns and how far it ran past the tile's inner room.
+fn edged_tile<R>(ui: &mut egui::Ui, h: f32, edge: Color32, content: impl FnOnce(&mut egui::Ui) -> R) -> (R, f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, theme::BG_BASE);
     ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, h)), CornerRadius::ZERO, edge);
@@ -496,7 +507,8 @@ fn edged_tile<R>(ui: &mut egui::Ui, h: f32, edge: Color32, content: impl FnOnce(
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     child.shrink_clip_rect(rect);
     child.spacing_mut().item_spacing.y = 0.0;
-    content(&mut child)
+    let r = content(&mut child);
+    (r, child.min_rect().bottom() - inner.bottom())
 }
 
 fn lock_overlay(ui: &mut egui::Ui, engine: &Arc<Engine>, g: &crate::discipline::GuardSnapshot, state: &mut CockpitState) {
@@ -710,6 +722,31 @@ mod tests {
         let mut h = Harness::new(Vec2::new(420.0, 700.0));
         h.click_after(|ui| render(ui, &engine, &snap, &mut state).go.center());
         assert_eq!(state.sent_at, None, "the overlay and the disabled button keep the click from Go");
+    }
+
+    #[test]
+    fn the_target_is_green_and_the_stop_red() {
+        assert_eq!((band_color(Level::Target), band_color(Level::Stop)), (theme::UP, theme::DOWN));
+    }
+
+    #[test]
+    fn every_row_of_the_ticket_fits_its_tile_and_the_card() {
+        use crate::demo::{self, DemoState};
+        use crate::ui::test_support::Harness;
+        let now = chrono::Utc::now().timestamp();
+        let engine = Engine::demo(demo::snapshot(DemoState::Normal, now), demo::candle_store(now));
+        let snap = engine.state.read().clone();
+        for any in [false, true] {
+            let mut state = CockpitState { ticket_armed: true, count_any: any, ..CockpitState::default() };
+            let mut over = f32::MAX;
+            // The narrowest panel's ticket.
+            let mut h = Harness::new(Vec2::new(360.0, 700.0));
+            h.frame(|ui| {
+                ui.set_width(340.0);
+                over = render(ui, &engine, &snap, &mut state).overflow;
+            });
+            assert!(over <= 0.0, "Any {any}: a row runs {over} px past its room");
+        }
     }
 
     #[test]

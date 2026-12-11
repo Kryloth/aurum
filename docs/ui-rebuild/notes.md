@@ -1078,3 +1078,10 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   fits inside its tile at the narrowest panel (297 px), pinned by
   `the_lots_row_fits_the_narrowest_ticket`.
 - No order path changed: the same `can_send`, the same `place_orders` call, the same lock overlay.
+- (Fix after Mulla's look) The tiles were sized from `ROW_H` (30), but a row of 28 px controls
+  lays out 32 px inside a tile, and the Orders row with "Any" on 36 px, so the Orders buttons were
+  cut at the tile's bottom. Tiles now use `TILE_ROW_H` (32) and room for the Any row; the ticket
+  is 424 px (was 404). `every_row_of_the_ticket_fits_its_tile_and_the_card` measures every tile
+  and the note, with Any off and on, at the narrowest panel.
+- Take profit is green and Stop loss red on the ticket (`band_color`, Mulla). The chart's target
+  lines keep their sky blue.
