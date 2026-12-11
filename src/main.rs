@@ -41,7 +41,7 @@ struct Args {
     mcp: bool,
     /// `--demo` (or any `--demo-*` flag): the generated sample, no MetaTrader 5.
     demo: Option<DemoState>,
-    /// `--demo-open <popover-id>|desk|ticket`.
+    /// `--demo-open <popover-id>|desk|desk-full|ticket`.
     demo_open: Option<OpenAtStart>,
     /// `--dump-frame <file.ppm>`: write a screenshot after 12 frames and exit.
     dump_frame: Option<String>,

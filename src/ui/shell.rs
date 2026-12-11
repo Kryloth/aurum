@@ -47,6 +47,9 @@ pub enum DockTab {
 pub enum OpenAtStart {
     /// The dock's Release desk tab.
     Desk,
+    /// The dock's Release desk, tall, showing the busiest bundle of big published releases (the latest on a tie), its first
+    /// row open (a screenshot of the desk at work).
+    DeskFull,
     /// The order ticket, armed.
     Ticket,
     /// The order ticket, armed, with "Any" and 7 orders (a screenshot of a batch).
@@ -66,6 +69,7 @@ impl OpenAtStart {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "desk" => Some(Self::Desk),
+            "desk-full" => Some(Self::DeskFull),
             "ticket" => Some(Self::Ticket),
             "ticket-many" => Some(Self::TicketMany),
             "closing-live" => Some(Self::ClosingLive),
@@ -100,7 +104,7 @@ impl Shell {
         cockpit.tab = DeskTab::from_id(&ui_state.tab).unwrap_or(DeskTab::Trade);
         let mut dock_tab = DockTab::Orders;
         match &open_at_start {
-            Some(OpenAtStart::Desk) => dock_tab = DockTab::ReleaseDesk,
+            Some(OpenAtStart::Desk) | Some(OpenAtStart::DeskFull) => dock_tab = DockTab::ReleaseDesk,
             Some(OpenAtStart::Ticket) => cockpit.ticket_armed = true,
             Some(OpenAtStart::TicketMany) => (cockpit.ticket_armed, cockpit.count_any, cockpit.count) = (true, true, 7),
             Some(OpenAtStart::ClosingLive) => cockpit.close_unlocked = true,
@@ -117,7 +121,7 @@ impl Shell {
             dock_tab,
             desk: DeskState::default(),
             panel_width: ui_state.panel_width.clamp(theme::PANEL_MIN_W, theme::PANEL_MAX_W),
-            dock_height: if open_at_start == Some(OpenAtStart::ClosingLive) { 560.0 } else { ui_state.dock_height.max(theme::DOCK_MIN_H) },
+            dock_height: if matches!(open_at_start, Some(OpenAtStart::ClosingLive) | Some(OpenAtStart::DeskFull)) { 560.0 } else { ui_state.dock_height.max(theme::DOCK_MIN_H) },
             open_at_start,
             saver: UiStateSaver::new(ui_state),
         }
@@ -144,8 +148,9 @@ impl Shell {
     /// Draws one frame of the whole window.
     pub fn show(&mut self, ctx: &egui::Context, engine: &Arc<Engine>) {
         SlotRegistry::begin_frame(ctx);
-        if let Some(OpenAtStart::Popover(id)) = self.open_at_start.take() {
-            widgets::set_open_popover(ctx, Some(&id));
+        let start = self.open_at_start.take();
+        if let Some(OpenAtStart::Popover(id)) = &start {
+            widgets::set_open_popover(ctx, Some(id));
         }
         self.keyboard(ctx);
         if engine.state.read().chart.tf != self.chart.tf {
@@ -153,6 +158,15 @@ impl Shell {
         }
         let snap = engine.state.read().clone();
         self.cockpit.sync_draft(&snap);
+        if start == Some(OpenAtStart::DeskFull) {
+            let latest = snap.news.events().iter().filter(|e| e.event.importance >= 3 && e.event.actual.is_some()).max_by_key(|e| (snap.news.bundle(e.event.value_id).len(), e.event.time_utc));
+            if let Some(e) = latest {
+                let ids = snap.news.bundle(e.event.value_id);
+                let first = ids.first().copied();
+                self.open_releases(ids);
+                self.desk.expanded.extend(first);
+            }
+        }
 
         let top = egui::TopBottomPanel::top("top_strip")
             .exact_height(theme::TOP_STRIP_H)

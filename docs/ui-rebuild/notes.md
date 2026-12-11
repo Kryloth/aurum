@@ -1299,3 +1299,32 @@ Mulla's pick: "B · Settings list".
 - Slot heights come from the fit test at the narrowest panel with the longest MT5 message:
   general 214, services 124, MCP 94, shortcuts 254.
 - `widgets::fixed_card` is removed, because Settings was its last user.
+
+## Release desk: B · Scorecards (2026-12-11)
+
+Mulla's pick: "B".
+
+- A summary strip of edged tiles replaces the header:
+  - Release desk with its subtitle.
+  - Gold's shared move in the next hour, or "Due in" before the release.
+  - How many reports came in above forecast (`beat_tally`).
+  - The lead report's past lean (`lean_word`).
+  - The × stays at the right.
+- Each report is a dark card. It has its dot, name and size pill, with what it measures under
+  them (the official name moves to the hover). Next comes a gauge (`gauge_points`): the forecast
+  as a tick, the published number as a dot in green or red, joined to the forecast by a band,
+  and the previous release as a ring. Then the three numbers, and the lean as an outlined chip
+  with its case dots. The old column header and its repeated labels are gone.
+- The open report joins its row:
+  - The two scenarios are tiles. The one that happened is outlined in gold with "This time",
+    which drops under the heading in a narrow tile. The other is dimmed.
+  - The track record is a third tile.
+  - The news is one muted paragraph under them, and the full table is unchanged.
+  - Tiles share the tallest one's height from the frame before. `set_min_height` after the
+    content would add the whole height again, so the tile adds only the difference. A test
+    holds every tile to the tallest content plus its padding.
+- A legend for the gauge sits beside the footnote.
+- The track record's bars take the room they have, so the open row fits the dock of a
+  1,100 px window.
+- `--demo-open desk-full` opens the tall desk on the demo's busiest bundle of big releases,
+  with the first one open, for screenshots.
