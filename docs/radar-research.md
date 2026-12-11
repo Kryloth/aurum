@@ -153,7 +153,8 @@ Status, 2026-12-11: Mulla chose proposals 2 and 4 first. They are built on `fix/
 `fix/radar-reversal` stays unmerged. After seeing a mockup of the scorecard (proposal 1),
 Mulla chose to drop the directional calls altogether rather than score them ("if it's worse than
 random let's just don't have it"). The radar is now conditions only, and no scorecard is built.
-Proposal 5 (the expected-range hint) is next.
+Proposal 5 (the expected-range hint) is built: ATR × the hour-of-day clock, which beat the plain
+ATR on Aurum's own bars (log correlation 0.68 against 0.45 for the next 15 minutes).
 
 1. **A radar scorecard, first.** Record every verdict onset, with the price, ATR, spread and
    session, and compute its forward outcome automatically: the replay above, in Rust and

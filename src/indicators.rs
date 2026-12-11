@@ -54,6 +54,10 @@ pub struct SetupRadar {
     /// The plain 15m trend (EMA20 against EMA50), for the ticket's counter-trend line.
     pub trend_15m: Option<TrendDir>,
     pub headline: String,
+    /// The usual high-to-low range of gold over the next 15 minutes and the next hour, in
+    /// dollars (`expected_ranges`); None on weekends or with too little 15m history.
+    pub expected_range_15m: Option<f64>,
+    pub expected_range_1h: Option<f64>,
     pub mtf: Vec<TfRead>,
     pub vwap: Option<f64>,
     pub stretch_atr: Option<f64>,
@@ -290,6 +294,94 @@ pub fn suggested_lot_for_equity(equity: Option<f64>) -> f64 {
     (raw * 100.0).floor() / 100.0
 }
 
+/// The usual high-to-low range over the next 15 minutes and the next hour at `now`, in dollars.
+///
+/// The current 15m ATR, scaled by how lively the coming quarter-hours usually are against an
+/// average quarter-hour (the clock, learned from the weekday bars given), times one constant
+/// per horizon fitted on the same history (the median of what happened over what this would
+/// have said). Replayed on 8 weeks of Aurum's own bars, it beat the plain ATR: log correlation
+/// 0.68 against 0.45 for the next 15 minutes, 0.63 against 0.36 for the next hour
+/// (docs/radar-research.md). None on weekends (the broker's synthetic market) and with fewer
+/// than `MIN_CLOCK_WEEKDAYS` weekdays of bars.
+pub fn expected_ranges(m15: &[Candle], now: i64) -> Option<(f64, f64)> {
+    if !is_weekday(now) {
+        return None;
+    }
+    let weekdays: std::collections::HashSet<i64> =
+        m15.iter().filter(|c| is_weekday(c.time)).map(|c| c.time.div_euclid(86_400)).collect();
+    if weekdays.len() < MIN_CLOCK_WEEKDAYS {
+        return None;
+    }
+    // The clock: each quarter-hour's mean range against the mean of all, weekdays only.
+    let (mut sum, mut count) = ([0.0_f64; 96], [0_u32; 96]);
+    let (mut total, mut n) = (0.0, 0_u32);
+    for c in m15.iter().filter(|c| is_weekday(c.time)) {
+        let s = quarter(c.time);
+        sum[s] += c.high - c.low;
+        count[s] += 1;
+        total += c.high - c.low;
+        n += 1;
+    }
+    let base = total / f64::from(n);
+    if base <= 0.0 {
+        return None;
+    }
+    let factor = |t: i64| {
+        let s = quarter(t);
+        if count[s] >= 3 { sum[s] / f64::from(count[s]) / base } else { 1.0 }
+    };
+    let hour_factor = |t: i64| (0..4).map(|k| factor(t + k * 900)).sum::<f64>() / 4.0;
+    // Wilder's ATR(14) along the bars, as `atr_last` takes it.
+    let mut atr = Vec::with_capacity(m15.len());
+    let mut v = m15[0].high - m15[0].low;
+    for (i, c) in m15.iter().enumerate() {
+        if i > 0 {
+            let pc = m15[i - 1].close;
+            let tr = (c.high - c.low).max((c.high - pc).abs()).max((c.low - pc).abs());
+            v = tr / 14.0 + v * (1.0 - 1.0 / 14.0);
+        }
+        atr.push(v);
+    }
+    // The constants: what happened next over what the ATR and the clock would have said.
+    let (mut k15, mut k1h) = (Vec::new(), Vec::new());
+    for i in 0..m15.len().saturating_sub(4) {
+        let next = &m15[i + 1..=i + 4];
+        let joined = next.iter().enumerate().all(|(k, c)| c.time == m15[i].time + 900 * (k as i64 + 1));
+        if !is_weekday(m15[i].time) || !joined || atr[i] <= 0.0 {
+            continue;
+        }
+        k15.push((next[0].high - next[0].low) / (atr[i] * factor(next[0].time)));
+        let hi = next.iter().map(|c| c.high).fold(f64::MIN, f64::max);
+        let lo = next.iter().map(|c| c.low).fold(f64::MAX, f64::min);
+        k1h.push((hi - lo) / (atr[i] * hour_factor(next[0].time)));
+    }
+    if k15.len() < 96 {
+        return None;
+    }
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[v.len() / 2]
+    };
+    let now_atr = *atr.last()?;
+    // The next 15 minutes centre on now + 7.5 minutes.
+    let mid = now + 450;
+    let round = |x: f64| (x * 100.0).round() / 100.0;
+    Some((round(median(k15) * now_atr * factor(mid)), round(median(k1h) * now_atr * hour_factor(mid))))
+}
+
+/// Weekdays of bar history the usual range needs before it shows.
+pub const MIN_CLOCK_WEEKDAYS: usize = 10;
+
+/// Monday to Friday in UTC (the Unix epoch fell on a Thursday).
+fn is_weekday(t: i64) -> bool {
+    (t.div_euclid(86_400) + 3) % 7 < 5
+}
+
+/// The quarter-hour of the UTC day, 0..96.
+fn quarter(t: i64) -> usize {
+    (t.rem_euclid(86_400) / 900) as usize
+}
+
 /// The radar's headline: the 15m trend, then what the 1m is doing against it ("15m Up, 1m
 /// Pulling Back"). A description only, never a call to buy or sell.
 fn describe(t15: &TrendDir, t1: &TrendDir) -> String {
@@ -418,6 +510,7 @@ pub fn build_setup_radar(
             _ => "Waiting for enough candle history…".to_string(),
         }
     };
+    let usual = expected_ranges(m15, now_utc);
     let alert = if session.quality == SessionQuality::Danger {
         RadarAlert::Danger
     } else if cautions.is_empty() {
@@ -430,6 +523,8 @@ pub fn build_setup_radar(
         alert,
         trend_15m: r15.map(|t| t.dir),
         headline,
+        expected_range_15m: usual.map(|u| u.0),
+        expected_range_1h: usual.map(|u| u.1),
         mtf,
         vwap,
         stretch_atr,
@@ -552,6 +647,54 @@ mod tests {
         // One release can be both just out and the next one's neighbour: each line once.
         assert_eq!(news(&radar_with(&up, &up, &up, Some(5), Some(3))).len(), 2);
         assert_eq!(news(&radar_with(&up, &up, &up, Some(0), Some(0))), vec!["High-impact USD news just out — swings run hardest for 30m.".to_string()]);
+    }
+
+    // Monday 2023-11-13 00:00 UTC.
+    const MONDAY: i64 = 1_699_833_600;
+
+    /// `days` of 15m bars from MONDAY, every bar 1.00 high-to-low, except the 13:00–13:15 UTC
+    /// quarter on weekdays, which is 2.00.
+    fn clock_bars(days: i64) -> Vec<Candle> {
+        (0..days * 96)
+            .map(|i| {
+                let time = MONDAY + i * 900;
+                let busy = (time % 86_400) / 900 == 52 && is_weekday(time);
+                let half = if busy { 1.0 } else { 0.5 };
+                Candle { time, open: 3700.0, high: 3700.0 + half, low: 3700.0 - half, close: 3700.0, tick_volume: 100, spread: 140 }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_usual_range_follows_the_clock() {
+        let bars = clock_bars(21);
+        // Thursday of week three at 12:55 and at 9:55 UTC: the next 15 minutes centre on
+        // 13:02:30, in the busy quarter, and on 10:02:30, in a plain one.
+        let thu = MONDAY + 17 * 86_400;
+        let (busy15, busy1h) = expected_ranges(&bars, thu + 12 * 3600 + 55 * 60).expect("enough history");
+        let (plain15, plain1h) = expected_ranges(&bars, thu + 9 * 3600 + 55 * 60).expect("enough history");
+        assert!((busy15 / plain15 - 2.0).abs() < 0.05, "busy {busy15} vs plain {plain15}");
+        // The hour holds one busy quarter in four: (2 + 1 + 1 + 1) / 4 of a plain hour.
+        assert!((busy1h / plain1h - 1.25).abs() < 0.05, "busy {busy1h} vs plain {plain1h}");
+        assert!(plain1h >= plain15, "an hour ranges at least as far as 15 minutes");
+    }
+
+    #[test]
+    fn the_usual_range_is_blank_on_weekends_and_with_little_history() {
+        let bars = clock_bars(21);
+        let saturday = MONDAY + 19 * 86_400 + 12 * 3600;
+        assert_eq!(expected_ranges(&bars, saturday), None, "weekend");
+        let short = clock_bars(8);
+        assert_eq!(expected_ranges(&short, MONDAY + 7 * 86_400 + 3 * 86_400 / 2), None, "six weekdays only");
+        assert_eq!(expected_ranges(&[], MONDAY), None);
+    }
+
+    #[test]
+    fn the_radar_carries_the_usual_range() {
+        let bars = clock_bars(21);
+        let now = MONDAY + 17 * 86_400 + 12 * 3600 + 52 * 60;
+        let r = build_setup_radar(&bars, &bars, &bars, &bars, &bars, Some(3700.0), Some(0.1), 1.0, None, now, 0, now - 3600, None, None);
+        assert_eq!((r.expected_range_15m, r.expected_range_1h), expected_ranges(&bars, now).map(|(a, b)| (Some(a), Some(b))).unwrap());
     }
 
     #[test]

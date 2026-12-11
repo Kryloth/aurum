@@ -1003,3 +1003,31 @@ it". So the radar names no side to trade and keeps no score, and no scorecard is
 - For the UI polish session: the radar card has no score and no verdict colours now (only the
   three alert tints), a session name in the header, and descriptive headlines. The Pullback and
   Bounce entry above is superseded.
+
+## Radar: the usual range (fix/radar-caution, third commit)
+
+Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build it").
+
+- `indicators::expected_ranges(m15, now) -> Option<(f64, f64)>`: the usual high-to-low range
+  over the next 15 minutes and the next hour, in dollars. It takes the current 15m ATR (Wilder
+  14), scales it by the clock (each UTC quarter-hour's mean weekday range against the mean of
+  all, from the 15m bars given), and multiplies by one constant per horizon. Each constant is the
+  median over the same history of what happened next against what the ATR and clock would have
+  said. The next 15 minutes centre on now + 7.5 min; the hour averages the four quarters from
+  there. It is None on weekends and with fewer than `MIN_CLOCK_WEEKDAYS` (10) weekdays of bars.
+  The engine's store holds about a month of 15m bars, so no new query or download is needed.
+- Why: replayed on 8 weeks of Aurum's bars with only past data, ATR × clock forecast the next
+  15m range with log correlation 0.68 (plain ATR 0.45, clock alone 0.57) and fell within ×2 of
+  the real range 89% of the time. For the next hour it was 0.63 against 0.36, and 90%.
+- `SetupRadar` gains `expected_range_15m` and `expected_range_1h`. The radar card shows "Usual
+  range: next 15m ~$4.20 · next hour ~$9.80" under the trend row when both are known. To keep
+  `RADAR_H` at 128, `RADAR_CAUTIONS` goes from 3 to 2 (two lines, or one and "+N more"; all on
+  hover). Mulla agreed to that cap in the design.
+- MCP: the two fields are in `get_setup_radar`, and its description names them.
+- Tests: `the_usual_range_follows_the_clock` (a quarter-hour twice as wide gets twice the 15m
+  forecast and 1.25x the hour), `the_usual_range_is_blank_on_weekends_and_with_little_history`,
+  `the_radar_carries_the_usual_range`, and the card-fit test with the row showing. The caution-cap
+  test now checks two lines. The two forecast tests were watched failing first; the blank-case
+  test passed against the stub too.
+- For the UI polish session: the radar card gained a fourth text row and shows at most two
+  caution lines.

@@ -15,11 +15,12 @@ use crate::ui::widgets::{self, slot};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
 
-/// Room for the header, the headline, the trend row and three caution lines (the plan said 112;
-/// three cautions need 127).
+/// Room for the header, the headline, the trend row, the usual-range row and two caution lines
+/// (the plan said 112; four text rows and two cautions need 127).
 pub const RADAR_H: f32 = 128.0;
-/// The most caution lines the radar shows; more go on its hover.
-pub const RADAR_CAUTIONS: usize = 3;
+/// The most caution lines the radar shows; more go on its hover. Two since the usual-range row
+/// took the third's place (Mulla agreed, 2026-12-11).
+pub const RADAR_CAUTIONS: usize = 2;
 pub const STATUS_H: f32 = 28.0;
 pub const TILE_H: f32 = 42.0;
 pub const TODAY_H: f32 = 116.0;
@@ -107,6 +108,11 @@ fn radar_card(ui: &mut egui::Ui, radar: Option<&SetupRadar>) -> f32 {
             ui.label(RichText::new(format!("ATR {st:+.1}×")).font(theme::font_numbers(theme::FONT_SMALL)).color(c));
         }
     });
+    // How far gold usually travels from here (`indicators::expected_ranges`).
+    if let (Some(r15), Some(r1h)) = (radar.expected_range_15m, radar.expected_range_1h) {
+        let text = format!("Usual range: next 15m ~${r15:.2} · next hour ~${r1h:.2}");
+        ui.add(egui::Label::new(RichText::new(text).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY)).truncate());
+    }
     let (shown, more) = shown_cautions(&radar.cautions);
     for c in shown {
         ui.add(egui::Label::new(RichText::new(format!("[!] {c}")).size(theme::FONT_SMALL).color(theme::WARNING)).truncate());
@@ -329,13 +335,13 @@ mod tests {
     use crate::demo::{self, DemoState};
 
     #[test]
-    fn the_radar_never_needs_more_than_three_caution_lines() {
+    fn the_radar_never_needs_more_than_two_caution_lines() {
         let c: Vec<String> = (1..=5).map(|i| format!("c{i}")).collect();
         let (shown, more) = shown_cautions(&c);
-        // Five: two lines and "+3 more"; three fit as they are; four: two and "+2 more".
-        assert_eq!((shown.len(), more), (2, 3));
-        assert_eq!(shown_cautions(&c[..3]), (&c[..3], 0));
-        assert_eq!(shown_cautions(&c[..4]), (&c[..2], 2));
+        // Five: one line and "+4 more"; two fit as they are; three: one and "+2 more".
+        assert_eq!((shown.len(), more), (1, 4));
+        assert_eq!(shown_cautions(&c[..2]), (&c[..2], 0));
+        assert_eq!(shown_cautions(&c[..3]), (&c[..1], 2));
     }
 
     #[test]
@@ -344,6 +350,9 @@ mod tests {
         let mut radar = demo::snapshot(DemoState::Normal, 1_796_817_600).radar.unwrap();
         let long = "Late session chop and fakeouts, stay selective and size down before the close";
         radar.headline = format!("{long} {long}");
+        // With the usual-range row showing, as on any weekday with history.
+        radar.expected_range_15m = Some(12_345.67);
+        radar.expected_range_1h = Some(23_456.78);
         for n in [0, 1, 2, 3, 4, 5] {
             radar.cautions = (0..n).map(|i| format!("{i} {long}")).collect();
             let mut over = f32::MAX;
