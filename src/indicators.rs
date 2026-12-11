@@ -39,27 +39,21 @@ pub struct SessionInfo {
     pub note: String,
 }
 
+/// How the market's conditions read right now; it sets the radar card's tint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum SetupVerdict {
-    AlignedUp,
-    AlignedDown,
-    Chasing,
-    Chop,
-    DangerSession,
-    /// 15m up, 1m pulling back: described only. Replayed on Aurum's bars, the old "A+ Buy-Dip"
-    /// did worse than a random buy (docs/radar-research.md), so no side and no A+.
-    Pullback,
-    /// 15m down, 1m bouncing: the mirror of `Pullback` (was "A+ Sell-Bounce").
-    Bounce,
+pub enum RadarAlert {
+    Clear,
+    Caution,
+    Danger,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetupRadar {
-    pub verdict: SetupVerdict,
+    pub alert: RadarAlert,
+    /// The plain 15m trend (EMA20 against EMA50), for the ticket's counter-trend line.
+    pub trend_15m: Option<TrendDir>,
     pub headline: String,
-    pub favored_side: Option<String>, // "buy" | "sell" | None
-    pub quality_score: i32,           // 0..100
     pub mtf: Vec<TfRead>,
     pub vwap: Option<f64>,
     pub stretch_atr: Option<f64>,
@@ -296,9 +290,21 @@ pub fn suggested_lot_for_equity(equity: Option<f64>) -> f64 {
     (raw * 100.0).floor() / 100.0
 }
 
-/// The score of a `Pullback` or `Bounce`: a little over Chop (25), since the 15m does trend, but
-/// with no side, because the 1m counter-move showed no edge.
-const COUNTER_MOVE_SCORE: i32 = 30;
+/// The radar's headline: the 15m trend, then what the 1m is doing against it ("15m Up, 1m
+/// Pulling Back"). A description only, never a call to buy or sell.
+fn describe(t15: &TrendDir, t1: &TrendDir) -> String {
+    let word = |d: &TrendDir| match d {
+        TrendDir::Up => "Up",
+        TrendDir::Down => "Down",
+        TrendDir::Flat => "Flat",
+    };
+    let m1 = match (t15, t1) {
+        (TrendDir::Up, TrendDir::Down) => "Pulling Back".to_string(),
+        (TrendDir::Down, TrendDir::Up) => "Bouncing".to_string(),
+        (_, d) => word(d).to_string(),
+    };
+    format!("15m {}, 1m {m1}", word(t15))
+}
 
 pub fn build_setup_radar(
     m1: &[Candle],
@@ -322,7 +328,7 @@ pub fn build_setup_radar(
     let rh1 = analyze_tf("H1", h1, live_bid);
     let rh4 = analyze_tf("H4", h4, live_bid);
 
-    let mtf: Vec<TfRead> = [r1.clone(), r5, r15.clone(), rh1.clone(), rh4]
+    let mtf: Vec<TfRead> = [r1.clone(), r5, r15.clone(), rh1, rh4]
         .into_iter()
         .flatten()
         .collect();
@@ -401,94 +407,29 @@ pub fn build_setup_radar(
         }
     }
 
-    // Core Setup Verdict (15m Tide + 1m Wave)
-    let (verdict, headline, favored_side, mut score) = if session.quality == SessionQuality::Danger {
-        (
-            SetupVerdict::DangerSession,
-            "Daily Rollover — Do Not Trade".to_string(),
-            None,
-            10,
-        )
+    // What the market is doing, said plainly, with no side to trade: replayed on Aurum's own bars
+    // the radar's buy and sell calls did no better than random entries, and at minute scale
+    // worse (docs/radar-research.md), so the radar describes and cautions only.
+    let headline = if session.quality == SessionQuality::Danger {
+        "Daily Rollover — Do Not Trade".to_string()
     } else {
         match (r15.as_ref(), r1.as_ref()) {
-            (Some(t15), Some(t1)) => match (&t15.dir, &t1.dir) {
-                // The 1m against the 15m. These were "A+" Buy-Dip / Sell-Bounce (92 with the H1
-                // agreeing, else 84); replayed on Aurum's own bars they did worse than a random
-                // entry on the same side (docs/radar-research.md), so they are described only.
-                (TrendDir::Up, TrendDir::Down) => (
-                    SetupVerdict::Pullback,
-                    "15m Up, 1m Pulling Back — No Edge, Wait".to_string(),
-                    None,
-                    COUNTER_MOVE_SCORE,
-                ),
-                (TrendDir::Down, TrendDir::Up) => (
-                    SetupVerdict::Bounce,
-                    "15m Down, 1m Bouncing — No Edge, Wait".to_string(),
-                    None,
-                    COUNTER_MOVE_SCORE,
-                ),
-                (TrendDir::Up, TrendDir::Up) => {
-                    if stretch_atr.unwrap_or(0.0) >= 1.5 {
-                        (
-                            SetupVerdict::Chasing,
-                            "Extended Up — Wait for 1m Dip, Don't Chase".to_string(),
-                            Some("buy".into()),
-                            38,
-                        )
-                    } else {
-                        (
-                            SetupVerdict::AlignedUp,
-                            "15m & 1m Aligned Up — Wait for Small Pullback to Buy".to_string(),
-                            Some("buy".into()),
-                            66,
-                        )
-                    }
-                }
-                (TrendDir::Down, TrendDir::Down) => {
-                    if stretch_atr.unwrap_or(0.0) <= -1.5 {
-                        (
-                            SetupVerdict::Chasing,
-                            "Extended Down — Wait for 1m Bounce, Don't Chase".to_string(),
-                            Some("sell".into()),
-                            38,
-                        )
-                    } else {
-                        (
-                            SetupVerdict::AlignedDown,
-                            "15m & 1m Aligned Down — Wait for Small Bounce to Sell".to_string(),
-                            Some("sell".into()),
-                            66,
-                        )
-                    }
-                }
-                _ => (
-                    SetupVerdict::Chop,
-                    "Flat / Choppy EMAs — Sit on Your Hands".to_string(),
-                    None,
-                    25,
-                ),
-            },
-            _ => (
-                SetupVerdict::Chop,
-                "Waiting for enough candle history…".to_string(),
-                None,
-                0,
-            ),
+            (Some(t15), Some(t1)) => describe(&t15.dir, &t1.dir),
+            _ => "Waiting for enough candle history…".to_string(),
         }
     };
-
-    if session.quality == SessionQuality::Caution {
-        score = (score - 15).max(10);
-    }
-    if live_spread.unwrap_or(0.0) > max_spread_warn {
-        score = (score - 20).max(5);
-    }
+    let alert = if session.quality == SessionQuality::Danger {
+        RadarAlert::Danger
+    } else if cautions.is_empty() {
+        RadarAlert::Clear
+    } else {
+        RadarAlert::Caution
+    };
 
     SetupRadar {
-        verdict,
+        alert,
+        trend_15m: r15.map(|t| t.dir),
         headline,
-        favored_side,
-        quality_score: score,
         mtf,
         vwap,
         stretch_atr,
@@ -550,28 +491,52 @@ mod tests {
         r.mtf.iter().find(|t| t.tf == tf).unwrap().dir.clone()
     }
 
-    #[test]
-    fn a_1m_pullback_in_a_15m_uptrend_is_described_not_favoured() {
-        let up = synthetic_candles(3700.0, 1.0, 60);
-        let down = synthetic_candles(3800.0, -1.0, 60);
-        let r = radar_with(&up, &down, &up, None, None);
-        assert_eq!((dir(&r, "M15"), dir(&r, "M1")), (TrendDir::Up, TrendDir::Down), "set-up");
-        assert_eq!(r.verdict, SetupVerdict::Pullback);
-        assert_eq!(r.headline, "15m Up, 1m Pulling Back — No Edge, Wait");
-        assert_eq!(r.favored_side, None);
-        assert!(r.quality_score <= 30, "score {}", r.quality_score);
+    /// The radar at `now` with flat bars on every timeframe: no trend, no stretch, no cautions
+    /// but the session's and the news'.
+    fn flat_at(now: i64, upcoming: Option<i64>) -> SetupRadar {
+        let flat = synthetic_candles(3700.0, 0.0, 60);
+        build_setup_radar(&flat, &flat, &flat, &flat, &flat, Some(3700.0), Some(0.1), 1.0, Some(400.0), now, 0, now - 3600, upcoming, None)
     }
 
     #[test]
-    fn a_1m_bounce_in_a_15m_downtrend_is_described_not_favoured() {
+    fn the_radar_describes_the_trend_and_favours_no_side() {
         let up = synthetic_candles(3700.0, 1.0, 60);
         let down = synthetic_candles(3800.0, -1.0, 60);
-        let r = radar_with(&down, &up, &down, None, None);
-        assert_eq!((dir(&r, "M15"), dir(&r, "M1")), (TrendDir::Down, TrendDir::Up), "set-up");
-        assert_eq!(r.verdict, SetupVerdict::Bounce);
-        assert_eq!(r.headline, "15m Down, 1m Bouncing — No Edge, Wait");
-        assert_eq!(r.favored_side, None);
-        assert!(r.quality_score <= 30, "score {}", r.quality_score);
+        let flat = synthetic_candles(3700.0, 0.0, 60);
+        let flat_at_3741 = synthetic_candles(3741.0, 0.0, 60);
+        for (m15, m1, want, trend) in [
+            (&up, &down, "15m Up, 1m Pulling Back", TrendDir::Up),
+            (&down, &up, "15m Down, 1m Bouncing", TrendDir::Down),
+            (&up, &up, "15m Up, 1m Up", TrendDir::Up),
+            (&down, &down, "15m Down, 1m Down", TrendDir::Down),
+            (&up, &flat, "15m Up, 1m Flat", TrendDir::Up),
+            // Flat at the 1m's last close, since the live bid closes the forming 15m bar.
+            (&flat_at_3741, &down, "15m Flat, 1m Down", TrendDir::Flat),
+        ] {
+            let r = radar_with(m15, m1, m15, None, None);
+            assert_eq!(dir(&r, "M15"), trend, "set-up for {want}");
+            assert_eq!(r.headline, want);
+            assert_eq!(r.trend_15m, Some(trend));
+        }
+        // Nothing in the radar names a side to trade any more.
+        let json = serde_json::to_string(&radar_with(&up, &down, &up, None, None)).unwrap();
+        for gone in ["favored_side", "quality_score", "verdict"] {
+            assert!(!json.contains(gone), "{gone} is still in {json}");
+        }
+    }
+
+    #[test]
+    fn the_alert_is_clear_caution_or_danger() {
+        let clear = flat_at(PRIME_NOW, None);
+        assert_eq!((clear.alert.clone(), clear.cautions.len()), (RadarAlert::Clear, 0), "{:?}", clear.cautions);
+        assert_eq!(clear.headline, "15m Flat, 1m Flat");
+        assert_eq!(flat_at(PRIME_NOW, Some(5)).alert, RadarAlert::Caution, "news in 5m");
+        // 22:30 UTC on a weekday: the daily rollover.
+        let roll = flat_at(PRIME_NOW + 9 * 3600 + 17 * 60, None);
+        assert_eq!(roll.alert, RadarAlert::Danger);
+        assert_eq!(roll.headline, "Daily Rollover — Do Not Trade");
+        let empty = build_setup_radar(&[], &[], &[], &[], &[], None, None, 1.0, None, PRIME_NOW, 0, PRIME_NOW - 3600, None, None);
+        assert_eq!((empty.headline.as_str(), empty.trend_15m), ("Waiting for enough candle history…", None));
     }
 
     #[test]

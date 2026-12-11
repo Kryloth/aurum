@@ -973,3 +973,33 @@ scripts are in `tools/radar-research/`.
   the 30-minute edge, not USD, not big, the latest of two). All were watched failing first.
 - For the UI polish: the radar card has two new amber verdicts, and its cautions can now carry
   an after-release news line.
+
+## Radar: conditions only (fix/radar-caution, second commit)
+
+Mulla, 2026-12-11, after the scorecard mockup: "if it's worse than random let's just don't have
+it". So the radar names no side to trade and keeps no score, and no scorecard is built.
+
+- `SetupRadar` loses `verdict` (`SetupVerdict` is gone), `favored_side` and `quality_score`,
+  and with them the Caution-session and wide-spread score penalties. It gains `alert`
+  (`RadarAlert::Clear | Caution | Danger`): Danger in the rollover hour, Caution whenever any
+  caution line shows, else Clear. It also gains `trend_15m` (the plain 15m EMA20-against-EMA50
+  direction).
+- The headline describes the market: `describe(15m, 1m)` gives "15m Up, 1m Pulling Back",
+  "15m Down, 1m Bouncing", "15m Up, 1m Up", "15m Flat, 1m Down" and so on. The rollover's "Daily
+  Rollover — Do Not Trade" and "Waiting for enough candle history…" stay.
+- The radar card is tinted by `alert`: Clear grey on the plain card, Caution amber, Danger red.
+  The header's right side shows the session name where "Score N/100" was. The arrows, RSI, ATR
+  stretch and cautions are unchanged.
+- The ticket's counter-trend line reads `trend_15m` (Mulla agreed: "Ok yeah that's fine"):
+  "[!] Counter-trend: the 15m trend is UP, you selected SELL." (`ticket::counter_trend_warning`).
+  It is still only a reminder, behind the same Guard switch, whose label ("Warn on entries
+  against the 15m trend") now says exactly what it checks.
+- MCP `get_setup_radar` sends `alert`, `trend_15m` and the descriptive headline, with no
+  verdict, side or score; its description says so.
+- Tests: `indicators::tests::the_radar_describes_the_trend_and_favours_no_side` (six trend
+  pairs, and none of the three old fields in the JSON), `the_alert_is_clear_caution_or_danger`
+  and `ticket::tests::the_counter_trend_line_reads_the_plain_15m_trend`. All were watched
+  failing first.
+- For the UI polish session: the radar card has no score and no verdict colours now (only the
+  three alert tints), a session name in the header, and descriptive headlines. The Pullback and
+  Bounce entry above is superseded.

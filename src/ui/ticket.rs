@@ -8,6 +8,7 @@
 
 use crate::discipline::{GuardStateKind, UNLOCK_PHRASE};
 use crate::engine::{Engine, LiveSnapshot, OrderOutcome};
+use crate::indicators::TrendDir;
 use crate::model::{Dollars, Lots, Price};
 use crate::order_math::{amount_at, level_for_amount, Level};
 use crate::ui::cockpit::CockpitState;
@@ -246,10 +247,8 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
             .config
             .discipline
             .warn_counter_trend
-            .then(|| snap.radar.as_ref().and_then(|r| r.favored_side.clone()))
-            .flatten()
-            .filter(|fav| fav != if state.side_buy { "buy" } else { "sell" })
-            .map(|fav| format!("[!] Counter-trend: 15m favours {}, you selected {}.", fav.to_uppercase(), if state.side_buy { "BUY" } else { "SELL" }));
+            .then(|| counter_trend_warning(snap.radar.as_ref().and_then(|r| r.trend_15m.as_ref()), state.side_buy))
+            .flatten();
         let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
         if let Some(w) = warning {
             ui.painter().text(line.left_center(), Align2::LEFT_CENTER, w, theme::font_semibold(theme::FONT_SMALL), theme::WARNING);
@@ -440,6 +439,17 @@ fn lock_overlay(ui: &mut egui::Ui, engine: &Arc<Engine>, g: &crate::discipline::
 }
 
 
+/// The ticket's counter-trend line: the side picked against the plain 15m trend (EMA20 against
+/// EMA50), the same arrow the radar card shows. A reminder only; it never blocks.
+pub fn counter_trend_warning(trend_15m: Option<&TrendDir>, side_buy: bool) -> Option<String> {
+    let (trend, picked) = match (trend_15m?, side_buy) {
+        (TrendDir::Up, false) => ("UP", "SELL"),
+        (TrendDir::Down, true) => ("DOWN", "BUY"),
+        _ => return None,
+    };
+    Some(format!("[!] Counter-trend: the 15m trend is {trend}, you selected {picked}."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,6 +467,17 @@ mod tests {
 
     fn plan(buy: bool, lots: f64, count: usize, tp: Option<f64>, sl: Option<f64>) -> TicketPlan {
         ticket_plan(buy, lot(lots), count, tp.map(usd), sl.map(usd), (px(QUOTE.0), px(QUOTE.1)), 100.0, 0.01)
+    }
+
+    #[test]
+    fn the_counter_trend_line_reads_the_plain_15m_trend() {
+        let line = |t: Option<TrendDir>, buy| counter_trend_warning(t.as_ref(), buy);
+        assert_eq!(line(Some(TrendDir::Up), false).as_deref(), Some("[!] Counter-trend: the 15m trend is UP, you selected SELL."));
+        assert_eq!(line(Some(TrendDir::Down), true).as_deref(), Some("[!] Counter-trend: the 15m trend is DOWN, you selected BUY."));
+        assert_eq!(line(Some(TrendDir::Up), true), None, "with the trend");
+        assert_eq!(line(Some(TrendDir::Down), false), None, "with the trend");
+        assert_eq!(line(Some(TrendDir::Flat), true), None, "no trend");
+        assert_eq!(line(None, false), None, "no 15m read yet");
     }
 
     #[test]

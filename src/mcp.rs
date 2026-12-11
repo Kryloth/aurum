@@ -49,7 +49,7 @@ pub fn run_stdio_mcp() {
                 "tools": [
                     {
                         "name": "get_setup_radar",
-                        "description": "Live MTF trend (1m/5m/15m/1h/4h), Setup Verdict (Aligned / Chasing / Chop, or Pullback / Bounce: the 1m against the 15m, described with no side), VWAP, ATR stretch, and WIB session quality.",
+                        "description": "Live MTF trend (1m/5m/15m/1h/4h), conditions read with no side to trade (a plain headline such as \"15m Up, 1m Pulling Back\", an alert of clear / caution / danger, and the cautions: spread, news before and after a release, session, stretch), VWAP, ATR stretch, and WIB session quality.",
                         "inputSchema": { "type": "object", "properties": {} }
                     },
                     {

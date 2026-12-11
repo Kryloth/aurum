@@ -5,7 +5,7 @@
 
 use crate::discipline::{GuardSnapshot, GuardStateKind};
 use crate::engine::{Engine, LiveSnapshot};
-use crate::indicators::{SetupRadar, SetupVerdict, TrendDir};
+use crate::indicators::{RadarAlert, SetupRadar, TrendDir};
 use crate::model::{AccountTrade, Price};
 use crate::ui::account::{live_account, margin_tone};
 use crate::ui::chart::overlays::order_lines::is_position;
@@ -61,10 +61,11 @@ fn radar_card(ui: &mut egui::Ui, radar: Option<&SetupRadar>) -> f32 {
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Setup radar: waiting for candles", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
         return 0.0;
     };
-    let (accent, bg) = match radar.verdict {
-        SetupVerdict::AlignedUp | SetupVerdict::AlignedDown => (theme::EMA20, Color32::from_rgb(13, 28, 44)),
-        SetupVerdict::Chasing | SetupVerdict::Chop | SetupVerdict::Pullback | SetupVerdict::Bounce => (theme::WARNING, theme::WARNING_BG),
-        SetupVerdict::DangerSession => (theme::DOWN, theme::DOWN_BG),
+    // The tint says how the conditions read; the radar names no side to trade.
+    let (accent, bg) = match radar.alert {
+        RadarAlert::Clear => (theme::TEXT_SECONDARY, theme::BG_CARD),
+        RadarAlert::Caution => (theme::WARNING, theme::WARNING_BG),
+        RadarAlert::Danger => (theme::DOWN, theme::DOWN_BG),
     };
     ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), bg, Stroke::new(1.0_f32, accent.gamma_multiply(0.55)), StrokeKind::Inside);
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(12.0, 8.0))));
@@ -74,7 +75,7 @@ fn radar_card(ui: &mut egui::Ui, radar: Option<&SetupRadar>) -> f32 {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Setup radar").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("Score {}/100", radar.quality_score)).font(theme::font_numbers(theme::FONT_SMALL)).color(accent));
+            ui.add(egui::Label::new(RichText::new(&radar.session.label).size(theme::FONT_SMALL).color(theme::TEXT_MUTED)).truncate());
         });
     });
     // Every row is one line; a long one is cut and shows in full on hover.
