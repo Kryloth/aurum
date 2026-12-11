@@ -1085,3 +1085,103 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   and the note, with Any off and on, at the narrowest panel.
 - Take profit is green and Stop loss red on the ticket (`band_color`, Mulla). The chart's target
   lines keep their sky blue.
+
+## Radar: no side on the counter-move, news after-shock (fix/radar-caution)
+
+From `docs/radar-research.md` (2026-12-11): Mulla chose its proposals 2 and 4. The replay
+scripts are in `tools/radar-research/`.
+
+- The 1m-against-15m verdicts no longer favour a side. `SetupVerdict::BuyDip` and `SellBounce`
+  ("A+ Setup ...", 92 with the H1 agreeing, else 84) are gone. In their place are
+  `SetupVerdict::Pullback`, "15m Up, 1m Pulling Back — No Edge, Wait", and `Bounce`, "15m Down,
+  1m Bouncing — No Edge, Wait". Both score `COUNTER_MOVE_SCORE` 30 with no favoured side. Why:
+  replayed on Aurum's own bars, the old A+ calls did worse than random entries on the same side
+  on the same days (1m/15m BuyDip −0.64 ATR at 60 min, p .003). With no side, the ticket's
+  counter-trend warning stays quiet for them. The card tints them amber, as Chop.
+- The news caution now covers the after-shock. A new radar input, `recent_high_mins` (minutes
+  since the latest high-impact USD release, from `NewsBook::big_usd_since`), adds "High-impact
+  USD news Nm ago — swings run hardest for 30m." from the release until 30 minutes after it
+  (`calendar::AFTER_SHOCK_SECS`). It counts a release whether or not its actual figure has
+  arrived, because the upcoming list drops a release as soon as it does. The "in Nm" line before
+  the release is unchanged, except that a release under a minute old reads "just out" only.
+  Why: over 33 releases the 5m range ran 1.7x normal at and after the release, 1.4x at +15 min,
+  and back to normal by +30.
+- Unchanged: the Iron Guard's news block and its own `next_high_mins`; Aligned, Chasing, Chop
+  and Danger; the scores' Caution and spread penalties. The MCP radar passes no news in either
+  direction, as before; its description names the new verdicts, and they serialise as
+  `"pullback"` / `"bounce"`.
+- Tests: `indicators::tests` (both verdicts, the news window's edges at 0, 12, 30, 31 and 16
+  minutes, and both lines at once) and `calendar::tests::big_usd_since_...` (released or not,
+  the 30-minute edge, not USD, not big, the latest of two). All were watched failing first.
+- For the UI polish: the radar card has two new amber verdicts, and its cautions can now carry
+  an after-release news line.
+
+## Radar: conditions only (fix/radar-caution, second commit)
+
+Mulla, 2026-12-11, after the scorecard mockup: "if it's worse than random let's just don't have
+it". So the radar names no side to trade and keeps no score, and no scorecard is built.
+
+- `SetupRadar` loses `verdict` (`SetupVerdict` is gone), `favored_side` and `quality_score`,
+  and with them the Caution-session and wide-spread score penalties. It gains `alert`
+  (`RadarAlert::Clear | Caution | Danger`): Danger in the rollover hour, Caution whenever any
+  caution line shows, else Clear. It also gains `trend_15m` (the plain 15m EMA20-against-EMA50
+  direction).
+- The headline describes the market: `describe(15m, 1m)` gives "15m Up, 1m Pulling Back",
+  "15m Down, 1m Bouncing", "15m Up, 1m Up", "15m Flat, 1m Down" and so on. The rollover's "Daily
+  Rollover — Do Not Trade" and "Waiting for enough candle history…" stay.
+- The radar card is tinted by `alert`: Clear grey on the plain card, Caution amber, Danger red.
+  The header's right side shows the session name where "Score N/100" was. The arrows, RSI, ATR
+  stretch and cautions are unchanged.
+- The ticket's counter-trend line reads `trend_15m` (Mulla agreed: "Ok yeah that's fine"):
+  "[!] Counter-trend: the 15m trend is UP, you selected SELL." (`ticket::counter_trend_warning`).
+  It is still only a reminder, behind the same Guard switch, whose label ("Warn on entries
+  against the 15m trend") now says exactly what it checks.
+- MCP `get_setup_radar` sends `alert`, `trend_15m` and the descriptive headline, with no
+  verdict, side or score; its description says so.
+- Tests: `indicators::tests::the_radar_describes_the_trend_and_favours_no_side` (six trend
+  pairs, and none of the three old fields in the JSON), `the_alert_is_clear_caution_or_danger`
+  and `ticket::tests::the_counter_trend_line_reads_the_plain_15m_trend`. All were watched
+  failing first.
+- For the UI polish session: the radar card has no score and no verdict colours now (only the
+  three alert tints), a session name in the header, and descriptive headlines. The Pullback and
+  Bounce entry above is superseded.
+
+## Radar: the usual range (fix/radar-caution, third commit)
+
+Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build it").
+
+- `indicators::expected_ranges(m15, now) -> Option<(f64, f64)>`: the usual high-to-low range
+  over the next 15 minutes and the next hour, in dollars. It takes the current 15m ATR (Wilder
+  14), scales it by the clock (each UTC quarter-hour's mean weekday range against the mean of
+  all, from the 15m bars given), and multiplies by one constant per horizon. Each constant is the
+  median over the same history of what happened next against what the ATR and clock would have
+  said. The next 15 minutes centre on now + 7.5 min; the hour averages the four quarters from
+  there. It is None on weekends and with fewer than `MIN_CLOCK_WEEKDAYS` (10) weekdays of bars.
+  The engine's store holds about a month of 15m bars, so no new query or download is needed.
+- Why: replayed on 8 weeks of Aurum's bars with only past data, ATR × clock forecast the next
+  15m range with log correlation 0.68 (plain ATR 0.45, clock alone 0.57) and fell within ×2 of
+  the real range 89% of the time. For the next hour it was 0.63 against 0.36, and 90%.
+- `SetupRadar` gains `expected_range_15m` and `expected_range_1h`. The radar card shows "Usual
+  range: next 15m ~$4.20 · next hour ~$9.80" under the trend row when both are known. To keep
+  `RADAR_H` at 128, `RADAR_CAUTIONS` goes from 3 to 2 (two lines, or one and "+N more"; all on
+  hover). Mulla agreed to that cap in the design.
+- MCP: the two fields are in `get_setup_radar`, and its description names them.
+- Tests: `the_usual_range_follows_the_clock` (a quarter-hour twice as wide gets twice the 15m
+  forecast and 1.25x the hour), `the_usual_range_is_blank_on_weekends_and_with_little_history`,
+  `the_radar_carries_the_usual_range`, and the card-fit test with the row showing. The caution-cap
+  test now checks two lines. The two forecast tests were watched failing first; the blank-case
+  test passed against the stub too.
+- For the UI polish session: the radar card gained a fourth text row and shows at most two
+  caution lines.
+
+### Setup radar after the conditions-only change: "A · Status disc" (Mulla's pick, 2026-12-11)
+
+- `fix/radar-caution` (the radar names no side and keeps no score) is merged into `ui-polish` on
+  Mulla's yes; its radar card replaced the score gauge, which had nothing left to show.
+- The card: the alert as a ring with its sign at the left (a tick when clear, "!" for caution,
+  a cross for danger, the word under it), tinted and bordered by the alert as the radar branch
+  set it; beside the ring the header with the session at the right, the headline (red in
+  danger), the trend chips with RSI and ATR at the right, and the usual-range row; under the
+  ring, across the whole card, the two caution lines (Mulla: "the notice should be extended
+  further"). Long text is cut with "…" and shows whole on hover (`one_line`).
+- The fit test now also fails when RSI and ATR would run into the trend chips.

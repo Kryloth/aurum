@@ -183,6 +183,7 @@ impl Engine {
             cfg.timezone_offset_mins,
             day_start,
             next_high_mins,
+            initial_news.big_usd_since(now_utc),
         ));
         let initial_guard = Some(initial_guard);
 
@@ -604,6 +605,7 @@ impl Engine {
                 tz_off,
                 day_start,
                 next_high_mins,
+                st.news.big_usd_since(now),
             ))
         };
 

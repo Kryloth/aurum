@@ -509,6 +509,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         tz,
         day_start,
         next_big_usd,
+        news.big_usd_since(now),
     );
     let heads = headlines(now, 18);
     // The Daily summary the real code makes from the sample's bars, releases and headlines.

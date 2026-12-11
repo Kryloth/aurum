@@ -5,7 +5,7 @@
 
 use crate::discipline::{GuardSnapshot, GuardStateKind};
 use crate::engine::{Engine, LiveSnapshot};
-use crate::indicators::{SetupRadar, SetupVerdict, TrendDir};
+use crate::indicators::{RadarAlert, SetupRadar, TrendDir};
 use crate::model::{AccountTrade, Price};
 use crate::ui::account::{live_account, margin_tone};
 use crate::ui::chart::overlays::order_lines::is_position;
@@ -15,10 +15,11 @@ use crate::ui::widgets::{self, slot};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
 
-/// Room for the gauge and, beside it, the header, a two-line headline, the trend chips and two
-/// caution lines.
+/// Room for the alert ring and, beside it, the header, the headline, the trend chips and the
+/// usual-range row; under them, across the card, two caution lines.
 pub const RADAR_H: f32 = 128.0;
-/// The most caution lines the radar shows; more go on its hover.
+/// The most caution lines the radar shows; more go on its hover. Two since the usual-range row
+/// took the third's place (Mulla agreed, 2026-12-11).
 pub const RADAR_CAUTIONS: usize = 2;
 pub const STATUS_H: f32 = 28.0;
 pub const TILE_H: f32 = 42.0;
@@ -52,8 +53,8 @@ pub fn shown_cautions(cautions: &[String]) -> (&[String], usize) {
     (&cautions[..n], cautions.len() - n)
 }
 
-/// Draws the radar card; returns how far its content runs past the card's padding (at most 0
-/// when it fits).
+/// Draws the radar card ("A · Status disc", Mulla's pick, 2026-12-11); returns how far its content
+/// runs past the card's padding (at most 0 when it fits).
 fn radar_card(ui: &mut egui::Ui, radar: Option<&SetupRadar>) -> f32 {
     let rect = ui.max_rect();
     let Some(radar) = radar else {
@@ -61,58 +62,49 @@ fn radar_card(ui: &mut egui::Ui, radar: Option<&SetupRadar>) -> f32 {
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Setup radar: waiting for candles", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
         return 0.0;
     };
-    let (accent, bg) = match radar.verdict {
-        SetupVerdict::BuyDip => (theme::UP, theme::UP_BG),
-        SetupVerdict::SellBounce => (theme::DOWN, theme::DOWN_BG),
-        SetupVerdict::AlignedUp | SetupVerdict::AlignedDown => (theme::EMA20, Color32::from_rgb(13, 28, 44)),
-        SetupVerdict::Chasing | SetupVerdict::Chop => (theme::WARNING, theme::WARNING_BG),
-        SetupVerdict::DangerSession => (theme::DOWN, theme::DOWN_BG),
+    // The tint says how the conditions read; the radar names no side to trade.
+    let (accent, bg, word) = match radar.alert {
+        RadarAlert::Clear => (theme::TEXT_MUTED, theme::BG_CARD, "Clear"),
+        RadarAlert::Caution => (theme::WARNING, theme::WARNING_BG, "Caution"),
+        RadarAlert::Danger => (theme::DOWN, theme::DOWN_BG, "Danger"),
     };
     ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), bg, Stroke::new(1.0_f32, accent.gamma_multiply(0.55)), StrokeKind::Inside);
     let painter = ui.painter_at(rect);
 
-    // The score as a ring at the left (Mulla's mix, 2026-12-11: C's gauge, B's trend chips).
-    let c = Pos2::new(rect.left() + 12.0 + GAUGE_R, rect.center().y);
-    painter.circle_stroke(c, GAUGE_R, Stroke::new(GAUGE_W, theme::BG_RAISED));
-    let points = gauge_arc(c, GAUGE_R, radar.quality_score as f32 / 100.0);
-    if points.len() >= 2 {
-        painter.add(egui::Shape::line(points, Stroke::new(GAUGE_W, accent)));
+    // The alert as a ring with its sign, and its word under it, at the left.
+    let c = Pos2::new(rect.left() + 12.0 + RING_R + 2.0, rect.top() + 8.0 + RING_R + 4.0);
+    painter.circle_stroke(c, RING_R, Stroke::new(RING_W, accent));
+    let s = Stroke::new(2.2_f32, accent);
+    let v = Vec2::new;
+    match radar.alert {
+        RadarAlert::Clear => {
+            painter.line_segment([c + v(-6.0, 0.5), c + v(-1.5, 5.0)], s);
+            painter.line_segment([c + v(-1.5, 5.0), c + v(6.5, -5.0)], s);
+        }
+        RadarAlert::Caution => {
+            painter.line_segment([c + v(0.0, -7.0), c + v(0.0, 2.5)], s);
+            painter.circle_filled(c + v(0.0, 6.5), 1.6, accent);
+        }
+        RadarAlert::Danger => {
+            painter.line_segment([c + v(-5.5, -5.5), c + v(5.5, 5.5)], s);
+            painter.line_segment([c + v(-5.5, 5.5), c + v(5.5, -5.5)], s);
+        }
     }
-    painter.text(c - Vec2::new(0.0, 4.0), Align2::CENTER_CENTER, radar.quality_score.to_string(), theme::font_numbers(theme::FONT_TITLE + 1.0), accent);
-    painter.text(c + Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, "/100", theme::font(10.0), theme::TEXT_MUTED);
-    ui.interact(Rect::from_center_size(c, Vec2::splat(GAUGE_R * 2.0)), ui.id().with("radar_score"), Sense::hover())
-        .on_hover_text(format!("Setup score {}/100", radar.quality_score));
+    painter.text(Pos2::new(c.x, c.y + RING_R + 10.0), Align2::CENTER_CENTER, word, theme::font(10.0), accent);
 
-    // Beside it, top to bottom: the header, the headline (two lines at most), the trends, the cautions.
-    let x = c.x + GAUGE_R + 14.0;
+    // Beside it: the header with the session, the headline, the trend chips with RSI and ATR,
+    // and the usual range.
+    let x = c.x + RING_R + 14.0;
     let right = rect.right() - 12.0;
-    let width = right - x;
     let mut y = rect.top() + 8.0;
-    painter.text(Pos2::new(x, y), Align2::LEFT_TOP, "Setup radar", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
-    // RSI and ATR on the header line, at the right.
-    let mut rx = right;
-    let mut extra: Vec<(String, Color32)> = Vec::new();
-    if let Some(st) = radar.stretch_atr {
-        extra.push((format!("ATR {st:+.1}\u{d7}"), if st.abs() >= 1.5 { theme::WARNING } else { theme::TEXT_MUTED }));
-    }
-    if let Some(rsi) = radar.mtf.first().and_then(|m| m.rsi14) {
-        extra.push((format!("RSI {rsi:.0}"), if rsi >= 70.0 { theme::DOWN } else if rsi <= 30.0 { theme::UP } else { theme::TEXT_MUTED }));
-    }
-    for (text, col) in extra {
-        let r = painter.text(Pos2::new(rx, y), Align2::RIGHT_TOP, text, theme::font_numbers(theme::FONT_SMALL - 1.0), col);
-        rx = r.left() - 8.0;
-    }
+    let head_l = painter.text(Pos2::new(x, y), Align2::LEFT_TOP, "Setup radar", theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+    one_line(ui, &painter, Rect::from_min_max(Pos2::new(head_l.right() + 10.0, y), Pos2::new(right, y + 14.0)), &radar.session.label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED, Align2::RIGHT_TOP, "radar_session");
     y += 16.0;
-    let mut job = egui::text::LayoutJob::simple(radar.headline.clone(), theme::font(theme::FONT_BODY), accent, width);
-    job.wrap.max_rows = 2;
-    job.wrap.overflow_character = Some('\u{2026}');
-    let head = painter.layout_job(job);
-    let head_rect = Rect::from_min_size(Pos2::new(x, y), head.size());
-    painter.galley(head_rect.min, head, accent);
-    ui.interact(head_rect, ui.id().with("radar_head"), Sense::hover()).on_hover_text(&radar.headline);
-    y = head_rect.bottom() + 4.0;
+    let head_color = if radar.alert == RadarAlert::Danger { theme::DOWN } else { theme::TEXT };
+    one_line(ui, &painter, Rect::from_min_max(Pos2::new(x, y), Pos2::new(right, y + 17.0)), &radar.headline, theme::font(theme::FONT_BODY), head_color, Align2::LEFT_TOP, "radar_head");
+    y += 20.0;
 
-    // The trends as small chips outlined in their direction's colour, then RSI and ATR.
+    // The trends as small chips outlined in their direction's colour, then RSI and ATR at the right.
     let chip_font = theme::font_numbers(theme::FONT_SMALL - 1.0);
     let mut cx = x;
     for tf in &radar.mtf {
@@ -130,13 +122,10 @@ fn radar_card(ui: &mut egui::Ui, radar: Option<&SetupRadar>) -> f32 {
             x => x,
         };
         let g = painter.layout_no_wrap(lbl.to_string(), chip_font.clone(), col);
-        let chip = Rect::from_min_size(Pos2::new(cx, y), Vec2::new(g.size().x + 17.0, 16.0));
-        if chip.right() > right {
-            break;
-        }
+        let chip = Rect::from_min_size(Pos2::new(cx, y), Vec2::new(g.size().x + 15.0, 15.0));
         painter.rect_stroke(chip, CornerRadius::same(4), Stroke::new(1.0_f32, col), StrokeKind::Inside);
-        painter.galley(Pos2::new(chip.left() + 4.0, chip.center().y - g.size().y / 2.0), g, col);
-        let m = Pos2::new(chip.right() - 6.5, chip.center().y);
+        painter.galley(Pos2::new(chip.left() + 3.0, chip.center().y - g.size().y / 2.0), g, col);
+        let m = Pos2::new(chip.right() - 6.0, chip.center().y);
         match tf.dir {
             TrendDir::Up => widgets::triangle(&painter, m, true, col),
             TrendDir::Down => widgets::triangle(&painter, m, false, col),
@@ -146,51 +135,65 @@ fn radar_card(ui: &mut egui::Ui, radar: Option<&SetupRadar>) -> f32 {
         }
         cx = chip.right() + 3.0;
     }
-    y += 20.0;
+    let mut rx = right;
+    let mut extra: Vec<(String, Color32)> = Vec::new();
+    if let Some(st) = radar.stretch_atr {
+        extra.push((format!("ATR {st:+.1}\u{d7}"), if st.abs() >= 1.5 { theme::WARNING } else { theme::TEXT_MUTED }));
+    }
+    if let Some(rsi) = radar.mtf.first().and_then(|m| m.rsi14) {
+        extra.push((format!("RSI {rsi:.0}"), if rsi >= 70.0 { theme::DOWN } else if rsi <= 30.0 { theme::UP } else { theme::TEXT_MUTED }));
+    }
+    for (text, col) in extra {
+        let r = painter.text(Pos2::new(rx, y + 7.5), Align2::RIGHT_CENTER, text, theme::font_numbers(theme::FONT_SMALL - 1.0), col);
+        rx = r.left() - 6.0;
+    }
+    // RSI and ATR must not run into the chips (the fit test measures it at the narrowest panel).
+    let squeeze = cx - (rx + 6.0);
+    y += 19.0;
 
-    // The cautions, each after a painted warning sign; a long one is cut and shows on hover.
+    // How far gold usually travels from here (`indicators::expected_ranges`).
+    if let (Some(r15), Some(r1h)) = (radar.expected_range_15m, radar.expected_range_1h) {
+        let text = format!("Usual range: next 15m ~${r15:.2} \u{b7} next hour ~${r1h:.2}");
+        one_line(ui, &painter, Rect::from_min_max(Pos2::new(x, y), Pos2::new(right, y + 14.0)), &text, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY, Align2::LEFT_TOP, "radar_range");
+    }
+
+    // The cautions across the whole card, under the ring, each after a painted warning sign.
+    let x0 = rect.left() + 12.0;
+    let mut y = rect.top() + 8.0 + 2.0 * RING_R + 29.0;
     let (shown, more) = shown_cautions(&radar.cautions);
     for text in shown {
-        let line = Rect::from_min_max(Pos2::new(x, y), Pos2::new(right, y + 15.0));
-        let m = Pos2::new(x + 5.0, line.center().y);
-        painter.add(egui::Shape::convex_polygon(
-            vec![m + Vec2::new(0.0, -5.0), m + Vec2::new(5.0, 4.0), m + Vec2::new(-5.0, 4.0)],
-            theme::WARNING,
-            Stroke::NONE,
-        ));
-        let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), theme::font(theme::FONT_SMALL), theme::WARNING);
-        job.wrap.max_width = width - 16.0;
-        job.wrap.max_rows = 1;
-        job.wrap.overflow_character = Some('\u{2026}');
-        let g = painter.layout_job(job);
-        painter.galley(Pos2::new(x + 16.0, line.center().y - g.size().y / 2.0), g, theme::WARNING);
-        ui.interact(line, ui.id().with(("radar_caution", text.as_str())), Sense::hover()).on_hover_text(text.as_str());
+        let line = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(right, y + 15.0));
+        let m = Pos2::new(x0 + 5.0, line.center().y);
+        painter.add(egui::Shape::convex_polygon(vec![m + Vec2::new(0.0, -5.0), m + Vec2::new(5.0, 4.0), m + Vec2::new(-5.0, 4.0)], theme::WARNING, Stroke::NONE));
+        one_line(ui, &painter, Rect::from_min_max(Pos2::new(x0 + 16.0, y), Pos2::new(right, y + 15.0)), text, theme::font(theme::FONT_SMALL), theme::WARNING, Align2::LEFT_TOP, text);
         y += 16.0;
     }
     if more > 0 {
-        let line = painter.text(Pos2::new(x, y), Align2::LEFT_TOP, format!("+{more} more cautions"), theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+        let line = painter.text(Pos2::new(x0, y), Align2::LEFT_TOP, format!("+{more} more cautions"), theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
         ui.interact(line, ui.id().with("radar_more"), Sense::hover()).on_hover_text(radar.cautions.join("\n"));
         y += 16.0;
     }
-    // How far the content runs past the card's padding (at most 0 when it fits).
-    y - (rect.bottom() - 6.0)
+    // How far the content runs past the card's padding, or RSI and ATR into the chips (at most
+    // 0 when it fits).
+    (y - (rect.bottom() - 6.0)).max(squeeze)
 }
 
-/// The score ring's radius and line width.
-const GAUGE_R: f32 = 27.0;
-const GAUGE_W: f32 = 5.0;
+/// The alert ring's radius and line width.
+const RING_R: f32 = 20.0;
+const RING_W: f32 = 4.0;
 
-/// The points of the score's arc: clockwise from the top, `fraction` (0-1) of the way round.
-pub fn gauge_arc(c: Pos2, r: f32, fraction: f32) -> Vec<Pos2> {
-    let f = fraction.clamp(0.0, 1.0);
-    let steps = (f * 64.0).ceil() as usize;
-    (0..=steps)
-        .map(|i| {
-            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * f * i as f32 / steps.max(1) as f32;
-            Pos2::new(c.x + r * a.cos(), c.y + r * a.sin())
-        })
-        .filter(|_| steps > 0)
-        .collect()
+/// `text` on one line in `rect`, cut with "…" when it is too long, the whole of it on hover.
+#[allow(clippy::too_many_arguments)]
+fn one_line(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, text: &str, font: egui::FontId, color: Color32, align: Align2, id: &str) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap.max_width = rect.width().max(1.0);
+    job.wrap.max_rows = 1;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let g = painter.layout_job(job);
+    let at = if align == Align2::RIGHT_TOP { Pos2::new(rect.right() - g.size().x, rect.top()) } else { rect.min };
+    let r = Rect::from_min_size(at, g.size());
+    painter.galley(at, g, color);
+    ui.interact(r, ui.id().with(("one_line", id)), Sense::hover()).on_hover_text(text);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -491,7 +494,6 @@ mod tests {
 
     #[test]
     fn the_radar_never_needs_more_than_two_caution_lines() {
-        // The gauge's headline takes two lines (Mulla's mix, 2026-12-11), so two cautions fit.
         let c: Vec<String> = (1..=5).map(|i| format!("c{i}")).collect();
         let (shown, more) = shown_cautions(&c);
         // Five: one line and "+4 more"; two fit as they are; three: one and "+2 more".
@@ -506,6 +508,9 @@ mod tests {
         let mut radar = demo::snapshot(DemoState::Normal, 1_796_817_600).radar.unwrap();
         let long = "Late session chop and fakeouts, stay selective and size down before the close";
         radar.headline = format!("{long} {long}");
+        // With the usual-range row showing, as on any weekday with history.
+        radar.expected_range_15m = Some(12_345.67);
+        radar.expected_range_1h = Some(23_456.78);
         for n in [0, 1, 2, 3, 4, 5] {
             radar.cautions = (0..n).map(|i| format!("{i} {long}")).collect();
             let mut over = f32::MAX;

@@ -51,6 +51,11 @@ pub struct BigSoon {
     pub typical_move: Option<f64>,
 }
 
+/// How long after a big release the radar keeps its caution: replayed on Aurum's own 5m bars,
+/// the range runs about 1.7x normal at a big USD release and 1.4x at +15 min, and is back to
+/// normal by +30 min (docs/radar-research.md).
+pub const AFTER_SHOCK_SECS: i64 = 30 * 60;
+
 /// The releases in a window, time order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NewsBook {
@@ -158,6 +163,16 @@ impl NewsBook {
             .collect()
     }
 
+    /// Minutes since the latest big USD release in the last 30 minutes, out or not yet out, for
+    /// the radar's after-release caution; None when there was none.
+    pub fn big_usd_since(&self, now: i64) -> Option<i64> {
+        self.between(now - AFTER_SHOCK_SECS, now + 1)
+            .iter()
+            .rev()
+            .find(|e| e.event.importance >= 3 && e.event.currency == "USD")
+            .map(|e| (now - e.event.time_utc) / 60)
+    }
+
     /// The big release due within 15 minutes of `now`, if any (C2.25): the first one ahead,
     /// with the other big ones at that moment counted once per plain name.
     pub fn big_soon(&self, now: i64) -> Option<BigSoon> {
@@ -215,6 +230,23 @@ mod tests {
 
     fn reaction(value_id: i64, event_id: i64, ret_1h: f64, surprise: f64) -> Reaction {
         Reaction { value_id, event_id, time_utc: 0, surprise: Some(surprise), base_price: 3700.0, ret_1h: Some(ret_1h), ..Reaction::default() }
+    }
+
+    #[test]
+    fn big_usd_since_counts_the_last_30_minutes_released_or_not() {
+        let mut out = ev(1, 10, NOW - 12 * 60 - 30, "CPI y/y", 3);
+        out.actual = Some(3.1);
+        let book = |events: Vec<CalendarEvent>| NewsBook::build(events, &[], NOW - DAY, NOW + DAY);
+        assert_eq!(book(vec![out.clone()]).big_usd_since(NOW), Some(12), "released, actual in");
+        assert_eq!(book(vec![ev(2, 11, NOW, "NFP", 3)]).big_usd_since(NOW), Some(0), "due this second");
+        assert_eq!(book(vec![ev(3, 12, NOW - 30 * 60, "NFP", 3)]).big_usd_since(NOW), Some(30));
+        assert_eq!(book(vec![ev(4, 13, NOW - 31 * 60, "NFP", 3)]).big_usd_since(NOW), None, "too long ago");
+        assert_eq!(book(vec![ev(5, 14, NOW + 60, "NFP", 3)]).big_usd_since(NOW), None, "not yet");
+        assert_eq!(book(vec![ev(6, 15, NOW - 60, "Claims", 2)]).big_usd_since(NOW), None, "not big");
+        let mut eur = ev(7, 16, NOW - 60, "ECB", 3);
+        eur.currency = "EUR".into();
+        assert_eq!(book(vec![eur]).big_usd_since(NOW), None, "not USD");
+        assert_eq!(book(vec![out, ev(8, 17, NOW - 5 * 60, "ISM", 3)]).big_usd_since(NOW), Some(5), "the latest one");
     }
 
     #[test]
