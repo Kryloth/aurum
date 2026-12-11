@@ -197,32 +197,119 @@ pub fn gauge_arc(c: Pos2, r: f32, fraction: f32) -> Vec<Pos2> {
 // Guard status line
 // ---------------------------------------------------------------------------------------------
 
-/// The status line: the guard's soft warnings take turns, five seconds each; without one, the
-/// state in a few words.
-pub fn status_text(g: Option<&GuardSnapshot>, now: i64) -> (String, bool) {
-    let Some(g) = g else { return ("Iron Guard: waiting for the account".into(), false) };
+/// The sign before the status line's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusIcon {
+    Shield,
+    Warning,
+    None,
+}
+
+/// What the status line shows ("Timer", Mulla's pick, 2026-12-11): the edge and sign colour, the
+/// words, a figure at the right, and a bar along the bottom that runs down (0-1) through a
+/// cooldown or a warning's turn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusView {
+    pub edge: Color32,
+    pub icon: StatusIcon,
+    pub text: String,
+    pub text_color: Color32,
+    pub right: Option<(String, Color32)>,
+    pub bar: Option<f32>,
+}
+
+/// How long each soft warning holds the line.
+const WARNING_TURN_SECS: i64 = 5;
+
+pub fn status_view(g: Option<&GuardSnapshot>, now: i64) -> StatusView {
+    let Some(g) = g else {
+        return StatusView {
+            edge: theme::BORDER_POPOVER,
+            icon: StatusIcon::None,
+            text: "Iron Guard: waiting for the account".into(),
+            text_color: theme::TEXT_MUTED,
+            right: None,
+            bar: None,
+        };
+    };
     // Soft warnings only while trading is open; Locked and Cooldown have the overlay's reason.
     if g.can_trade && !g.warnings.is_empty() {
-        let i = (now.div_euclid(5) as usize) % g.warnings.len();
-        return (format!("[!] {}", g.warnings[i]), true);
+        let n = g.warnings.len();
+        let i = (now.div_euclid(WARNING_TURN_SECS) as usize) % n;
+        let (right, bar) = if n > 1 {
+            let left = WARNING_TURN_SECS - now.rem_euclid(WARNING_TURN_SECS);
+            (Some((format!("{}/{n}", i + 1), theme::TEXT_MUTED)), Some(left as f32 / WARNING_TURN_SECS as f32))
+        } else {
+            (None, None)
+        };
+        return StatusView { edge: theme::WARNING, icon: StatusIcon::Warning, text: g.warnings[i].clone(), text_color: theme::WARNING, right, bar };
     }
-    let text = match g.state {
-        GuardStateKind::Open => format!("Iron Guard open · Today {}", theme::fmt_signed_money(g.realized_today.get())),
-        GuardStateKind::TargetReached => format!("Daily target reached · Today {}", theme::fmt_signed_money(g.realized_today.get())),
-        GuardStateKind::Cooldown => format!("Cooldown · {} left", theme::fmt_duration(g.cooldown_remaining_secs)),
-        GuardStateKind::Locked => "Trading locked for today".into(),
+    let today = || {
+        let v = g.realized_today.get();
+        let c = if v > 0.0 { theme::UP } else if v < 0.0 { theme::DOWN } else { theme::TEXT_SECONDARY };
+        Some((format!("Today {}", theme::fmt_signed_money(v)), c))
     };
-    (text, matches!(g.state, GuardStateKind::Cooldown | GuardStateKind::Locked))
+    let view = |edge: Color32, text: &str, text_color: Color32, right: Option<(String, Color32)>, bar: Option<f32>| StatusView {
+        edge,
+        icon: StatusIcon::Shield,
+        text: text.into(),
+        text_color,
+        right,
+        bar,
+    };
+    match g.state {
+        GuardStateKind::Open => view(theme::UP, "Iron Guard open", theme::TEXT_SECONDARY, today(), None),
+        GuardStateKind::TargetReached => view(theme::GOLD, "Daily target reached", theme::GOLD, today(), None),
+        GuardStateKind::Cooldown => {
+            let len = g.effective_rules.loss_cooldown_secs;
+            let bar = (len > 0).then(|| (g.cooldown_remaining_secs as f32 / len as f32).clamp(0.0, 1.0));
+            let left = format!("{} left", theme::fmt_duration(g.cooldown_remaining_secs));
+            view(theme::WARNING, "Cooldown", theme::WARNING, Some((left, theme::WARNING)), bar)
+        }
+        GuardStateKind::Locked => view(theme::DOWN, "Trading locked for today", theme::DOWN, None, None),
+    }
 }
 
 fn status_line(ui: &mut egui::Ui, g: Option<&GuardSnapshot>, now: i64) {
     let rect = ui.max_rect();
-    let (text, warn) = status_text(g, now);
-    let (fg, bg) = if warn { (theme::WARNING, theme::WARNING_BG) } else { (theme::TEXT_SECONDARY, theme::BG_CARD) };
-    ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_S), bg);
+    let v = status_view(g, now);
     let painter = ui.painter_at(rect);
-    painter.text(Pos2::new(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, &text, theme::font(theme::FONT_SMALL), fg);
-    ui.interact(rect, ui.id().with("status"), Sense::hover()).on_hover_text(text);
+    // A dark tile with the state's colour as its edge, as the radar and the account strip.
+    painter.rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, theme::BG_BASE);
+    painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, v.edge);
+    let cy = rect.center().y;
+    let mut x = rect.left() + 3.0 + 10.0;
+    match v.icon {
+        StatusIcon::Shield => {
+            widgets::shield(&painter, Pos2::new(x + 5.0, cy), v.edge);
+            x += 18.0;
+        }
+        StatusIcon::Warning => {
+            let m = Pos2::new(x + 5.0, cy);
+            painter.add(egui::Shape::convex_polygon(vec![m + Vec2::new(0.0, -5.0), m + Vec2::new(5.0, 4.0), m + Vec2::new(-5.0, 4.0)], v.edge, Stroke::NONE));
+            x += 18.0;
+        }
+        StatusIcon::None => {}
+    }
+    let mut right_edge = rect.right() - 10.0;
+    if let Some((text, color)) = &v.right {
+        let r = painter.text(Pos2::new(right_edge, cy), Align2::RIGHT_CENTER, text, theme::font_numbers(theme::FONT_SMALL), *color);
+        right_edge = r.left() - 10.0;
+    }
+    let words = painter.with_clip_rect(Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(right_edge, rect.bottom())).intersect(rect));
+    words.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &v.text, theme::font(theme::FONT_SMALL), v.text_color);
+    // The bar along the bottom that runs down through a cooldown or a warning's turn.
+    if let Some(f) = v.bar {
+        let w = (rect.width() - 3.0) * f;
+        painter.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 3.0, rect.bottom() - 2.0), Vec2::new(w, 2.0)), CornerRadius::ZERO, v.edge);
+        // It moves every second, so draw again then.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let tip = match &v.right {
+        Some((r, _)) => format!("{} \u{b7} {r}", v.text),
+        None => v.text.clone(),
+    };
+    ui.interact(rect, ui.id().with("status"), Sense::hover()).on_hover_text(tip);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -436,15 +523,41 @@ mod tests {
         let now = 1_796_817_600;
         let mut g = demo::snapshot(DemoState::Normal, now).guard.unwrap();
         g.warnings = vec!["first".into(), "second".into()];
-        assert_eq!(status_text(Some(&g), 0).0, "[!] first");
-        // Each warning holds for five seconds.
-        assert_eq!(status_text(Some(&g), 3).0, "[!] first");
-        assert_eq!(status_text(Some(&g), 5).0, "[!] second");
-        assert_eq!(status_text(Some(&g), 10).0, "[!] first");
+        // Each warning holds for five seconds; its bar runs down over them, and "1/2" counts.
+        let v = status_view(Some(&g), 0);
+        assert_eq!((v.text.as_str(), v.icon, v.right.map(|r| r.0), v.bar), ("first", StatusIcon::Warning, Some("1/2".to_string()), Some(1.0)));
+        let v = status_view(Some(&g), 3);
+        assert_eq!((v.text.as_str(), v.bar), ("first", Some(0.4)));
+        let v = status_view(Some(&g), 5);
+        assert_eq!((v.text.as_str(), v.right.map(|r| r.0)), ("second", Some("2/2".to_string())));
+        assert_eq!(status_view(Some(&g), 10).text, "first");
+        // One warning does not take turns: no count, no bar.
+        g.warnings = vec!["only".into()];
+        let v = status_view(Some(&g), 3);
+        assert_eq!((v.text.as_str(), v.right, v.bar), ("only", None, None));
+        // Open: the shield in green and today's P/L at the right.
         g.warnings.clear();
-        assert!(status_text(Some(&g), 0).0.starts_with("Iron Guard open · Today "));
+        let v = status_view(Some(&g), 0);
+        assert_eq!((v.text.as_str(), v.icon, v.edge), ("Iron Guard open", StatusIcon::Shield, theme::UP));
+        assert!(v.right.unwrap().0.starts_with("Today "));
         let locked = demo::snapshot(DemoState::Locked, now).guard.unwrap();
-        assert_eq!(status_text(Some(&locked), 0), ("Trading locked for today".to_string(), true));
+        let v = status_view(Some(&locked), 0);
+        assert_eq!((v.text.as_str(), v.edge, v.right, v.bar), ("Trading locked for today", theme::DOWN, None, None));
+        assert_eq!(status_view(None, 0).text, "Iron Guard: waiting for the account");
+    }
+
+    #[test]
+    fn the_cooldown_bar_runs_down_over_the_cooldown_length() {
+        let now = 1_796_817_600;
+        let mut g = demo::snapshot(DemoState::Cooldown, now).guard.unwrap();
+        g.effective_rules.loss_cooldown_secs = 600;
+        g.cooldown_remaining_secs = 450;
+        let v = status_view(Some(&g), now);
+        assert_eq!((v.text.as_str(), v.edge, v.bar), ("Cooldown", theme::WARNING, Some(0.75)));
+        assert_eq!(v.right.unwrap().0, format!("{} left", theme::fmt_duration(450)));
+        // A cooldown longer than today's setting (the rule changed) never overfills the bar.
+        g.cooldown_remaining_secs = 900;
+        assert_eq!(status_view(Some(&g), now).bar, Some(1.0));
     }
 
     #[test]

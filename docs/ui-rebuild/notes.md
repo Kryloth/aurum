@@ -1043,3 +1043,14 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   shows in full on hover.
 - The verdict-to-colour match is unchanged on purpose: the radar fix (`fix/radar-reversal`, its
   own session) may add a verdict there, and the two branches should merge without a clash.
+
+### Guard status line: "C · Timer" (Mulla's pick, 2026-12-11)
+
+- A dark tile with the state's colour as its edge (open green, target gold, cooldown amber,
+  locked red, a soft warning amber), the Guard's shield (a warning sign for a soft warning), the
+  words at the left and a figure at the right (today's P/L, the cooldown left, or "1/2" while
+  warnings take turns). `status_view` replaces `status_text` and holds all of it.
+- The bar along the bottom runs down through a cooldown (left over today's
+  `effective_rules.loss_cooldown_secs`, clamped, so no Guard change was needed) and through each
+  warning's five-second turn when there is more than one. While a bar shows, the line asks for a
+  repaint every 250 ms.
