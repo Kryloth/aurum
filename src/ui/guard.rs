@@ -15,9 +15,11 @@ use std::sync::Arc;
 
 /// The title and up to three lines of the lock or cooldown reason, in full (as the old banner).
 pub const STATUS_H: f32 = 96.0;
-/// The curve, the three gauges under it, the rules in force and the pending-rules note, at the
-/// narrowest panel.
-pub const CURVE_H: f32 = 362.0;
+/// The curve card: the title, the curve, the separator, the gauges, the four tiles of the rules
+/// in force and the one-line pending note, at any panel width.
+pub const CURVE_H: f32 = 384.0;
+/// A tile of the rules in force.
+const ACTIVE_TILE_H: f32 = 34.0;
 /// The lock button alone.
 pub const ACTIONS_H: f32 = 40.0;
 /// A rule's row, a group's header, and the card's fixed parts (title, padding, Save).
@@ -43,13 +45,20 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
 }
 
 /// The status card's title and its line under it, for each state.
-pub fn status_text(g: Option<&GuardSnapshot>) -> (&'static str, Option<String>, Color32) {
-    let Some(g) = g else { return ("Iron Guard", Some("Waiting for the account.".into()), theme::TEXT_MUTED) };
+/// How much of the cooldown is left, 0-1 (the ring drains with it); none outside a cooldown.
+pub fn cooldown_fraction(g: &GuardSnapshot) -> Option<f32> {
+    let len = g.effective_rules.loss_cooldown_secs;
+    (g.state == GuardStateKind::Cooldown && len > 0).then(|| (g.cooldown_remaining_secs as f32 / len as f32).clamp(0.0, 1.0))
+}
+
+/// The status card's title and its line under it, for each state.
+pub fn status_text(g: Option<&GuardSnapshot>) -> (String, Option<String>, Color32) {
+    let Some(g) = g else { return ("Iron Guard".into(), Some("Waiting for the account.".into()), theme::TEXT_MUTED) };
     match g.state {
-        GuardStateKind::Locked => ("Locked for today", g.lock_reason.clone(), theme::DOWN),
-        GuardStateKind::Cooldown => ("Cooldown active", g.cooldown_reason.clone().or_else(|| g.lock_reason.clone()), theme::DOWN),
-        GuardStateKind::TargetReached => ("Daily target reached", Some("Trading stays open up to the hard ceiling.".into()), theme::GOLD),
-        GuardStateKind::Open => ("Iron Guard open", Some("Trading is open.".into()), theme::UP),
+        GuardStateKind::Locked => ("Locked for today".into(), g.lock_reason.clone(), theme::DOWN),
+        GuardStateKind::Cooldown => ("Cooldown active".into(), g.cooldown_reason.clone().or_else(|| g.lock_reason.clone()), theme::DOWN),
+        GuardStateKind::TargetReached => ("Daily target reached".into(), Some("Trading stays open up to the hard ceiling.".into()), theme::GOLD),
+        GuardStateKind::Open => ("Iron Guard open".into(), Some("Trading is open.".into()), theme::UP),
     }
 }
 
@@ -67,14 +76,16 @@ fn edged_card(ui: &mut egui::Ui, edge: Color32, inset_left: f32, add: impl FnOnc
     (used.bottom() - inner.bottom()).max(used.right() - inner.right())
 }
 
-/// The state's one word under the shield in its ring.
-fn state_word(g: Option<&GuardSnapshot>) -> &'static str {
-    match g.map(|g| &g.state) {
-        Some(GuardStateKind::Open) => "Open",
-        Some(GuardStateKind::TargetReached) => "Target",
-        Some(GuardStateKind::Cooldown) => "Cooldown",
-        Some(GuardStateKind::Locked) => "Locked",
-        None => "Waiting",
+/// The words in the status ring under the shield: the state, or during a cooldown the time
+/// left and "left" under it (Mulla: "add a time for the cooldown active so user know how much
+/// longer the cooldown is").
+pub fn ring_words(g: Option<&GuardSnapshot>) -> (String, Option<&'static str>) {
+    match g.map(|g| (&g.state, g.cooldown_remaining_secs)) {
+        Some((GuardStateKind::Cooldown, left)) => (theme::fmt_duration(left), Some("left")),
+        Some((GuardStateKind::Open, _)) => ("Open".into(), None),
+        Some((GuardStateKind::TargetReached, _)) => ("Target".into(), None),
+        Some((GuardStateKind::Locked, _)) => ("Locked".into(), None),
+        None => ("Waiting".into(), None),
     }
 }
 
@@ -86,7 +97,7 @@ fn status_card(ui: &mut egui::Ui, g: Option<&GuardSnapshot>) -> f32 {
     let over = edged_card(ui, color, 2.0 * RING_R + 16.0, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(title).font(theme::font_semibold(theme::FONT_BODY)).color(color));
+            ui.label(RichText::new(&title).font(theme::font_semibold(theme::FONT_BODY)).color(color));
             // Today's P/L at the right of the title.
             if let Some(g) = g {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -101,23 +112,41 @@ fn status_card(ui: &mut egui::Ui, g: Option<&GuardSnapshot>) -> f32 {
         }
     });
     let p = ui.painter_at(rect);
-    p.circle_stroke(c, RING_R, Stroke::new(4.0_f32, color));
-    widgets::shield(&p, c - Vec2::new(0.0, 5.0), color);
-    p.text(c + Vec2::new(0.0, 11.0), Align2::CENTER_CENTER, state_word(g), theme::font(9.0), color);
+    // A cooldown's ring drains as it runs out; otherwise the ring is whole.
+    match g.and_then(cooldown_fraction) {
+        Some(f) => {
+            widgets::ring(&p, c, RING_R, 4.0, f, color);
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        None => {
+            p.circle_stroke(c, RING_R, Stroke::new(4.0_f32, color));
+        }
+    }
+    let (word, under) = ring_words(g);
+    match under {
+        // The time left, large, and "left" under it; the shield above.
+        Some(under) => {
+            widgets::shield(&p, c - Vec2::new(0.0, 12.0), color);
+            p.text(c + Vec2::new(0.0, 3.0), Align2::CENTER_CENTER, word, theme::font_numbers(10.0), color);
+            p.text(c + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, under, theme::font(9.0), color);
+        }
+        None => {
+            widgets::shield(&p, c - Vec2::new(0.0, 5.0), color);
+            p.text(c + Vec2::new(0.0, 11.0), Align2::CENTER_CENTER, word, theme::font(9.0), color);
+        }
+    }
     over
 }
 
-/// The rules in force today, in one line (as before).
-pub fn active_line(g: &GuardSnapshot) -> String {
+/// The rules in force today as four tiles: label and figure (Mulla's idea, 2026-12-11).
+pub fn active_tiles(g: &GuardSnapshot) -> [(&'static str, String); 4] {
     let eff = &g.effective_rules;
-    format!(
-        "Active today, frozen until the next day: loss \u{2212}${:.0} \u{b7} give-back ${:.0} (arms at +${:.0}) \u{b7} caps {:.2} lot per order, {:.2} per batch",
-        eff.daily_loss_limit,
-        eff.peak_giveback_limit,
-        eff.peak_lock_arm_at,
-        eff.max_order_lots,
-        eff.max_batch_lots
-    )
+    [
+        ("Loss limit", format!("\u{2212}${:.0}", eff.daily_loss_limit)),
+        ("Give-back lock", format!("${:.0} \u{b7} arms at +${:.0}", eff.peak_giveback_limit, eff.peak_lock_arm_at)),
+        ("Per order", format!("{:.2} lot", eff.max_order_lots)),
+        ("Per batch", format!("{:.2} lot", eff.max_batch_lots)),
+    ]
 }
 
 fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
@@ -125,7 +154,7 @@ fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.label(RichText::new("Today's P/L and the Iron Guard floor").font(theme::font_semibold(theme::FONT_SMALL)).color(theme::GOLD));
         let curve = snap.desk.as_ref().and_then(|d| d.account.as_ref()).map(|a| a.intraday_curve.as_slice()).unwrap_or(&[]);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 110.0), egui::Sense::hover());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 6.0, theme::BG_BASE);
         let peak = snap.guard.as_ref().map(|g| g.peak_pnl.get()).unwrap_or(0.0);
@@ -171,6 +200,11 @@ fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
             ("Hard ceiling", format!("+${:.0}", eff.daily_profit_ceiling), g.ceiling_progress_pct, theme::GOLD),
             ("Daily loss limit", format!("\u{2212}${:.0}", eff.daily_loss_limit), g.loss_progress_pct, theme::DOWN),
         ];
+        // A hairline between the curve and the gauges.
+        ui.add_space(6.0);
+        let (sep, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().hline(sep.x_range(), sep.center().y, Stroke::new(1.0_f32, theme::BORDER));
+        ui.add_space(2.0);
         let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), GAUGES_H), egui::Sense::hover());
         let p = ui.painter_at(row);
         let cell = row.width() / 3.0;
@@ -182,20 +216,30 @@ fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
             p.text(Pos2::new(cx, c.y + GAUGE_R + 13.0), Align2::CENTER_CENTER, label, theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
             p.text(Pos2::new(cx, c.y + GAUGE_R + 27.0), Align2::CENTER_CENTER, amount, theme::font_numbers(theme::FONT_SMALL), theme::TEXT_SECONDARY);
         }
-        ui.label(RichText::new(active_line(g)).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+        // The rules in force today as four tiles under their heading (Mulla's idea).
+        ui.add_space(4.0);
+        ui.label(RichText::new("Active today, frozen until the next day").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+        let (grid, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 2.0 * ACTIVE_TILE_H + 4.0), egui::Sense::hover());
+        let p = ui.painter_at(grid);
+        let cell = (grid.width() - 4.0) / 2.0;
+        for (i, (label, value)) in active_tiles(g).into_iter().enumerate() {
+            let (col, row) = (i % 2, i / 2);
+            let r = egui::Rect::from_min_size(grid.min + Vec2::new(col as f32 * (cell + 4.0), row as f32 * (ACTIVE_TILE_H + 4.0)), Vec2::new(cell, ACTIVE_TILE_H));
+            p.rect_filled(r, egui::CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
+            p.text(r.left_top() + Vec2::new(8.0, 4.0), Align2::LEFT_TOP, label, theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
+            p.text(r.left_bottom() + Vec2::new(8.0, -4.0), Align2::LEFT_BOTTOM, &value, theme::font_numbers(theme::FONT_SMALL), theme::TEXT);
+        }
         if g.has_pending_rule_changes {
-            ui.label(
-                RichText::new("[!] Rule edits are saved and take effect the next trading day (they cannot loosen mid-session).")
-                    .size(theme::FONT_SMALL)
-                    .color(theme::WARNING),
-            );
+            // One line, so the card keeps no empty room for it; the whole sentence on hover.
+            ui.add(egui::Label::new(RichText::new("[!] Saved rule edits start the next trading day.").size(theme::FONT_SMALL).color(theme::WARNING)).truncate())
+                .on_hover_text("Rule edits are saved and take effect the next trading day (they cannot loosen mid-session).");
         }
     })
 }
 
 /// The gauges' row and their rings.
-const GAUGES_H: f32 = 108.0;
-const GAUGE_R: f32 = 24.0;
+const GAUGES_H: f32 = 96.0;
+const GAUGE_R: f32 = 21.0;
 
 /// The lock for the rest of today, outlined in amber with a painted padlock.
 fn actions_card(ui: &mut egui::Ui, engine: &Arc<Engine>, _snap: &LiveSnapshot, _state: &mut CockpitState) -> f32 {
@@ -384,6 +428,41 @@ mod tests {
         });
         let d = &state.draft.as_ref().unwrap().edit.discipline;
         assert_eq!((d.news_block_mins, d.default_emergency_sl, d.max_spread_warn), (300, Dollars::new(20_000.0), 50.0));
+    }
+
+    #[test]
+    fn the_rules_in_force_read_as_four_tiles() {
+        // Mulla: "we could turn this text into a tile". The same figures as the old line.
+        let mut g = demo::snapshot(DemoState::Normal, 1_796_817_600).guard.unwrap();
+        g.effective_rules.daily_loss_limit = Dollars::new(100.0);
+        g.effective_rules.peak_giveback_limit = Dollars::new(60.0);
+        g.effective_rules.peak_lock_arm_at = Dollars::new(100.0);
+        g.effective_rules.max_order_lots = Lots::new(2.0);
+        g.effective_rules.max_batch_lots = Lots::new(5.0);
+        assert_eq!(
+            active_tiles(&g),
+            [
+                ("Loss limit", "\u{2212}$100".to_string()),
+                ("Give-back lock", "$60 \u{b7} arms at +$100".to_string()),
+                ("Per order", "2.00 lot".to_string()),
+                ("Per batch", "5.00 lot".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cooldown_says_how_long_is_left_and_its_ring_drains() {
+        // Mulla: "add a time for the cooldown active so user know how much longer".
+        let mut g = demo::snapshot(DemoState::Cooldown, 1_796_817_600).guard.unwrap();
+        g.effective_rules.loss_cooldown_secs = 600;
+        g.cooldown_remaining_secs = 150;
+        // The time sits in the ring (the title row has today's P/L at its right).
+        assert_eq!(status_text(Some(&g)).0, "Cooldown active");
+        assert_eq!(ring_words(Some(&g)), (theme::fmt_duration(150), Some("left")));
+        assert_eq!(cooldown_fraction(&g), Some(0.25));
+        let open = demo::snapshot(DemoState::Normal, 1_796_817_600).guard.unwrap();
+        assert_eq!((status_text(Some(&open)).0, cooldown_fraction(&open)), ("Iron Guard open".to_string(), None));
+        assert_eq!(ring_words(Some(&open)), ("Open".to_string(), None));
     }
 
     #[test]

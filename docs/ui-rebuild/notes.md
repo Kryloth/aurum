@@ -1229,3 +1229,10 @@ Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build i
 - The rules fold into two groups, "From the next trading day" and "As soon as you save", both
   folded until opened (`CockpitState::guard_rules_open`); the slot's height follows only that
   choice (`rules_h`). Save rules stays under both groups.
+- (After Mulla's look) A hairline separates the curve from the gauges. The rules in force are
+  four tiles under "Active today, frozen until the next day" (`active_tiles`: loss limit,
+  give-back lock with where it arms, per order, per batch), Mulla's idea; the wrapping line they
+  replace left empty room at the default width. The pending note is one line (the whole sentence
+  on hover). The card is 384 px at any width. During a cooldown the status ring drains with the
+  time left and shows it inside, "7m 00s left" (`ring_words`, `cooldown_fraction`; Mulla: "add a
+  time for the cooldown active").
