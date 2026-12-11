@@ -1212,3 +1212,20 @@ Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build i
   a click on its header (a painted arrow, the day, its count and net) folds or opens it. The
   newest day starts open and the earlier days folded; a choice is kept in egui's memory for the
   session (`day_open`). No Harness test clicks a header yet; the choice logic is unit-tested.
+
+### Guard tab: "B · Gauges", changed by Mulla (2026-12-11)
+
+- Mulla: "Let's do B but move the gauge below the line chart, remove the done for today button,
+  just lock for today button is enough".
+- Status: a dark card with the state's colour as its edge, the Guard's shield and the state's
+  word in a ring of that colour, the title with today's P/L at its right, the reason under it.
+- Today's P/L curve (gold edge) with the target, ceiling and loss-limit gauges under it
+  (`widgets::ring`, `widgets::arc_points`), then the rules in force and the pending note. The
+  "Peak" label moves under its line when the line is near the top (it was cut off there).
+- The lock for the rest of today alone, outlined in amber with a painted padlock (ACTIONS_H 40).
+  "Done for today" left the tab, with its Settings checkbox; `Engine::done_for_today`,
+  `close_mt5_terminal` and the `close_mt5_on_done` field stay (the shared config file keeps its
+  shape) so the button could come back.
+- The rules fold into two groups, "From the next trading day" and "As soon as you save", both
+  folded until opened (`CockpitState::guard_rules_open`); the slot's height follows only that
+  choice (`rules_h`). Save rules stays under both groups.

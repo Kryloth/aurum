@@ -1,7 +1,7 @@
-//! The Guard tab (design "Right panel tabs": "as today, restyled, plus the three config fields
-//! that have no UI"). Four fixed slots: the guard's status, today's P/L curve with the target,
-//! ceiling and loss-limit bars, "Walk away clean" (lock today, Done for today), and the rules
-//! for the next day. The rules, the lock, the override and Done for today behave as before.
+//! The Guard tab (design "Right panel tabs"; "B · Gauges", Mulla's pick, 2026-12-11). Four fixed
+//! slots: the guard's status with today's P/L, today's P/L curve with the target, ceiling and
+//! loss-limit gauges under it, the lock for today, and the rules in two folding groups. "Done for
+//! today" left the tab (Mulla: "just lock for today button is enough").
 
 use crate::config::{ConfigDraft, DisciplineConfig};
 use crate::discipline::{GuardSnapshot, GuardStateKind};
@@ -9,22 +9,29 @@ use crate::engine::{Engine, LiveSnapshot};
 use crate::model::{Dollars, Lots};
 use crate::ui::cockpit::CockpitState;
 use crate::ui::theme;
-use crate::ui::widgets::{self, fixed_card, slot};
+use crate::ui::widgets::{self, slot};
 use egui::{Align2, Color32, Pos2, RichText, Stroke, Vec2};
 use std::sync::Arc;
-use std::time::Instant;
 
 /// The title and up to three lines of the lock or cooldown reason, in full (as the old banner).
 pub const STATUS_H: f32 = 96.0;
-/// Room for the pending-rules note at the narrowest panel (330 ran 8 px short).
-pub const CURVE_H: f32 = 350.0;
-pub const ACTIONS_H: f32 = 124.0;
-/// Fourteen rule rows, three switches and the save button at the narrowest panel.
-pub const RULES_H: f32 = 610.0;
-/// "Done for today" ignores a second click this soon (an accidental double-click), and forgets
-/// the first after 4 s (as before).
-const DONE_DOUBLE_CLICK_GUARD_MS: u128 = 400;
-const DONE_CONFIRM_MS: u128 = 4000;
+/// The curve, the three gauges under it, the rules in force and the pending-rules note, at the
+/// narrowest panel.
+pub const CURVE_H: f32 = 362.0;
+/// The lock button alone.
+pub const ACTIONS_H: f32 = 40.0;
+/// A rule's row, a group's header, and the card's fixed parts (title, padding, Save).
+const RULE_ROW_H: f32 = 27.0;
+const GROUP_H: f32 = 30.0;
+const RULES_FIXED_H: f32 = 24.0 + 22.0 + 2.0 * GROUP_H + 54.0;
+const RING_R: f32 = 28.0;
+
+/// The rules card's height with its groups open or folded: a fixed slot that only the user's
+/// folding changes, never the data.
+pub fn rules_h(open: [bool; 2]) -> f32 {
+    let rows = |next_day: bool| RULES.iter().filter(|r| r.next_day == next_day).count() as f32 * RULE_ROW_H;
+    RULES_FIXED_H + if open[0] { rows(true) } else { 0.0 } + if open[1] { rows(false) } else { 0.0 }
+}
 
 pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) {
     let w = ui.available_width();
@@ -32,7 +39,7 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
     slot(ui, "guard.status", Vec2::new(w, STATUS_H), |ui| status_card(ui, snap.guard.as_ref()));
     slot(ui, "guard.curve", Vec2::new(w, CURVE_H), |ui| curve_card(ui, snap));
     slot(ui, "guard.actions", Vec2::new(w, ACTIONS_H), |ui| actions_card(ui, engine, snap, state));
-    slot(ui, "guard.rules", Vec2::new(w, RULES_H), |ui| rules_card(ui, engine, snap, state));
+    slot(ui, "guard.rules", Vec2::new(w, rules_h(state.guard_rules_open)), |ui| rules_card(ui, engine, snap, state));
 }
 
 /// The status card's title and its line under it, for each state.
@@ -46,14 +53,58 @@ pub fn status_text(g: Option<&GuardSnapshot>) -> (&'static str, Option<String>, 
     }
 }
 
+/// A dark card with a colour edge, as the rest of the panel; `add` lays out inside. Returns how
+/// far the content runs past the card's padding (at most 0 when it fits).
+fn edged_card(ui: &mut egui::Ui, edge: Color32, inset_left: f32, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+    let rect = ui.max_rect();
+    ui.painter().rect_filled(rect, egui::CornerRadius { nw: 0, sw: 0, ne: theme::RADIUS_M, se: theme::RADIUS_M }, theme::BG_BASE);
+    ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), egui::CornerRadius::ZERO, edge);
+    let inner = egui::Rect::from_min_max(rect.min + Vec2::new(3.0 + 12.0 + inset_left, 10.0), rect.max - Vec2::new(12.0, 10.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    child.shrink_clip_rect(rect);
+    add(&mut child);
+    let used = child.min_rect();
+    (used.bottom() - inner.bottom()).max(used.right() - inner.right())
+}
+
+/// The state's one word under the shield in its ring.
+fn state_word(g: Option<&GuardSnapshot>) -> &'static str {
+    match g.map(|g| &g.state) {
+        Some(GuardStateKind::Open) => "Open",
+        Some(GuardStateKind::TargetReached) => "Target",
+        Some(GuardStateKind::Cooldown) => "Cooldown",
+        Some(GuardStateKind::Locked) => "Locked",
+        None => "Waiting",
+    }
+}
+
 fn status_card(ui: &mut egui::Ui, g: Option<&GuardSnapshot>) -> f32 {
-    fixed_card(ui, |ui| {
-        let (title, line, color) = status_text(g);
-        ui.label(RichText::new(title).font(theme::font_semibold(theme::FONT_BODY)).color(color));
+    let (title, line, color) = status_text(g);
+    let rect = ui.max_rect();
+    // The state as the Guard's shield in a ring of its colour, at the left.
+    let c = Pos2::new(rect.left() + 3.0 + 12.0 + RING_R + 2.0, rect.center().y);
+    let over = edged_card(ui, color, 2.0 * RING_R + 16.0, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).font(theme::font_semibold(theme::FONT_BODY)).color(color));
+            // Today's P/L at the right of the title.
+            if let Some(g) = g {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = g.realized_today.get();
+                    ui.label(RichText::new(theme::fmt_signed_money(r)).font(theme::font_numbers(theme::FONT_BODY)).color(if r >= 0.0 { theme::UP } else { theme::DOWN }));
+                    ui.label(RichText::new("Today").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+                });
+            }
+        });
         if let Some(line) = line {
             ui.label(RichText::new(line).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
         }
-    })
+    });
+    let p = ui.painter_at(rect);
+    p.circle_stroke(c, RING_R, Stroke::new(4.0_f32, color));
+    widgets::shield(&p, c - Vec2::new(0.0, 5.0), color);
+    p.text(c + Vec2::new(0.0, 11.0), Align2::CENTER_CENTER, state_word(g), theme::font(9.0), color);
+    over
 }
 
 /// The rules in force today, in one line (as before).
@@ -70,11 +121,11 @@ pub fn active_line(g: &GuardSnapshot) -> String {
 }
 
 fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
-    fixed_card(ui, |ui| {
+    edged_card(ui, theme::GOLD, 0.0, |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.label(RichText::new("Today's P/L and the Iron Guard floor").font(theme::font_semibold(theme::FONT_SMALL)).color(theme::GOLD));
         let curve = snap.desk.as_ref().and_then(|d| d.account.as_ref()).map(|a| a.intraday_curve.as_slice()).unwrap_or(&[]);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 110.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), egui::Sense::hover());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 6.0, theme::BG_BASE);
         let peak = snap.guard.as_ref().map(|g| g.peak_pnl.get()).unwrap_or(0.0);
@@ -93,7 +144,9 @@ fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
         if peak > 0.0 {
             let yp = y_of(peak);
             p.line_segment([Pos2::new(rect.min.x, yp), Pos2::new(rect.max.x, yp)], Stroke::new(1.0_f32, theme::GOLD));
-            p.text(Pos2::new(rect.min.x + 5.0, yp - 2.0), Align2::LEFT_BOTTOM, format!("Peak +${peak:.0}"), theme::font_numbers(theme::FONT_SMALL), theme::GOLD);
+            // Above its line, or under it when the line is near the top (it was cut off there).
+            let (at, align) = if yp - 16.0 < rect.min.y { (yp + 2.0, Align2::LEFT_TOP) } else { (yp - 2.0, Align2::LEFT_BOTTOM) };
+            p.text(Pos2::new(rect.min.x + 5.0, at), align, format!("Peak +${peak:.0}"), theme::font_numbers(theme::FONT_SMALL), theme::GOLD);
         }
         if let Some(fl) = floor {
             let yf = y_of(fl);
@@ -112,9 +165,23 @@ fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
         }
         let Some(g) = snap.guard.as_ref() else { return };
         let eff = &g.effective_rules;
-        progress_row(ui, &format!("Daily target +${:.0}", eff.daily_profit_target), g.target_progress_pct, theme::UP);
-        progress_row(ui, &format!("Hard ceiling +${:.0}", eff.daily_profit_ceiling), g.ceiling_progress_pct, theme::GOLD);
-        progress_row(ui, &format!("Daily loss limit \u{2212}${:.0}", eff.daily_loss_limit), g.loss_progress_pct, theme::DOWN);
+        // The three limits as gauges under the curve (Mulla: "move the gauge below the line chart").
+        let gauges = [
+            ("Daily target", format!("+${:.0}", eff.daily_profit_target), g.target_progress_pct, theme::UP),
+            ("Hard ceiling", format!("+${:.0}", eff.daily_profit_ceiling), g.ceiling_progress_pct, theme::GOLD),
+            ("Daily loss limit", format!("\u{2212}${:.0}", eff.daily_loss_limit), g.loss_progress_pct, theme::DOWN),
+        ];
+        let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), GAUGES_H), egui::Sense::hover());
+        let p = ui.painter_at(row);
+        let cell = row.width() / 3.0;
+        for (i, (label, amount, pct, color)) in gauges.into_iter().enumerate() {
+            let cx = row.left() + cell * (i as f32 + 0.5);
+            let c = Pos2::new(cx, row.top() + 6.0 + GAUGE_R);
+            widgets::ring(&p, c, GAUGE_R, 6.0, (pct / 100.0) as f32, color);
+            p.text(c, Align2::CENTER_CENTER, format!("{pct:.0}%"), theme::font_numbers(theme::FONT_SMALL), color);
+            p.text(Pos2::new(cx, c.y + GAUGE_R + 13.0), Align2::CENTER_CENTER, label, theme::font(theme::FONT_SMALL - 1.0), theme::TEXT_MUTED);
+            p.text(Pos2::new(cx, c.y + GAUGE_R + 27.0), Align2::CENTER_CENTER, amount, theme::font_numbers(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+        }
         ui.label(RichText::new(active_line(g)).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
         if g.has_pending_rule_changes {
             ui.label(
@@ -126,59 +193,37 @@ fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
     })
 }
 
-fn progress_row(ui: &mut egui::Ui, label: &str, pct: f64, color: Color32) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("{pct:.0}%")).font(theme::font_numbers(theme::FONT_SMALL)).color(color));
-        });
-    });
-    widgets::progress_bar(ui, Vec2::new(ui.available_width(), 6.0), pct / 100.0, color);
-}
+/// The gauges' row and their rings.
+const GAUGES_H: f32 = 108.0;
+const GAUGE_R: f32 = 24.0;
 
-/// "Done for today"'s label: armed (waiting for the second click) or not, and whether MT5 closes
-/// too (as before).
-pub fn done_label(armed: bool, close_mt5: bool) -> &'static str {
-    match (armed, close_mt5) {
-        (true, true) => "Click again: lock, and close Aurum and MT5",
-        (true, false) => "Click again: lock, and exit Aurum",
-        (false, true) => "Done for today (lock, and close Aurum and MT5)",
-        (false, false) => "Done for today (lock, and exit Aurum)",
+/// The lock for the rest of today, outlined in amber with a painted padlock.
+fn actions_card(ui: &mut egui::Ui, engine: &Arc<Engine>, _snap: &LiveSnapshot, _state: &mut CockpitState) -> f32 {
+    let rect = ui.max_rect();
+    let b = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 34.0));
+    let resp = ui.interact(b, ui.id().with("lock_today"), egui::Sense::click());
+    let p = ui.painter_at(rect);
+    let fill = if resp.hovered() { theme::WARNING.gamma_multiply(0.12) } else { Color32::TRANSPARENT };
+    p.rect(b, egui::CornerRadius::same(theme::RADIUS_S), fill, Stroke::new(1.0_f32, theme::WARNING), egui::StrokeKind::Inside);
+    let label = "Lock trading for the rest of today";
+    let font = theme::font(theme::FONT_SMALL + 1.0);
+    let w = p.layout_no_wrap(label.to_string(), font.clone(), theme::WARNING).size().x + 18.0;
+    let x = b.center().x - w / 2.0;
+    // A padlock: its body and its shackle.
+    let c = Pos2::new(x + 5.0, b.center().y + 2.0);
+    p.rect_filled(egui::Rect::from_center_size(c, Vec2::new(10.0, 8.0)), egui::CornerRadius::same(2), theme::WARNING);
+    let shackle: Vec<Pos2> = (0..=12).map(|i| {
+        let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+        Pos2::new(c.x + 3.2 * a.cos(), c.y - 4.0 + 3.6 * a.sin())
+    }).collect();
+    p.add(egui::Shape::line(shackle, Stroke::new(1.6_f32, theme::WARNING)));
+    p.text(Pos2::new(x + 18.0, b.center().y), Align2::LEFT_CENTER, label, font, theme::WARNING);
+    if resp.on_hover_text("No new orders until tomorrow. Closing and moving stops still work.").clicked() {
+        if let Err(e) = engine.lock_for_today(None) {
+            engine.set_notice(e, true);
+        }
     }
-}
-
-fn actions_card(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> f32 {
-    fixed_card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.label(RichText::new("Walk away clean").font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
-        let lock = egui::Button::new(RichText::new("Lock trading for the rest of today").color(theme::GOLD))
-            .fill(theme::WARNING_BG)
-            .min_size(Vec2::new(ui.available_width(), 30.0));
-        if ui.add(lock).clicked() {
-            if let Err(e) = engine.lock_for_today(None) {
-                engine.set_notice(e, true);
-            }
-        }
-        let armed = state.confirm_done_day.is_some_and(|t| Instant::now().duration_since(t).as_millis() <= DONE_CONFIRM_MS);
-        let done = egui::Button::new(RichText::new(done_label(armed, snap.config.close_mt5_on_done)).color(theme::DOWN))
-            .fill(theme::DOWN_BG)
-            .min_size(Vec2::new(ui.available_width(), 32.0));
-        if ui.add(done).clicked() {
-            match state.confirm_done_day {
-                Some(at) => {
-                    let elapsed = Instant::now().duration_since(at).as_millis();
-                    if (DONE_DOUBLE_CLICK_GUARD_MS..=DONE_CONFIRM_MS).contains(&elapsed) {
-                        if engine.done_for_today(snap.config.close_mt5_on_done).is_ok() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    } else if elapsed > DONE_CONFIRM_MS {
-                        state.confirm_done_day = Some(Instant::now());
-                    }
-                }
-                None => state.confirm_done_day = Some(Instant::now()),
-            }
-        }
-    })
+    b.bottom() - rect.bottom()
 }
 
 /// A drag field over a money or lots value: it edits the number inside and keeps the type.
@@ -228,29 +273,59 @@ pub const RULES: [Rule; 17] = [
 ];
 
 fn rules_card(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> f32 {
+    let mut open = state.guard_rules_open;
     let shared = state.draft.get_or_insert_with(|| ConfigDraft::new(&snap.config));
     let mut saved = false;
-    let over = fixed_card(ui, |ui| {
+    let over = edged_card(ui, theme::BORDER_POPOVER, 0.0, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
         let d = &mut shared.edit.discipline;
         ui.label(RichText::new("Iron Guard rules").font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
-        // Two groups, each under the words that say when it applies (the engine's own split).
-        for (next_day, heading, color) in [(true, "From the next trading day:", theme::TEXT_MUTED), (false, "As soon as you save:", theme::WARNING)] {
-            ui.label(RichText::new(heading).size(theme::FONT_SMALL).color(color));
-            egui::Grid::new(("guard_rules", next_day)).num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
-                for rule in RULES.iter().filter(|r| r.next_day == next_day) {
-                    ui.label(RichText::new(rule.label).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
-                    (rule.draw)(ui, d);
-                    ui.end_row();
-                }
-            });
+        ui.add_space(6.0);
+        // Two groups, each under the words that say when it applies (the engine's own split); each
+        // folds from its header (Mulla's pick, "B · Gauges").
+        for (i, (next_day, heading, color)) in [(true, "From the next trading day", theme::TEXT), (false, "As soon as you save", theme::WARNING)].into_iter().enumerate() {
+            let count = RULES.iter().filter(|r| r.next_day == next_day).count();
+            let (head, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), GROUP_H), egui::Sense::click());
+            let p = ui.painter_at(head);
+            if resp.hovered() {
+                p.rect_filled(head, egui::CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
+            }
+            let a = Pos2::new(head.left() + 6.0, head.center().y);
+            let tri = if open[i] {
+                vec![a + Vec2::new(-4.0, -2.0), a + Vec2::new(4.0, -2.0), a + Vec2::new(0.0, 3.0)]
+            } else {
+                vec![a + Vec2::new(-2.0, -4.0), a + Vec2::new(3.0, 0.0), a + Vec2::new(-2.0, 4.0)]
+            };
+            p.add(egui::Shape::convex_polygon(tri, theme::TEXT_SECONDARY, Stroke::NONE));
+            p.text(Pos2::new(head.left() + 16.0, head.center().y), Align2::LEFT_CENTER, heading, theme::font_semibold(theme::FONT_SMALL), color);
+            p.text(Pos2::new(head.right() - 4.0, head.center().y), Align2::RIGHT_CENTER, count.to_string(), theme::font_numbers(theme::FONT_SMALL), theme::TEXT_MUTED);
+            if resp.on_hover_text(if open[i] { "Fold these rules" } else { "Show these rules" }).clicked() {
+                open[i] = !open[i];
+            }
+            if open[i] {
+                egui::Grid::new(("guard_rules", next_day)).num_columns(2).min_row_height(RULE_ROW_H - 4.0).spacing([10.0, 4.0]).show(ui, |ui| {
+                    for rule in RULES.iter().filter(|r| r.next_day == next_day) {
+                        ui.label(RichText::new(rule.label).size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
+                        (rule.draw)(ui, d);
+                        ui.end_row();
+                    }
+                });
+            }
         }
-        let save = ui.button("Save rules").on_hover_text("The limits apply from the next trading day; the rules under \"As soon as you save\" at once.");
-        if save.clicked() {
+        ui.add_space(8.0);
+        let (b, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), egui::Sense::click());
+        let fill = if resp.hovered() { theme::GOLD.gamma_multiply(0.12) } else { Color32::TRANSPARENT };
+        ui.painter().rect(b, egui::CornerRadius::same(theme::RADIUS_S), fill, Stroke::new(1.0_f32, theme::GOLD), egui::StrokeKind::Inside);
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, "Save rules", theme::font(theme::FONT_SMALL + 1.0), theme::GOLD);
+        if resp.on_hover_text("The limits apply from the next trading day; the rules under \"As soon as you save\" at once.").clicked() {
             saved = engine.save_new_config(shared.edit.clone()).is_ok();
         }
     });
+    state.guard_rules_open = open;
     if saved {
-        shared.saved();
+        if let Some(d) = state.draft.as_mut() {
+            d.saved();
+        }
     }
     over
 }
@@ -297,23 +372,26 @@ mod tests {
     fn opening_the_rules_leaves_stored_values_alone() {
         let engine = Engine::demo(demo::snapshot(DemoState::Normal, 1_796_817_600), demo::candle_store(1_796_817_600));
         let snap = engine.state.read().clone();
-        let mut state = CockpitState::default();
+        // Both groups open, so every field is drawn.
+        let mut state = CockpitState { guard_rules_open: [true, true], ..CockpitState::default() };
         let mut draft = ConfigDraft::new(&snap.config);
         (draft.edit.discipline.news_block_mins, draft.edit.discipline.default_emergency_sl, draft.edit.discipline.max_spread_warn) = (300, Dollars::new(20_000.0), 50.0);
         state.draft = Some(draft);
         let mut h = Harness::new(Vec2::new(400.0, 900.0));
         h.frame(|ui| {
             widgets::SlotRegistry::begin_frame(ui.ctx());
-            slot(ui, "r", Vec2::new(380.0, RULES_H), |ui| rules_card(ui, &engine, &snap, &mut state));
+            slot(ui, "r", Vec2::new(380.0, rules_h([true, true])), |ui| rules_card(ui, &engine, &snap, &mut state));
         });
         let d = &state.draft.as_ref().unwrap().edit.discipline;
         assert_eq!((d.news_block_mins, d.default_emergency_sl, d.max_spread_warn), (300, Dollars::new(20_000.0), 50.0));
     }
 
     #[test]
-    fn done_for_today_says_what_it_will_do() {
-        assert_eq!(done_label(false, true), "Done for today (lock, and close Aurum and MT5)");
-        assert_eq!(done_label(true, false), "Click again: lock, and exit Aurum");
+    fn the_rules_slot_grows_only_with_the_groups_you_open() {
+        // Mulla's pick (B): the rules fold into two groups, both folded until opened.
+        assert_eq!(CockpitState::default().guard_rules_open, [false, false]);
+        let (none, limits, alerts, both) = (rules_h([false, false]), rules_h([true, false]), rules_h([false, true]), rules_h([true, true]));
+        assert!(none < alerts && alerts < limits && limits < both, "{none} {alerts} {limits} {both}");
     }
 
     /// Every card fits its slot at the narrowest panel, in each guard state.
@@ -327,7 +405,8 @@ mod tests {
             if let Some(g) = snap.guard.as_mut() {
                 g.has_pending_rule_changes = true;
             }
-            let mut state = CockpitState::default();
+            // Both rule groups open: the tallest the rules card gets.
+            let mut state = CockpitState { guard_rules_open: [true, true], ..CockpitState::default() };
             let mut h = Harness::new(Vec2::new(w + 16.0, 1600.0));
             h.frame(|ui| {
                 widgets::SlotRegistry::begin_frame(ui.ctx());
@@ -335,7 +414,7 @@ mod tests {
                     ("status", slot(ui, "s", Vec2::new(w, STATUS_H), |ui| status_card(ui, snap.guard.as_ref()))),
                     ("curve", slot(ui, "c", Vec2::new(w, CURVE_H), |ui| curve_card(ui, &snap))),
                     ("actions", slot(ui, "a", Vec2::new(w, ACTIONS_H), |ui| actions_card(ui, &engine, &snap, &mut state))),
-                    ("rules", slot(ui, "r", Vec2::new(w, RULES_H), |ui| rules_card(ui, &engine, &snap, &mut state))),
+                    ("rules", slot(ui, "r", Vec2::new(w, rules_h([true, true])), |ui| rules_card(ui, &engine, &snap, &mut state))),
                 ];
                 for (name, over) in fits {
                     assert!(over <= 0.0, "{st:?}: the {name} card runs {over} px past its slot");

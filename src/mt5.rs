@@ -829,6 +829,8 @@ pub fn is_mt5_running() -> bool {
 }
 
 /// Gracefully closes MetaTrader 5 terminal64.exe (used by "Done for Today" when opted in).
+// Only "Done for today" closed the terminal; kept with it (see `Engine::done_for_today`).
+#[allow(dead_code)]
 pub fn close_mt5_terminal() -> bool {
     let mut cmd = Command::new("taskkill");
     cmd.args(["/IM", "terminal64.exe"])

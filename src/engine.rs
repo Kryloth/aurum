@@ -1096,6 +1096,9 @@ impl Engine {
         Ok(())
     }
 
+    // Kept for a "Done for today" button to come back: Mulla took it off the Guard tab
+    // (2026-12-11, "just lock for today button is enough").
+    #[allow(dead_code)]
     pub fn done_for_today(self: &Arc<Self>, close_mt5: bool) -> Result<(), String> {
         self.ensure_live()?;
         self.lock_for_today(Some("Done for Today — locked & closed cleanly.".into()))?;

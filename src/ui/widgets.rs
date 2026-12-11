@@ -630,6 +630,31 @@ pub fn shield(painter: &Painter, c: Pos2, color: Color32) {
     painter.add(egui::Shape::line([v(-2.0, 0.0), v(-0.5, 1.6), v(2.2, -1.4)].map(|p| c + p).to_vec(), Stroke::new(1.2_f32, color)));
 }
 
+/// The points of an arc on a ring of radius `r` at `c`: clockwise from the top, `fraction` (0-1)
+/// of the way round; none for nothing.
+pub fn arc_points(c: Pos2, r: f32, fraction: f32) -> Vec<Pos2> {
+    let f = fraction.clamp(0.0, 1.0);
+    let steps = (f * 72.0).ceil() as usize;
+    if steps == 0 {
+        return Vec::new();
+    }
+    (0..=steps)
+        .map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * f * i as f32 / steps as f32;
+            Pos2::new(c.x + r * a.cos(), c.y + r * a.sin())
+        })
+        .collect()
+}
+
+/// A ring: its track, and `fraction` of it in `color` from the top, clockwise.
+pub fn ring(painter: &Painter, c: Pos2, r: f32, width: f32, fraction: f32, color: Color32) {
+    painter.circle_stroke(c, r, Stroke::new(width, theme::BG_RAISED));
+    let pts = arc_points(c, r, fraction);
+    if pts.len() >= 2 {
+        painter.add(egui::Shape::line(pts, Stroke::new(width, color)));
+    }
+}
+
 /// A small filled triangle pointing up or down, centred at `c` (a price move's direction).
 pub fn triangle(painter: &Painter, c: Pos2, up: bool, color: Color32) {
     let (tip, base) = if up { (-3.5, 3.0) } else { (3.5, -3.0) };
@@ -702,6 +727,17 @@ mod tests {
         assert_eq!(StepRule::count().button_label(5), "+5");
         // A broker that steps in 0.1 lots says so.
         assert_eq!(StepRule::lots(0.1, 0.1, 5.0).button_label(-5), "\u{2212}0.5");
+    }
+
+    #[test]
+    fn a_ring_arc_starts_at_the_top_and_runs_clockwise() {
+        let c = Pos2::new(100.0, 100.0);
+        let pts = arc_points(c, 10.0, 0.25);
+        let (first, last) = (pts[0], *pts.last().unwrap());
+        assert!((first - Pos2::new(100.0, 90.0)).length() < 1e-3, "starts at the top");
+        assert!((last - Pos2::new(110.0, 100.0)).length() < 1e-3, "a quarter ends at the right");
+        assert!(arc_points(c, 10.0, 0.0).is_empty());
+        assert_eq!(arc_points(c, 10.0, 2.0).len(), arc_points(c, 10.0, 1.0).len(), "clamped to a full ring");
     }
 
     #[test]

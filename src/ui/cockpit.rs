@@ -7,7 +7,6 @@ use crate::model::{Dollars, Lots};
 use crate::order_math::Level;
 use crate::ui::chart::ChartFocus;
 use std::sync::Arc;
-use std::time::Instant;
 
 /// The right panel's tabs, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +71,8 @@ pub struct CockpitState {
     pub override_err: Option<String>,
     /// The one settings draft the Guard and Settings tabs share (re-synced every frame).
     pub draft: Option<ConfigDraft>,
-    pub confirm_done_day: Option<Instant>,
+    /// The Guard tab's rule groups (the next-day limits, the at-once alerts): open or folded.
+    pub guard_rules_open: [bool; 2],
     /// The Market tab's Outlook horizon in hours (F5.1; 4 at start, as the old app).
     pub outlook_hours: f64,
     /// Releases a tab asked the Release desk to show (value ids); the shell takes them.
@@ -104,7 +104,7 @@ impl Default for CockpitState {
             override_input: String::new(),
             override_err: None,
             draft: None,
-            confirm_done_day: None,
+            guard_rules_open: [false, false],
             closing: None,
             outlook_hours: 4.0,
             open_releases: None,

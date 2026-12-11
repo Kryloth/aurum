@@ -71,7 +71,6 @@ fn general(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: 
         // The zone the app runs on now; an edit applies once saved.
         ui.label(small(format!("In use: {}", zone_text(snap.config.timezone_offset_mins))).color(theme::TEXT_MUTED));
         ui.checkbox(&mut draft.sound_enabled, small("Sounds (Windows chimes)"));
-        ui.checkbox(&mut draft.close_mt5_on_done, small("Close MetaTrader 5 on \"Done for today\""));
         ui.horizontal(|ui| {
             if ui.button("Save settings").clicked() {
                 saved = engine.save_new_config(draft.clone()).is_ok();
