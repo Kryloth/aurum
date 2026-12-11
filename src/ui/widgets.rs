@@ -605,6 +605,21 @@ pub fn triangle_down(painter: &Painter, center: Pos2, size: f32, color: Color32)
 }
 
 /// ◆ centred on `center`, `size` across.
+/// A shield with a small check inside, about 11 px tall, centred at `c` (the Guard's mark).
+pub fn shield(painter: &Painter, c: Pos2, color: Color32) {
+    let v = Vec2::new;
+    let outline = [v(-4.5, -4.0), v(0.0, -5.5), v(4.5, -4.0), v(4.5, 0.0), v(0.0, 5.5), v(-4.5, 0.0)].map(|p| c + p);
+    painter.add(egui::Shape::closed_line(outline.to_vec(), Stroke::new(1.3_f32, color)));
+    painter.add(egui::Shape::line([v(-2.0, 0.0), v(-0.5, 1.6), v(2.2, -1.4)].map(|p| c + p).to_vec(), Stroke::new(1.2_f32, color)));
+}
+
+/// A small filled triangle pointing up or down, centred at `c` (a price move's direction).
+pub fn triangle(painter: &Painter, c: Pos2, up: bool, color: Color32) {
+    let (tip, base) = if up { (-3.5, 3.0) } else { (3.5, -3.0) };
+    let pts = vec![Pos2::new(c.x, c.y + tip), Pos2::new(c.x + 4.0, c.y + base), Pos2::new(c.x - 4.0, c.y + base)];
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
 pub fn diamond(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let r = size * 0.5;
     let pts = vec![

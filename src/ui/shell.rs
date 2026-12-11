@@ -569,8 +569,8 @@ mod tests {
     #[test]
     fn no_slot_moves_or_resizes_when_the_data_changes() {
         let expected_slots = [
-            "top", "top.brand", "top.price", "top.24h", "top.today", "top.week", "top.spread", "top.pressure",
-            "top.traders", "top.outlook", "top.countdown", "top.mcp", "top.guard",
+            "top", "top.brand", "top.price", "top.24h", "top.today", "top.week", "top.divider1", "top.pressure",
+            "top.traders", "top.divider2", "top.outlook", "top.countdown", "top.mcp", "top.guard",
             "panel", "panel.account", "panel.tabs", "panel.body",
             "panel.account.balance", "panel.account.equity", "panel.account.margin", "panel.account.today", "panel.account.open",
             "chart.toolbar", "chart.legend", "chart.plot", "dock", "dock.tabs", "dock.body",

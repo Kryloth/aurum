@@ -32,17 +32,20 @@ const HIDE_ORDER: [Item; 5] = [Item::Traders, Item::Pressure, Item::Countdown, I
 
 const GAP: f32 = 8.0;
 const BRAND_W: f32 = 112.0;
-const PRICE_W: f32 = 132.0;
+/// The price, its last-tick arrow, and under them the ask and the spread (the spread has no
+/// cell of its own since Mulla's mix, 2026-12-11).
+const PRICE_W: f32 = 200.0;
 const CHANGE_W: f32 = 92.0;
 const TODAY_W: f32 = 92.0;
 const WEEK_W: f32 = 92.0;
-const SPREAD_W: f32 = 100.0;
 const PRESSURE_W: f32 = 136.0;
 const TRADERS_W: f32 = 128.0;
 const OUTLOOK_W: f32 = 132.0;
-const COUNTDOWN_W: f32 = 128.0;
-const MCP_W: f32 = 64.0;
-const GUARD_W: f32 = 168.0;
+const COUNTDOWN_W: f32 = 176.0;
+const MCP_W: f32 = 56.0;
+const GUARD_W: f32 = 156.0;
+/// The hairlines between the moves and the market, and between the market and what is ahead.
+const DIVIDER_W: f32 = 1.0;
 const MORE_W: f32 = 64.0;
 /// At or above this window width every item shows (design: "Below 1500 px wide, items hide").
 pub const FULL_WIDTH: f32 = 1500.0;
@@ -64,7 +67,7 @@ fn item_width(item: Item) -> f32 {
 
 /// The window width every item needs: the items, the gaps between them and the strip's margins.
 fn full_width() -> f32 {
-    let fixed = [BRAND_W, PRICE_W, CHANGE_W, TODAY_W, SPREAD_W, OUTLOOK_W, GUARD_W];
+    let fixed = [BRAND_W, PRICE_W, CHANGE_W, TODAY_W, OUTLOOK_W, GUARD_W, DIVIDER_W, DIVIDER_W];
     let all: f32 = fixed.iter().sum::<f32>() + HIDE_ORDER.iter().map(|i| item_width(*i)).sum::<f32>();
     all + GAP * (fixed.len() + HIDE_ORDER.len() - 1) as f32 + STRIP_MARGIN
 }
@@ -109,12 +112,16 @@ pub fn render_top_strip(
         if shown(Item::Week) {
             slot(ui, "top.week", Vec2::new(WEEK_W, h), |ui| period(ui, snap, span, Period::Week, now, tz));
         }
-        slot(ui, "top.spread", Vec2::new(SPREAD_W, h), |ui| spread_cell(ui, snap));
+        slot(ui, "top.divider1", Vec2::new(DIVIDER_W, h), divider);
         if shown(Item::Pressure) {
             slot(ui, "top.pressure", Vec2::new(PRESSURE_W, h), |ui| pressure_cell(ui, snap));
         }
         if shown(Item::Traders) {
             slot(ui, "top.traders", Vec2::new(TRADERS_W, h), |ui| traders_cell(ui, snap));
+        }
+        // No second hairline when the market items have both moved into More.
+        if shown(Item::Pressure) || shown(Item::Traders) {
+            slot(ui, "top.divider2", Vec2::new(DIVIDER_W, h), divider);
         }
         slot(ui, "top.outlook", Vec2::new(OUTLOOK_W, h), |ui| outlook_cell(ui, snap.outlook_4h.as_ref(), active_tab));
         if shown(Item::Countdown) {
@@ -165,17 +172,43 @@ fn brand(ui: &mut egui::Ui, live: bool) {
 }
 
 fn price(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) {
+    let last_close = snap.chart.bars.last().map(|b| b.close);
+    if let Some(ref tick) = snap.tick {
+        let rect = ui.max_rect();
+        let painter = ui.painter_at(rect);
+        let left = rect.left() + 2.0;
+        // The last tick's direction, remembered between frames: the bridge sends only the newest.
+        let id = egui::Id::new("top_price_dir");
+        let (last, dir) = tick_dir(ui.data(|d| d.get_temp::<(f64, Option<bool>)>(id)), tick.bid);
+        ui.data_mut(|d| d.insert_temp(id, (last, dir)));
+        let p = painter.text(Pos2::new(left, rect.top() + 21.0), Align2::LEFT_CENTER, format!("${}", theme::fmt_price(tick.bid)), theme::font_numbers(theme::FONT_PRICE), theme::TEXT);
+        ui.interact(p, ui.id().with("price"), egui::Sense::hover()).on_hover_text("Gold price in US dollars per ounce, from your MetaTrader 5 broker");
+        if let Some(up) = dir {
+            widgets::triangle(&painter, Pos2::new(p.right() + 9.0, p.center().y + 2.0), up, if up { theme::UP } else { theme::DOWN });
+        }
+        // The ask and the spread; the spread's state word after it; a click opens the spread card.
+        let y2 = rect.top() + 42.0;
+        match snap.spread {
+            Some(s) => {
+                let r = painter.text(Pos2::new(left, y2), Align2::LEFT_CENTER, ask_line(tick.ask, s.ask - s.bid), theme::font_numbers(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+                let mut area = r;
+                if let Some((word, color)) = spread_word(s.state) {
+                    area = area.union(painter.text(Pos2::new(r.right() + 5.0, y2), Align2::LEFT_CENTER, word, theme::font_semibold(theme::FONT_SMALL), color));
+                }
+                let resp = ui.interact(area.expand(3.0), ui.id().with("spread"), egui::Sense::click()).on_hover_text("The spread: click for what it costs");
+                if resp.clicked() {
+                    widgets::toggle_popover(ui.ctx(), "spread");
+                }
+                widgets::popover(ui.ctx(), "spread", area, 300.0, |ui| spread_card(ui, &s, snap));
+            }
+            None => {
+                painter.text(Pos2::new(left, y2), Align2::LEFT_CENTER, format!("Ask {}", theme::fmt_price(tick.ask)), theme::font_numbers(theme::FONT_SMALL), theme::TEXT_SECONDARY);
+            }
+        }
+        return;
+    }
     ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
-        let last_close = snap.chart.bars.last().map(|b| b.close);
-        if let Some(ref tick) = snap.tick {
-            ui.vertical(|ui| {
-                ui.add_space(6.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(format!("${}", theme::fmt_price(tick.bid))).font(theme::font_numbers(theme::FONT_PRICE)).color(theme::TEXT))
-                    .on_hover_text("Gold price in US dollars per ounce, from your MetaTrader 5 broker");
-                ui.label(RichText::new(format!("Ask {}", theme::fmt_price(tick.ask))).font(theme::font_numbers(theme::FONT_SMALL)).color(theme::TEXT_SECONDARY));
-            });
-        } else if let Some(ref setup_msg) = snap.bootstrap_status {
+        if let Some(ref setup_msg) = snap.bootstrap_status {
             widgets::pill(ui, setup_msg, theme::GOLD, theme::GOLD_BG);
         } else {
             ui.vertical(|ui| {
@@ -194,10 +227,61 @@ fn price(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot) {
     });
 }
 
-/// "up $12.34" / "down $1.20" (B1.3).
+/// Which way a change points: up, down, or none when flat or unknown.
+pub fn change_arrow(change: Option<f64>) -> Option<bool> {
+    change.filter(|c| *c != 0.0).map(|c| c > 0.0)
+}
+
+/// The line under the price: the ask and the spread.
+pub fn ask_line(ask: f64, spread: f64) -> String {
+    format!("Ask {} \u{b7} spread {spread:.3}", theme::fmt_price(ask))
+}
+
+/// The report pill: "US Inflation in 2m 48s".
+pub fn countdown_text(name: &str, secs: i64) -> String {
+    format!("{name} in {}", theme::fmt_duration(secs))
+}
+
+/// The price arrow's memory: the last price seen and which way the last move went. A new price
+/// that differs sets the direction; the same price keeps it.
+pub fn tick_dir(last: Option<(f64, Option<bool>)>, bid: f64) -> (f64, Option<bool>) {
+    match last {
+        Some((p, dir)) if (bid - p).abs() < 1e-9 => (bid, dir),
+        Some((p, _)) => (bid, Some(bid > p)),
+        None => (bid, None),
+    }
+}
+
+/// "$12.34" for a 24h change either way (B1.3); its arrow says which way.
 pub fn change_text(change: f64) -> String {
-    let word = if change < 0.0 { "down" } else { "up" };
-    format!("{word} {}", theme::fmt_money(change.abs()))
+    theme::fmt_money(change.abs())
+}
+
+/// A two-line cell whose value has a direction arrow in front of it (24h, Today, Week).
+fn arrow_cell(ui: &mut egui::Ui, label: &str, value: &str, color: Color32, dir: Option<bool>) -> egui::Response {
+    let size = ui.available_size();
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let painter = ui.painter_at(rect);
+    if resp.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
+    }
+    let left = rect.left() + theme::SPACE_S;
+    painter.text(Pos2::new(left, rect.center().y - 1.0), Align2::LEFT_BOTTOM, label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
+    let vy = rect.center().y + 1.0;
+    let mut x = left;
+    if let Some(up) = dir {
+        let g = painter.layout_no_wrap(value.to_string(), theme::font_numbers(theme::FONT_BODY), color);
+        widgets::triangle(&painter, Pos2::new(x + 4.0, vy + g.size().y / 2.0), up, color);
+        x += 12.0;
+    }
+    painter.text(Pos2::new(x, vy), Align2::LEFT_TOP, value, theme::font_numbers(theme::FONT_BODY), color);
+    resp
+}
+
+/// A hairline between groups of the strip.
+fn divider(ui: &mut egui::Ui) {
+    let rect = ui.max_rect();
+    ui.painter().vline(rect.center().x, rect.center().y - 15.0..=rect.center().y + 15.0, Stroke::new(1.0_f32, theme::BORDER));
 }
 
 fn sign_color(v: Option<f64>) -> Color32 {
@@ -211,7 +295,7 @@ fn sign_color(v: Option<f64>) -> Color32 {
 fn change_24h(ui: &mut egui::Ui, snap: &LiveSnapshot) {
     let c = snap.anchors.change_24h;
     let text = c.map(change_text).unwrap_or_else(|| theme::PLACEHOLDER.into());
-    cell(ui, "24h", &text, sign_color(c), None).on_hover_text("Change compared with 24 hours ago");
+    arrow_cell(ui, "24h", &text, sign_color(c), change_arrow(c)).on_hover_text("Change compared with 24 hours ago");
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -229,7 +313,7 @@ fn period(ui: &mut egui::Ui, snap: &LiveSnapshot, span: &mut Option<ChartSpan>, 
     let wanted = make(now, tz);
     let on = span.as_ref().is_some_and(|s| s.label == wanted.label && s.start == wanted.start);
     let text = change.map(theme::fmt_signed_money).unwrap_or_else(|| theme::PLACEHOLDER.into());
-    let resp = cell(ui, label, &text, sign_color(change), None).on_hover_text(tip);
+    let resp = arrow_cell(ui, label, &text, sign_color(change), change_arrow(change)).on_hover_text(tip);
     if on {
         ui.painter().rect_stroke(resp.rect.shrink(1.0), CornerRadius::same(theme::RADIUS_S), Stroke::new(1.0_f32, theme::GOLD), StrokeKind::Inside);
     }
@@ -256,26 +340,6 @@ fn spread_word(state: SpreadState) -> Option<(&'static str, Color32)> {
         SpreadState::Wider => Some(("wider", theme::WARNING)),
         SpreadState::Normal => None,
     }
-}
-
-fn spread_cell(ui: &mut egui::Ui, snap: &LiveSnapshot) {
-    let Some(s) = snap.spread else {
-        cell(ui, "Spread", theme::PLACEHOLDER, theme::TEXT_MUTED, None);
-        return;
-    };
-    let value = format!("{:.3}", s.ask - s.bid);
-    let resp = cell(ui, "Spread", &value, theme::TEXT, Some("spread"));
-    if let Some((word, color)) = spread_word(s.state) {
-        let x = resp.rect.left() + theme::SPACE_S + ui.painter().layout_no_wrap(value, theme::font_numbers(theme::FONT_BODY), color).size().x + 4.0;
-        ui.painter().text(
-            Pos2::new(x, resp.rect.center().y + 1.0),
-            Align2::LEFT_TOP,
-            word,
-            egui::FontId::new(theme::FONT_SMALL, egui::FontFamily::Proportional),
-            color,
-        );
-    }
-    widgets::popover(ui.ctx(), "spread", resp.rect, 300.0, |ui| spread_card(ui, &s, snap));
 }
 
 fn spread_card(ui: &mut egui::Ui, s: &SpreadView, snap: &LiveSnapshot) {
@@ -456,16 +520,22 @@ fn outlook_cell(ui: &mut egui::Ui, o: Option<&SwingEstimate>, active_tab: &mut D
 
 fn countdown_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, now: i64) {
     let next = snap.news.upcoming(now).into_iter().find(|e| e.event.importance >= 3 && e.event.time_utc >= now);
-    match next {
-        Some(e) => {
-            let name = crate::explain::short_name(&e.plain_name);
-            let value = format!("in {}", theme::fmt_duration(e.event.time_utc - now));
-            cell(ui, &name, &value, theme::NEWS_BIG, None).on_hover_text(format!("Next big report: {}", e.plain_name));
-        }
-        None => {
-            cell(ui, "Next big report", "none this week", theme::TEXT_MUTED, None);
-        }
-    }
+    let rect = ui.max_rect();
+    let pill = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 4.0, theme::CONTROL_H));
+    let painter = ui.painter_at(rect);
+    let (text, color, tip) = match &next {
+        Some(e) => (countdown_text(&crate::explain::short_name(&e.plain_name), e.event.time_utc - now), theme::NEWS_BIG, format!("Next big report: {}", e.plain_name)),
+        None => ("No big report this week".to_string(), theme::TEXT_MUTED, "No high-impact report is due this week".to_string()),
+    };
+    painter.rect_filled(pill, CornerRadius::same(theme::RADIUS_S), if next.is_some() { color.gamma_multiply(0.16) } else { theme::BG_CARD });
+    // A clock: a ring and two hands.
+    let c = Pos2::new(pill.left() + 14.0, pill.center().y);
+    let s = Stroke::new(1.2_f32, color);
+    painter.circle_stroke(c, 5.0, s);
+    painter.line_segment([c, c + Vec2::new(0.0, -3.0)], s);
+    painter.line_segment([c, c + Vec2::new(2.5, 0.0)], s);
+    painter.with_clip_rect(pill.shrink(2.0)).text(Pos2::new(pill.left() + 26.0, pill.center().y), Align2::LEFT_CENTER, text, theme::font(theme::FONT_SMALL), color);
+    ui.interact(pill, ui.id().with("countdown"), egui::Sense::hover()).on_hover_text(tip);
 }
 
 pub fn mcp_text(connected: bool) -> (&'static str, &'static str) {
@@ -479,7 +549,7 @@ pub fn mcp_text(connected: bool) -> (&'static str, &'static str) {
 fn mcp_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, now: i64) {
     let connected = mcp_connected(snap.mcp_seen_utc, now);
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
-    let fill = if connected { theme::UP_BG } else if resp.hovered() { theme::BG_CARD } else { Color32::TRANSPARENT };
+    let fill = if resp.hovered() { theme::BG_CARD } else { Color32::TRANSPARENT };
     let chip = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 4.0, theme::CONTROL_H));
     ui.painter().rect_filled(chip, CornerRadius::same(theme::RADIUS_S), fill);
     let dot = Pos2::new(chip.left() + 12.0, chip.center().y);
@@ -516,15 +586,21 @@ fn guard_chip(ui: &mut egui::Ui, snap: &LiveSnapshot, active_tab: &mut DeskTab) 
         GuardStateKind::Cooldown => (format!("COOLDOWN {}", theme::fmt_duration(g.cooldown_remaining_secs)), theme::WARNING, theme::WARNING_BG),
         GuardStateKind::Locked => ("LOCKED TODAY".into(), theme::DOWN, theme::DOWN_BG),
     };
-    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-        let btn = egui::Button::new(RichText::new(label).color(fg).font(theme::font_semibold(theme::FONT_SMALL)))
-            .fill(bg)
-            .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.6)))
-            .min_size(Vec2::new(GUARD_W, theme::CONTROL_H));
-        if ui.add(btn).clicked() {
-            *active_tab = DeskTab::Guard;
-        }
-    });
+    let _ = bg;
+    // Outlined in the state's colour, with the Guard's shield before the words.
+    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
+    let chip = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 2.0, theme::CONTROL_H));
+    let painter = ui.painter_at(rect);
+    let fill = if resp.hovered() { fg.gamma_multiply(0.12) } else { Color32::TRANSPARENT };
+    painter.rect(chip, CornerRadius::same(theme::RADIUS_S), fill, Stroke::new(1.0_f32, fg), StrokeKind::Inside);
+    let font = theme::font_semibold(theme::FONT_SMALL);
+    let w = painter.layout_no_wrap(label.clone(), font.clone(), fg).size().x + 16.0;
+    let x = chip.center().x - w / 2.0;
+    widgets::shield(&painter, Pos2::new(x + 5.0, chip.center().y), fg);
+    painter.text(Pos2::new(x + 16.0, chip.center().y), Align2::LEFT_CENTER, label, font, fg);
+    if resp.on_hover_text("Open the Guard tab").clicked() {
+        *active_tab = DeskTab::Guard;
+    }
 }
 
 fn more_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, hidden: &[Item], span: &mut Option<ChartSpan>, now: i64) {
@@ -621,6 +697,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_price_line_and_the_report_pill_read_plainly() {
+        assert_eq!(ask_line(3773.6, 0.14), "Ask 3,773.60 \u{b7} spread 0.140");
+        assert_eq!(countdown_text("US Inflation", 168), "US Inflation in 2m 48s");
+    }
+
+    #[test]
+    fn the_price_arrow_follows_the_last_tick_that_moved() {
+        // The first price has no direction; a rise points up; the same price keeps the last
+        // direction; a fall points down.
+        let a = tick_dir(None, 3773.46);
+        assert_eq!(a, (3773.46, None));
+        let b = tick_dir(Some(a), 3773.50);
+        assert_eq!(b, (3773.50, Some(true)));
+        assert_eq!(tick_dir(Some(b), 3773.50), (3773.50, Some(true)));
+        assert_eq!(tick_dir(Some(b), 3773.41), (3773.41, Some(false)));
+    }
+
+    #[test]
     fn every_item_fits_at_full_width() {
         assert!(full_width() <= FULL_WIDTH, "the strip needs {} px", full_width());
         assert!(hidden_items(1500.0).is_empty());
@@ -632,7 +726,7 @@ mod tests {
         // Just below: one hides, Traders first, even though the rest would fit.
         assert_eq!(hidden_items(1499.0), [Item::Traders]);
         // At the app's smallest window (1100 px) four go, in order; Week still fits:
-        // 1,488 + 8 + 64 (More) - (128 + 136 + 128 + 64) - 4 x 8 = 1,072.
+        // 1,494 + 8 + 64 (More) - (128 + 136 + 176 + 56) - 4 x 8 = 1,038.
         assert_eq!(hidden_items(1100.0), HIDE_ORDER[..4]);
         // The order never changes: each width hides a prefix of it.
         for w in (1100..1500).step_by(7) {
@@ -688,8 +782,10 @@ mod tests {
 
     #[test]
     fn the_24h_text_and_the_mcp_words() {
-        assert_eq!(change_text(12.34), "up $12.34");
-        assert_eq!(change_text(-1.2), "down $1.20");
+        // The arrow says up or down (Mulla's mix, 2026-12-11), so the 24h text is the amount.
+        assert_eq!(change_text(12.34), "$12.34");
+        assert_eq!(change_text(-1.2), "$1.20");
+        assert_eq!((change_arrow(Some(0.5)), change_arrow(Some(-0.5)), change_arrow(Some(0.0)), change_arrow(None)), (Some(true), Some(false), None, None));
         assert_eq!(mcp_text(true).0, "Connected");
         assert_eq!(mcp_text(false).0, "Not connected");
     }

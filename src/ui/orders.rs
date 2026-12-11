@@ -548,10 +548,7 @@ fn decorate(painter: &Painter, rect: Rect, label: &str, color: Color32, enabled:
     let v = Vec2::new;
     let lines: [[Vec2; 2]; 2] = match icon {
         Icon::Shield => {
-            // A shield with a small check inside.
-            let outline = [v(-4.5, -4.0), v(0.0, -5.5), v(4.5, -4.0), v(4.5, 0.0), v(0.0, 5.5), v(-4.5, 0.0)].map(|p| c + p);
-            painter.add(egui::Shape::closed_line(outline.to_vec(), Stroke::new(1.3_f32, s.color)));
-            painter.add(egui::Shape::line([v(-2.0, 0.0), v(-0.5, 1.6), v(2.2, -1.4)].map(|p| c + p).to_vec(), Stroke::new(1.2_f32, s.color)));
+            widgets::shield(painter, c, s.color);
             return;
         }
         Icon::Plus => [[v(-4.0, 0.0), v(4.0, 0.0)], [v(0.0, -4.0), v(0.0, 4.0)]],

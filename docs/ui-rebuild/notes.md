@@ -988,3 +988,21 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
 - The right block's floor is 296 px so the three labelled buttons fit at the 1,100 px window; the
   track there is about 180 px, so its top labels show the prices without "Entry" / "Now".
 - No order path changed: the buttons call the same engine functions with the same guards.
+
+### Top strip: the mix (Mulla's pick, 2026-12-11)
+
+- Mulla mixed three mockups: C's left (the price with an arrow for the last tick's direction, and
+  "Ask 3,773.60 · spread 0.140" under it; 24h, Today and Week with up/down triangles), A's middle
+  (Pressure 5m and Traders with their thin bars, the 4-hour outlook as text, hairlines between the
+  moves, the market and what is ahead), and C's right (the next big report as a purple pill with a
+  clock, MCP as a plain dot and word, the Guard chip outlined in its state's colour with a shield).
+- The Spread cell is gone: the spread is on the price's second line, its state word ("wider",
+  "wide") after it, and a click there opens the same spread card. The 24h text is the amount
+  ("$11.75"); its triangle says which way (`change_arrow`, `change_text`).
+- The price arrow: the bridge sends only the newest tick, so the strip remembers the last price
+  it saw in egui's memory (`tick_dir`); a different price sets the direction, the same price
+  keeps it, and there is no arrow until the price first moves (so none in demo shots).
+- Widths (still within 1,500 px): price 200, report pill 176, MCP 56, Guard 156, two 1 px
+  hairlines; the second hairline is left out when Pressure and Traders are both in More. The hide
+  order is unchanged. `widgets::shield` and `widgets::triangle` are shared (the dock's Breakeven
+  uses the same shield).
