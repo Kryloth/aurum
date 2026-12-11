@@ -8,8 +8,9 @@ use crate::explain::{fmt_value, result_vs_forecast};
 use crate::model::Headline;
 use crate::ui::cockpit::CockpitState;
 use crate::ui::theme;
+use crate::ui::topbar;
 use crate::ui::widgets::{self, slot};
-use egui::{Color32, RichText, Sense, Vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
 pub const SEG_H: f32 = 32.0;
 pub const CONTROLS_H: f32 = 64.0;
@@ -77,15 +78,11 @@ pub fn when(utc: i64, tz_offset_mins: i32) -> String {
     chrono::DateTime::from_timestamp(utc + tz_offset_mins as i64 * 60, 0).map_or_else(String::new, |d| d.format("%a, %b %d, %H:%M").to_string())
 }
 
-/// The Coming up meta line: "Wed, Dec 09, 14:30 | expected 3.5% (last time 3.4%)".
+/// The Next big release card's meta line: "Wed, Dec 09, 14:30 · expected 3.5% (last time 3.4%)".
 pub fn coming_meta(e: &NewsEvent, tz_offset_mins: i32) -> String {
-    let ev = &e.event;
-    let mut s = when(ev.time_utc, tz_offset_mins);
-    if let Some(f) = fmt_value(ev.forecast, &ev.unit, ev.multiplier) {
-        s.push_str(&format!(" | expected {f}"));
-    }
-    if let Some(p) = fmt_value(ev.previous, &ev.unit, ev.multiplier) {
-        s.push_str(&format!(" (last time {p})"));
+    let mut s = when(e.event.time_utc, tz_offset_mins);
+    if let Some(x) = expected_line(e) {
+        s.push_str(&format!(" \u{b7} {x}"));
     }
     s
 }
@@ -149,17 +146,18 @@ pub fn outcome_color(label: &str) -> Color32 {
     }
 }
 
-/// The release row's meta line: "Dec 09, 14:30 · published 3.7% · forecast was 3.5%".
-pub fn release_meta(e: &NewsEvent, tz_offset_mins: i32) -> String {
+/// The release row's meta line, its time and day being in the timeline:
+/// "published 3.7% · forecast was 3.5%".
+pub fn release_meta(e: &NewsEvent) -> String {
     let ev = &e.event;
-    let mut s = chrono::DateTime::from_timestamp(ev.time_utc + tz_offset_mins as i64 * 60, 0).map_or_else(String::new, |d| d.format("%b %d, %H:%M").to_string());
+    let mut parts = Vec::new();
     if let Some(a) = fmt_value(ev.actual, &ev.unit, ev.multiplier) {
-        s.push_str(&format!(" \u{b7} published {a}"));
+        parts.push(format!("published {a}"));
     }
     if let Some(f) = fmt_value(ev.forecast, &ev.unit, ev.multiplier) {
-        s.push_str(&format!(" \u{b7} forecast was {f}"));
+        parts.push(format!("forecast was {f}"));
     }
-    s
+    parts.join(" \u{b7} ")
 }
 
 /// "Gold rose $12.37 in the next hour" as the old list wrote it: up to two decimals, a flat
@@ -168,6 +166,64 @@ pub fn reaction_line(ret_1h: f64) -> String {
     let v = format!("{:.2}", ret_1h.abs());
     let v = v.trim_end_matches('0').trim_end_matches('.');
     format!("Gold {} ${v} in the next hour", if ret_1h >= 0.0 { "rose" } else { "fell" })
+}
+
+/// The day a moment falls on in the configured zone, counted in days since 1970.
+pub fn local_day(utc: i64, tz_offset_mins: i32) -> i64 {
+    (utc + tz_offset_mins as i64 * 60).div_euclid(86_400)
+}
+
+/// The timeline's time column: "14:30" in the configured zone.
+pub fn clock(utc: i64, tz_offset_mins: i32) -> String {
+    chrono::DateTime::from_timestamp(utc + tz_offset_mins as i64 * 60, 0).map_or_else(String::new, |d| d.format("%H:%M").to_string())
+}
+
+/// A timeline day heading: "Today, Fri Dec 11", "Tomorrow, Sat Dec 12", "Yesterday, Thu Dec 10",
+/// otherwise "Wed Dec 09".
+pub fn day_heading(utc: i64, now: i64, tz_offset_mins: i32) -> String {
+    let date = chrono::DateTime::from_timestamp(utc + tz_offset_mins as i64 * 60, 0).map_or_else(String::new, |d| d.format("%a %b %d").to_string());
+    match local_day(utc, tz_offset_mins) - local_day(now, tz_offset_mins) {
+        0 => format!("Today, {date}"),
+        1 => format!("Tomorrow, {date}"),
+        -1 => format!("Yesterday, {date}"),
+        _ => date,
+    }
+}
+
+/// The runs of rows that share a local day, in the order given.
+pub fn day_groups(times: &[i64], tz_offset_mins: i32) -> Vec<std::ops::Range<usize>> {
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, t) in times.iter().enumerate() {
+        match groups.last_mut() {
+            Some(g) if local_day(times[g.start], tz_offset_mins) == local_day(*t, tz_offset_mins) => g.end = i + 1,
+            _ => groups.push(i..i + 1),
+        }
+    }
+    groups
+}
+
+/// Coming up's lead card: the first big release due, taken out of the rows that follow it.
+pub fn split_next(mut rows: Vec<&NewsEvent>) -> (Option<&NewsEvent>, Vec<&NewsEvent>) {
+    match rows.iter().position(|e| e.event.importance >= 3) {
+        Some(i) => (Some(rows.remove(i)), rows),
+        None => (None, rows),
+    }
+}
+
+/// How far gold usually moves within the hour, rounded: "~$12".
+pub fn move_figure(dollars: f64) -> String {
+    format!("~${}", dollars.round())
+}
+
+/// What a timeline row of Coming up says under its name: "expected 3.5% (last time 3.4%)".
+pub fn expected_line(e: &NewsEvent) -> Option<String> {
+    let ev = &e.event;
+    match (fmt_value(ev.forecast, &ev.unit, ev.multiplier), fmt_value(ev.previous, &ev.unit, ev.multiplier)) {
+        (Some(f), Some(p)) => Some(format!("expected {f} (last time {p})")),
+        (Some(f), None) => Some(format!("expected {f}")),
+        (None, Some(p)) => Some(format!("last time {p}")),
+        (None, None) => None,
+    }
 }
 
 /// The tone dot's colour (I8.4).
@@ -195,8 +251,13 @@ pub fn render(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, 
     let mut picked: Option<Vec<i64>> = None;
     slot(ui, "news.controls", Vec2::new(w, CONTROLS_H), |ui| match state.news.view {
         NewsView::ComingUp => {
-            ui.label(RichText::new("Scheduled news that can move gold. Click one to learn what it is.").size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
-            ui.checkbox(&mut state.news.big_only, RichText::new("big news only").size(theme::FONT_SMALL));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Scheduled news that can move gold.").size(theme::FONT_SMALL).color(theme::TEXT_SECONDARY));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    topbar::toggle_chip(ui, "Big news only", &mut state.news.big_only, theme::NEWS_BIG);
+                });
+            });
+            ui.label(RichText::new("Click a release to open it in the Release desk.").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
         }
         NewsView::AllNews => {
             let st = &mut state.news;
@@ -224,9 +285,10 @@ pub fn render(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, 
                         ui.selectable_value(&mut st.min_importance, 3, "Big reports only");
                     });
             });
-            // "match chart" leads the search line, so both fit the narrowest panel.
+            // "Match chart" leads the search line, so both fit the narrowest panel.
             ui.horizontal(|ui| {
-                ui.checkbox(&mut st.match_chart, RichText::new("match chart").size(theme::FONT_SMALL))
+                ui.scope(|ui| topbar::toggle_chip(ui, "Match chart", &mut st.match_chart, theme::GOLD))
+                    .response
                     .on_hover_text("Only show news from the part of the chart you are looking at");
                 ui.add(egui::TextEdit::singleline(&mut st.search).hint_text("Search news, e.g. inflation, jobs, Fed...").desired_width(ui.available_width()));
             });
@@ -237,30 +299,45 @@ pub fn render(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, 
             ui.spacing_mut().item_spacing.y = 6.0;
             match state.news.view {
                 NewsView::ComingUp => {
-                    let rows = coming_up(&snap.news, now, state.news.big_only);
-                    if rows.is_empty() {
+                    let (next, rows) = split_next(coming_up(&snap.news, now, state.news.big_only));
+                    if next.is_none() && rows.is_empty() {
                         ui.label(RichText::new("No upcoming events. Is the GoldCalendarExport service running in MT5?").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
                     }
-                    for e in rows {
-                        if coming_row(ui, &snap.news, e, now, tz) {
+                    if let Some(e) = next {
+                        if next_card(ui, &snap.news, e, now, tz) {
                             picked = Some(snap.news.bundle(e.event.value_id));
                         }
+                    }
+                    let times: Vec<i64> = rows.iter().map(|e| e.event.time_utc).collect();
+                    for g in day_groups(&times, tz) {
+                        timeline_day(ui, &day_heading(times[g.start], now, tz), |ui| {
+                            for e in &rows[g] {
+                                if coming_row(ui, &snap.news, e, now, tz) {
+                                    picked = Some(snap.news.bundle(e.event.value_id));
+                                }
+                            }
+                        });
                     }
                 }
                 NewsView::AllNews => {
                     let items = all_news(&snap.news, &snap.headlines, &state.news, visible, now);
                     if items.is_empty() {
-                        ui.label(RichText::new("No news in this part of the chart. Scroll the chart or untick \"match chart\".").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+                        ui.label(RichText::new("No news in this part of the chart. Scroll the chart or turn off \"Match chart\".").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
                     }
-                    for item in items {
-                        match item {
-                            Item::Release(e) => {
-                                if release_row(ui, e, tz) {
-                                    picked = Some(snap.news.bundle(e.event.value_id));
+                    let times: Vec<i64> = items.iter().map(Item::time).collect();
+                    for g in day_groups(&times, tz) {
+                        timeline_day(ui, &day_heading(times[g.start], now, tz), |ui| {
+                            for item in &items[g] {
+                                match item {
+                                    Item::Release(e) => {
+                                        if release_row(ui, e, tz) {
+                                            picked = Some(snap.news.bundle(e.event.value_id));
+                                        }
+                                    }
+                                    Item::Headline(h) => headline_row(ui, h, tz),
                                 }
                             }
-                            Item::Headline(h) => headline_row(ui, h, tz),
-                        }
+                        });
                     }
                 }
             }
@@ -275,64 +352,152 @@ fn importance_color(importance: i32) -> Color32 {
     if importance >= 3 { theme::NEWS_BIG } else { theme::GOLD }
 }
 
-/// A Coming up row; true when it was clicked.
-fn coming_row(ui: &mut egui::Ui, news: &NewsBook, e: &NewsEvent, now: i64, tz: i32) -> bool {
-    let wait = e.event.time_utc - now;
-    ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
-        ui.horizontal_top(|ui| {
-            widgets::dot(ui, importance_color(e.event.importance), 4.0);
-            let soon = wait < 3600;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                let text = RichText::new(countdown(wait)).font(if soon { theme::font_semibold(theme::FONT_SMALL) } else { theme::font_numbers(theme::FONT_SMALL) });
-                ui.label(text.color(if soon { theme::WARNING } else { theme::TEXT_SECONDARY }));
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.label(RichText::new(&e.plain_name).font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
-                    ui.label(RichText::new(coming_meta(e, tz)).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
-                    if let Some(m) = news.typical_move_1h(e.event.event_id) {
-                        ui.label(RichText::new(format!("Usually moves gold about ${} within an hour", m.round())).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
-                    }
-                });
-            });
-        });
-    })
-    .response
-    .on_hover_text("Show this release in the Release desk")
-    .clicked()
+/// The timeline's columns, from the row's left: the time ends at TIME_W, the rail runs at
+/// RAIL_X, the row's words start at BODY_X.
+const TIME_W: f32 = 40.0;
+const RAIL_X: f32 = 50.0;
+const BODY_X: f32 = 62.0;
+/// The Next big release card's height.
+pub const NEXT_H: f32 = 108.0;
+const SMALLER: f32 = theme::FONT_SMALL - 1.0;
+
+/// One day of the timeline: its heading, then its rows on one rail.
+fn timeline_day(ui: &mut egui::Ui, heading: &str, rows: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(2.0);
+    ui.label(RichText::new(heading).font(theme::font_semibold(SMALLER)).color(theme::TEXT_SECONDARY));
+    // The rail is painted under the rows once their height is known.
+    let rail = ui.painter().add(egui::Shape::Noop);
+    let left = ui.max_rect().left();
+    let top = ui.cursor().top();
+    rows(ui);
+    let bottom = ui.min_rect().bottom();
+    ui.painter().set(rail, egui::Shape::line_segment([Pos2::new(left + RAIL_X, top + 4.0), Pos2::new(left + RAIL_X, bottom - 4.0)], Stroke::new(2.0_f32, theme::BG_RAISED)));
 }
 
-/// A published release in All news; true when it was clicked.
-fn release_row(ui: &mut egui::Ui, e: &NewsEvent, tz: i32) -> bool {
-    ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
-        ui.horizontal_top(|ui| {
-            widgets::dot(ui, importance_color(e.event.importance), 4.0);
-            ui.vertical(|ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&e.plain_name).font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
-                    if let Some((label, _)) = result_vs_forecast(&e.event) {
-                        widgets::pill(ui, label, outcome_color(label), theme::BG_RAISED);
-                    }
+/// One timeline row: the time at the left, a dot on the rail, the words to the right. The
+/// response senses clicks when `clickable`.
+fn timeline_row(ui: &mut egui::Ui, time: &str, time_color: Color32, dot: Color32, clickable: bool, body: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let hover_bg = ui.painter().add(egui::Shape::Noop);
+    let resp = ui
+        .scope_builder(egui::UiBuilder::new().sense(if clickable { Sense::click() } else { Sense::hover() }), |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (gutter, _) = ui.allocate_exact_size(Vec2::new(BODY_X, 16.0), Sense::hover());
+                let p = ui.painter();
+                p.text(Pos2::new(gutter.left() + TIME_W, gutter.top() + 8.0), Align2::RIGHT_CENTER, time, theme::font_numbers(theme::FONT_SMALL), time_color);
+                let c = Pos2::new(gutter.left() + RAIL_X, gutter.top() + 8.0);
+                p.circle_filled(c, 6.5, theme::BG_PANEL);
+                p.circle_filled(c, 4.0, dot);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 1.0);
+                    body(ui);
                 });
-                ui.label(RichText::new(release_meta(e, tz)).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
-                if let Some(r) = e.ret_1h() {
-                    ui.label(RichText::new(reaction_line(r)).size(theme::FONT_SMALL).color(if r >= 0.0 { theme::UP } else { theme::DOWN }));
+            });
+        })
+        .response;
+    if clickable && resp.hovered() {
+        let r = Rect::from_min_max(Pos2::new(resp.rect.left() + BODY_X - 6.0, resp.rect.top() - 2.0), Pos2::new(resp.rect.right(), resp.rect.bottom() + 2.0));
+        ui.painter().set(hover_bg, egui::Shape::rect_filled(r, CornerRadius::same(theme::RADIUS_S), theme::BG_HOVER));
+    }
+    resp
+}
+
+/// Text cut to one line with an ellipsis, the whole of it on hover.
+fn one_line(ui: &egui::Ui, at: Pos2, max_w: f32, text: &str, font: egui::FontId, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap.max_width = max_w.max(1.0);
+    job.wrap.max_rows = 1;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let g = ui.painter().layout_job(job);
+    let r = Rect::from_min_size(at, g.size());
+    ui.painter().galley(at, g, color);
+    ui.interact(r, ui.id().with(("news_line", text)), Sense::hover()).on_hover_text(text);
+}
+
+/// Coming up's lead card (design C): the next big release with a large countdown and how far
+/// gold usually moves after it. True when it was clicked.
+fn next_card(ui: &mut egui::Ui, news: &NewsBook, e: &NewsEvent, now: i64, tz: i32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NEXT_H), Sense::click());
+    let p = ui.painter().clone();
+    let fill = if resp.hovered() { theme::BG_HOVER } else { theme::BG_BASE };
+    p.rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: theme::RADIUS_M, se: theme::RADIUS_M }, fill);
+    p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, theme::NEWS_BIG);
+    let (x, right) = (rect.left() + 15.0, rect.right() - 12.0);
+    let top = rect.top() + 10.0;
+    p.text(Pos2::new(x, top), Align2::LEFT_TOP, "Next big release", theme::font_semibold(SMALLER), theme::NEWS_BIG);
+    one_line(ui, Pos2::new(x, top + 18.0), right - x, &e.plain_name, theme::font_semibold(theme::FONT_TITLE - 1.0), theme::TEXT);
+    let wait = e.event.time_utc - now;
+    let cd = countdown(wait);
+    let cd = cd.strip_prefix("in ").unwrap_or(&cd);
+    p.text(Pos2::new(x, top + 40.0), Align2::LEFT_TOP, cd, theme::font_numbers(theme::FONT_PRICE + 2.0), if wait < 3600 { theme::WARNING } else { theme::TEXT });
+    if let Some(m) = news.typical_move_1h(e.event.event_id) {
+        p.text(Pos2::new(right, top + 40.0), Align2::RIGHT_TOP, "usually moves gold", egui::FontId::proportional(SMALLER), theme::TEXT_MUTED);
+        p.text(Pos2::new(right, top + 55.0), Align2::RIGHT_TOP, move_figure(m), theme::font_numbers(theme::FONT_TITLE + 1.0), theme::TEXT);
+    }
+    one_line(ui, Pos2::new(x, top + 74.0), right - x, &coming_meta(e, tz), egui::FontId::proportional(SMALLER), theme::TEXT_MUTED);
+    resp.on_hover_text("Show this release in the Release desk").clicked()
+}
+
+/// A Coming up row on the timeline; true when it was clicked.
+fn coming_row(ui: &mut egui::Ui, news: &NewsBook, e: &NewsEvent, now: i64, tz: i32) -> bool {
+    let wait = e.event.time_utc - now;
+    let soon = wait < 3600;
+    let time_color = if soon { theme::WARNING } else { theme::TEXT_SECONDARY };
+    timeline_row(ui, &clock(e.event.time_utc, tz), time_color, importance_color(e.event.importance), true, |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            let font = if soon { theme::font_semibold(SMALLER) } else { theme::font_numbers(SMALLER) };
+            ui.label(RichText::new(countdown(wait)).font(font).color(if soon { theme::WARNING } else { theme::TEXT_MUTED }));
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.label(RichText::new(&e.plain_name).font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
+                if let Some(x) = expected_line(e) {
+                    ui.label(RichText::new(x).size(SMALLER).color(theme::TEXT_MUTED));
+                }
+                if let Some(m) = news.typical_move_1h(e.event.event_id) {
+                    ui.label(RichText::new(format!("Usually moves gold about ${} within an hour", m.round())).size(SMALLER).color(theme::TEXT_MUTED));
                 }
             });
         });
     })
-    .response
     .on_hover_text("Show this release in the Release desk")
     .clicked()
 }
 
-fn headline_row(ui: &mut egui::Ui, h: &Headline, tz: i32) {
-    ui.horizontal_top(|ui| {
-        widgets::dot(ui, tone_color(h.tone), 4.0).on_hover_text("Green = sounds good for gold, red = sounds bad, grey = neutral");
-        ui.vertical(|ui| {
-            ui.hyperlink_to(RichText::new(&h.title).size(theme::FONT_SMALL), &h.url);
-            let at = chrono::DateTime::from_timestamp(h.time_utc + tz as i64 * 60, 0).map_or_else(String::new, |d| d.format("%b %d, %H:%M").to_string());
-            ui.label(RichText::new(format!("{at} | {}", h.source.replace('_', " "))).size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+/// An outlined pill sized to its words.
+fn outline_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(SMALLER), color);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::new(14.0, 4.0), Sense::hover());
+    ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0_f32, color), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+}
+
+/// A published release on the All news timeline; true when it was clicked.
+fn release_row(ui: &mut egui::Ui, e: &NewsEvent, tz: i32) -> bool {
+    timeline_row(ui, &clock(e.event.time_utc, tz), theme::TEXT_SECONDARY, importance_color(e.event.importance), true, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&e.plain_name).font(theme::font_semibold(theme::FONT_SMALL)).color(theme::TEXT));
+            if let Some((label, _)) = result_vs_forecast(&e.event) {
+                outline_pill(ui, label, outcome_color(label));
+            }
         });
-    });
+        let meta = release_meta(e);
+        if !meta.is_empty() {
+            ui.label(RichText::new(meta).size(SMALLER).color(theme::TEXT_MUTED));
+        }
+        if let Some(r) = e.ret_1h() {
+            ui.label(RichText::new(reaction_line(r)).size(SMALLER).color(if r >= 0.0 { theme::UP } else { theme::DOWN }));
+        }
+    })
+    .on_hover_text("Show this release in the Release desk")
+    .clicked()
+}
+
+/// A headline on the All news timeline: its tone on the rail, its title a link.
+fn headline_row(ui: &mut egui::Ui, h: &Headline, tz: i32) {
+    timeline_row(ui, &clock(h.time_utc, tz), theme::TEXT_SECONDARY, tone_color(h.tone), false, |ui| {
+        ui.hyperlink_to(RichText::new(&h.title).size(theme::FONT_SMALL), &h.url);
+        ui.label(RichText::new(h.source.replace('_', " ")).size(SMALLER).color(theme::TEXT_MUTED));
+    })
+    .on_hover_text("The dot: green = sounds good for gold, red = sounds bad, grey = neutral");
 }
 
 #[cfg(test)]
@@ -406,5 +571,43 @@ mod tests {
         assert!(rows.iter().all(|e| e.event.actual.is_none() && e.event.importance >= 2));
         let big = coming_up(&snap.news, now, true);
         assert!(big.iter().all(|e| e.event.importance >= 3) && big.len() <= rows.len());
+    }
+
+    #[test]
+    fn the_timeline_shows_local_times_under_day_headings() {
+        let now = 1_796_817_600; // Wed 2026-12-09 12:00 UTC
+        assert_eq!(clock(now, 0), "12:00");
+        assert_eq!(clock(now, 180), "15:00");
+        assert_eq!(day_heading(now, now, 0), "Today, Wed Dec 09");
+        assert_eq!(day_heading(now + 86_400, now, 0), "Tomorrow, Thu Dec 10");
+        assert_eq!(day_heading(now - 86_400, now, 0), "Yesterday, Tue Dec 08");
+        assert_eq!(day_heading(now + 2 * 86_400, now, 0), "Fri Dec 11");
+        // 22:30 UTC is already Thursday at UTC+3.
+        assert_eq!(day_heading(now + 10 * 3600 + 1800, now, 180), "Tomorrow, Thu Dec 10");
+        // Rows group by their local day, in the order given.
+        let times = [now, now + 3600, now + 86_400, now + 86_400 + 60, now + 3 * 86_400];
+        assert_eq!(day_groups(&times, 0), vec![0..2, 2..4, 4..5]);
+        assert_eq!(day_groups(&[now + 11 * 3600, now + 13 * 3600], 0), vec![0..1, 1..2]);
+        assert_eq!(day_groups(&[now + 11 * 3600, now + 13 * 3600], -180), vec![0..2]);
+        assert!(day_groups(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn the_next_big_release_leads_and_leaves_the_timeline() {
+        let now = 1_796_817_600;
+        let snap = demo::snapshot(DemoState::Normal, now);
+        let rows = coming_up(&snap.news, now, false);
+        let (next, rest) = split_next(rows.clone());
+        let next = next.expect("the demo has a big release coming");
+        let first_big = rows.iter().find(|e| e.event.importance >= 3).unwrap();
+        assert!(std::ptr::eq(next, *first_big));
+        assert_eq!(rest.len(), rows.len() - 1);
+        assert!(!rest.iter().any(|e| std::ptr::eq(*e, next)));
+        assert!(rest.windows(2).all(|w| w[0].event.time_utc <= w[1].event.time_utc), "the rest keeps its order");
+        // With nothing big coming, everything stays in the timeline.
+        let small: Vec<&NewsEvent> = rows.iter().copied().filter(|e| e.event.importance < 3).collect();
+        let (none, all) = split_next(small.clone());
+        assert!(none.is_none() && all.len() == small.len());
+        assert_eq!(move_figure(12.4), "~$12");
     }
 }

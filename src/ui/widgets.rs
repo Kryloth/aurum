@@ -587,14 +587,6 @@ pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
     resp
 }
 
-/// A painted dot in a square cell (no font glyph).
-pub fn dot(ui: &mut Ui, color: Color32, radius: f32) -> Response {
-    let size = (radius * 2.0 + 2.0).max(8.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    ui.painter().circle_filled(rect.center(), radius, color);
-    resp
-}
-
 // ---------------------------------------------------------------------------------------------
 // Painted shapes (▲ ▼ ◆ →), never font glyphs.
 // ---------------------------------------------------------------------------------------------

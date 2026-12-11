@@ -1260,3 +1260,21 @@ Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build i
   bars, then activity, the 5-minute move and the source on one line.
 - Daily summary: each day folds from a painted arrow or its name (today open, the rest folded,
   kept for the session via `history::day_open`); its change chip still shades the day.
+
+## News tab: B · Timeline with C's Next big release (2026-12-11)
+
+Mulla's pick: "Do B but also with Next Big release of C".
+
+- Both views are now a timeline grouped by local day ("Today, Fri Dec 11", "Tomorrow, …",
+  "Yesterday, …", otherwise "Wed Dec 09"). Each row has the time at the left, a dot on a rail
+  (its size colour for releases, its tone for headlines) and the words to the right.
+- Coming up opens with an edged purple "Next big release" card: the name, a large countdown
+  (amber inside the hour), how far gold usually moves within the hour, and the date with the
+  expected figure. That release leaves the timeline below it (`split_next`).
+- Outcome pills in All news are outlined. "Big news only" and "Match chart" are toggle chips,
+  like the chart's. The kind and size dropdowns and the search stay.
+- The slots (`news.view`, `news.controls`, `news.list`) keep their sizes. The card lives inside
+  the scrolling list.
+- Pure parts with tests: `local_day`, `clock`, `day_heading`, `day_groups`, `split_next`,
+  `move_figure`, `expected_line`. `release_meta` drops the date, which the timeline now shows.
+  `widgets::dot` is removed, because the rail paints its own dots.
