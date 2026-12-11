@@ -1022,3 +1022,11 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   of the plot. It now tries the top first, anywhere along it, and only then the bottom.
 - Unchanged: the candles, the session bands, rules and names, the overlap stripes, the news dots
   and names, the order lines and tags (already outlined), and the price-axis labels.
+
+### Account strip: "B · Edged tiles" (Mulla's pick, 2026-12-11)
+
+- Each of the five cells is a dark tile with a 3 px colour edge, as the chart's HUD and the dock:
+  Balance neutral; Equity, Today P/L and Open green or red by their sign (neutral when flat or
+  unknown); Free margin green when safe and amber or red with its margin warnings (`tile_edge`,
+  `TILE_NEUTRAL`). The three lines, the cards and the fixed cell widths are unchanged. "Free
+  margin" is the tightest label at the 380 px panel.

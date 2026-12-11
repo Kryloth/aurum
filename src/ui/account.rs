@@ -10,7 +10,7 @@ use crate::ui::chart::overlays::order_lines::live_profit;
 use crate::ui::shell::DockTab;
 use crate::ui::theme;
 use crate::ui::widgets::{self, slot};
-use egui::{Align2, Color32, CornerRadius, Layout, Pos2, RichText, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 /// Pop-over ids of the account strip cells, in order.
 pub const ACCOUNT_POPOVERS: [&str; 5] = ["balance", "equity", "margin", "today", "open"];
@@ -56,6 +56,19 @@ pub fn margin_tone(level: Option<f64>) -> Color32 {
         Some(l) if l < 150.0 => theme::DOWN,
         Some(l) if l < 300.0 => theme::WARNING,
         _ => theme::TEXT,
+    }
+}
+
+/// The edge of a tile whose figure carries no direction (Balance, a flat or unknown value).
+pub const TILE_NEUTRAL: Color32 = theme::BORDER_POPOVER;
+
+/// A tile's edge colour from its value's colour (Mulla's pick, "Edged tiles", 2026-12-11): up and
+/// down keep theirs; Free margin (`margin`) shows green when safe and keeps its warnings.
+pub fn tile_edge(value_color: Color32, margin: bool) -> Color32 {
+    match value_color {
+        c if c == theme::UP || c == theme::DOWN || c == theme::WARNING => c,
+        c if margin && c == theme::TEXT => theme::UP,
+        _ => TILE_NEUTRAL,
     }
 }
 
@@ -155,16 +168,17 @@ pub fn open_rows(positions: &[AccountTrade], pending: usize) -> Vec<(&'static st
 // Drawing
 // ---------------------------------------------------------------------------------------------
 
-/// A cell of up to three lines: a muted label, the value, and an optional small figure under it.
-fn cell(ui: &mut egui::Ui, size: Vec2, label: &str, value: &str, color: Color32, extra: Option<(String, Color32)>) -> egui::Response {
+/// A cell of up to three lines in a dark tile with a colour edge: a muted label, the value, and
+/// an optional small figure under it.
+fn cell(ui: &mut egui::Ui, size: Vec2, label: &str, value: &str, color: Color32, extra: Option<(String, Color32)>, edge: Color32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter_at(rect);
-    if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_CARD);
-    }
-    let left = rect.left() + theme::SPACE_S;
+    let tile = rect.shrink2(Vec2::new(2.0, 3.0));
+    painter.rect_filled(tile, CornerRadius { nw: 0, sw: 0, ne: 5, se: 5 }, if resp.hovered() { theme::BG_CARD } else { theme::BG_BASE });
+    painter.rect_filled(Rect::from_min_size(tile.min, Vec2::new(3.0, tile.height())), CornerRadius::ZERO, edge);
+    let left = tile.left() + 3.0 + 6.0;
     // The same lines in every cell, whatever the data: label, value, then the small figure.
-    let top = rect.top() + 4.0;
+    let top = tile.top() + 1.0;
     painter.text(Pos2::new(left, top), Align2::LEFT_TOP, label, theme::font(theme::FONT_SMALL), theme::TEXT_MUTED);
     painter.text(Pos2::new(left, top + 15.0), Align2::LEFT_TOP, value, theme::font_numbers(theme::FONT_BODY), color);
     if let Some((text, c)) = extra {
@@ -214,9 +228,11 @@ pub fn account_strip(ui: &mut egui::Ui, snap: &LiveSnapshot, dock_tab: &mut Dock
     let cell_w = rect.width() / cells.len() as f32;
     ui.spacing_mut().item_spacing.x = 0.0;
     ui.horizontal(|ui| {
-        for ((label, (value, color, extra)), id) in cells.into_iter().zip(ACCOUNT_POPOVERS) {
+        for (i, ((label, (value, color, extra)), id)) in cells.into_iter().zip(ACCOUNT_POPOVERS).enumerate() {
+            // Balance's figure has no direction; Free margin's edge follows its warnings.
+            let edge = if i == 0 { TILE_NEUTRAL } else { tile_edge(color, i == 2) };
             let resp = slot(ui, &format!("panel.account.{id}"), Vec2::new(cell_w, rect.height()), |ui| {
-                cell(ui, Vec2::new(cell_w, rect.height()), label, &value, color, extra)
+                cell(ui, Vec2::new(cell_w, rect.height()), label, &value, color, extra, edge)
             });
             if resp.clicked() {
                 widgets::toggle_popover(ui.ctx(), id);
@@ -405,6 +421,20 @@ mod tests {
     fn margin_levels_have_thousands_separators() {
         assert_eq!(level_text(4230.4), "4,230%");
         assert_eq!(level_text(851.1), "851%");
+    }
+
+    #[test]
+    fn each_tile_edge_says_how_its_cell_stands() {
+        // Up and down keep their colours; a flat or unknown value gets the neutral edge.
+        assert_eq!(tile_edge(theme::UP, false), theme::UP);
+        assert_eq!(tile_edge(theme::DOWN, false), theme::DOWN);
+        assert_eq!(tile_edge(theme::TEXT, false), TILE_NEUTRAL);
+        assert_eq!(tile_edge(theme::TEXT_MUTED, false), TILE_NEUTRAL);
+        // Free margin: safe is green, its warnings keep their amber and red; no account, neutral.
+        assert_eq!(tile_edge(margin_tone(Some(4230.0)), true), theme::UP);
+        assert_eq!(tile_edge(margin_tone(Some(200.0)), true), theme::WARNING);
+        assert_eq!(tile_edge(margin_tone(Some(120.0)), true), theme::DOWN);
+        assert_eq!(tile_edge(theme::TEXT_MUTED, true), TILE_NEUTRAL);
     }
 
     #[test]
