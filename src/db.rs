@@ -118,15 +118,15 @@ impl Database {
         Ok(db)
     }
 
-    /// One-time read-only seed from legacy `Documents/gold-mcp/data/gold.db` when Aurum's DB is empty,
+    /// One-time read-only seed from the old app's `Documents/aurum/data/gold.db` when Aurum's DB is empty,
     /// so first launch immediately displays charts, Setup Radar, calendar events, and swing outlooks.
     pub fn seed_from_legacy_db_if_empty(&self) -> bool {
         let Some(home) = dirs::home_dir() else {
             return false;
         };
         let candidates = [
-            home.join("Documents").join("gold-mcp").join("data").join("gold.db"),
-            home.join("Projects").join("gold-mcp").join("data").join("gold.db"),
+            home.join("Documents").join("aurum").join("data").join("gold.db"),
+            home.join("Projects").join("aurum").join("data").join("gold.db"),
         ];
         let Some(src) = candidates.into_iter().find(|p| p.exists()) else {
             return false;

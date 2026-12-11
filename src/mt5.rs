@@ -273,10 +273,10 @@ impl Mt5Bridge {
         // 2. System Python in PATH
         candidates.push(PathBuf::from("python"));
         candidates.push(PathBuf::from("python3"));
-        // 3. Legacy gold-mcp venv fallback if present
+        // 3. The old app's venv in the repository checkout (Documents/aurum), if present
         if let Some(docs) = dirs::document_dir() {
             candidates.push(
-                docs.join("gold-mcp")
+                docs.join("aurum")
                     .join("backend")
                     .join(".venv")
                     .join("Scripts")
