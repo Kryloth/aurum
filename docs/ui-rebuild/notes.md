@@ -1006,3 +1006,19 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   hairlines; the second hairline is left out when Pressure and Traders are both in More. The hide
   order is unchanged. `widgets::shield` and `widgets::triangle` are shared (the dock's Breakeven
   uses the same shield).
+
+### Chart column: "B · Outlined" (Mulla's pick, 2026-12-11)
+
+- Toolbar: the timeframes are one outlined control (`toolbar::timeframes`), the one in use in
+  gold on a light gold wash; the EMA button and the VWAP, Levels, Sessions, News and Legend
+  toggles are outlined in their colour while on and dashed while off (`topbar::toggle_chip`);
+  Go to latest is outlined.
+- Chart: the HUD (O H L C, change, volume, EMAs) and the "Now" sessions chip are dark tiles with
+  a colour edge (gold; the first open session's colour), as the top strip and the dock. The HUD
+  keeps a fixed 12 px room before the change for its up or down triangle (`HUD_ARROW_W`). The
+  big-news banner is a purple pill with a painted clock (`BANNER_CLOCK_W`), like the top strip's
+  report pill.
+- The banner is 16 px wider, which no longer fit beside the "Now" chip, so it fell to the bottom
+  of the plot. It now tries the top first, anywhere along it, and only then the bottom.
+- Unchanged: the candles, the session bands, rules and names, the overlap stripes, the news dots
+  and names, the order lines and tags (already outlined), and the price-axis labels.

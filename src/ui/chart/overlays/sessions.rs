@@ -152,11 +152,14 @@ fn now_chip(f: &ChartFrame, now: i64) {
         sessions::bands(now - 86_400, now + 86_400).into_iter().filter(|b| b.start <= now && now < b.end).map(|b| b.city).collect();
     let galley = f.painter.layout_no_wrap(text, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
     let dots_w = open.len() as f32 * 10.0;
-    let size = Vec2::new(galley.size().x + dots_w + 2.0 * theme::SPACE_S, 22.0);
+    let size = Vec2::new(galley.size().x + dots_w + 2.0 * theme::SPACE_S + 3.0, 22.0);
     let rect = Rect::from_min_size(Pos2::new(f.plot.left() + theme::SPACE_S, f.plot.top() + NOW_CHIP_TOP), size);
     f.labels.reserve(rect);
-    f.painter.rect(rect, CornerRadius::same(4), theme::BG_BASE.gamma_multiply(0.85), Stroke::new(1.0_f32, theme::BORDER), egui::StrokeKind::Inside);
-    let mut x = rect.left() + theme::SPACE_S;
+    // A dark tile with an edge in the first open session's colour (Mulla's pick, 2026-12-11).
+    f.painter.rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, theme::BG_BASE.gamma_multiply(0.92));
+    let edge = open.first().map_or(theme::BORDER, |c| color(*c));
+    f.painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, edge);
+    let mut x = rect.left() + theme::SPACE_S + 3.0;
     for city in open {
         f.painter.circle_filled(Pos2::new(x + 3.0, rect.center().y), 3.5, color(city));
         x += 10.0;

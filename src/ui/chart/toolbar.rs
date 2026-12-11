@@ -106,14 +106,7 @@ pub fn render_toolbar(ui: &mut egui::Ui, chart: &mut ChartState, snap: &LiveSnap
                 ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
                 ui.label(RichText::new("Each candle =").color(theme::TEXT_MUTED))
                     .on_hover_text("How much time each candle on the chart covers");
-                for ((tf, label), words) in TIMEFRAME_LABELS.into_iter().zip(TIMEFRAME_WORDS) {
-                    let selected = chart.tf == tf;
-                    let text = RichText::new(label).color(if selected { theme::TEXT_ON_ACCENT } else { theme::TEXT_SECONDARY });
-                    let btn = egui::Button::new(text).fill(if selected { theme::GOLD } else { theme::BG_RAISED });
-                    if ui.add(btn).on_hover_text(words).clicked() {
-                        chart.tf = tf.to_string();
-                    }
-                }
+                timeframes(ui, chart);
                 ui.add_space(theme::SPACE_M);
                 ema_button(ui, chart, snap);
                 let o = &mut chart.overlays;
@@ -126,12 +119,47 @@ pub fn render_toolbar(ui: &mut egui::Ui, chart: &mut ChartState, snap: &LiveSnap
             });
         });
     });
-    let latest = ui.put(latest_rect, egui::Button::new("Go to latest")).on_hover_text("Back to the newest candles (double-click the chart)");
+    let latest = ui
+        .put(latest_rect, egui::Button::new("Go to latest").fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, theme::BORDER_POPOVER)))
+        .on_hover_text("Back to the newest candles (double-click the chart)");
     widgets::SlotRegistry::record(ui.ctx(), "chart.toolbar.latest", latest.rect);
     if latest.clicked() {
         chart.go_to_latest();
     }
 }
+
+/// The timeframes as one outlined control, the one in use in gold (Mulla's pick, 2026-12-11).
+fn timeframes(ui: &mut egui::Ui, chart: &mut ChartState) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let font = theme::font(theme::FONT_BODY);
+        let mut all = Rect::NOTHING;
+        for (i, ((tf, label), words)) in TIMEFRAME_LABELS.into_iter().zip(TIMEFRAME_WORDS).enumerate() {
+            let selected = chart.tf == tf;
+            let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), theme::TEXT).size().x + 18.0;
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, TIMEFRAME_H), Sense::click());
+            let painter = ui.painter();
+            if selected {
+                painter.rect_filled(rect.shrink(1.0), CornerRadius::ZERO, theme::GOLD.gamma_multiply(0.16));
+            } else if resp.hovered() {
+                painter.rect_filled(rect.shrink(1.0), CornerRadius::ZERO, theme::BG_HOVER);
+            }
+            if i > 0 {
+                painter.vline(rect.left(), rect.top()..=rect.bottom(), Stroke::new(1.0_f32, theme::BORDER));
+            }
+            let color = if selected { theme::GOLD } else { theme::TEXT_SECONDARY };
+            painter.text(rect.center(), Align2::CENTER_CENTER, label, font.clone(), color);
+            if resp.on_hover_text(words).clicked() {
+                chart.tf = tf.to_string();
+            }
+            all = all.union(rect);
+        }
+        ui.painter().rect_stroke(all, CornerRadius::same(theme::RADIUS_S), Stroke::new(1.0_f32, theme::BORDER), egui::StrokeKind::Inside);
+    });
+}
+
+/// The timeframe control's height.
+const TIMEFRAME_H: f32 = 24.0;
 
 /// "EMA" with the live 15m trend pill; opens the EMA menu.
 fn ema_button(ui: &mut egui::Ui, chart: &mut ChartState, snap: &LiveSnapshot) {
@@ -139,13 +167,14 @@ fn ema_button(ui: &mut egui::Ui, chart: &mut ChartState, snap: &LiveSnapshot) {
     let on = chart.overlays.show_ema || (chart.overlays.show_m15_ema && short_tf(&chart.tf));
     let (rect, resp) = ui.allocate_exact_size(EMA_BUTTON, Sense::click());
     let painter = ui.painter();
-    let (fill, stroke) = if on {
-        (theme::EMA20.gamma_multiply(0.12), theme::EMA20.gamma_multiply(0.6))
-    } else {
-        (theme::BG_CARD, theme::BORDER)
-    };
-    let fill = if resp.hovered() { theme::BG_HOVER } else { fill };
-    painter.rect(rect, CornerRadius::same(theme::RADIUS_S), fill, Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
+    // Outlined in the EMA's colour while on, dashed while off (as the other toggles).
+    let fill = if resp.hovered() { theme::BG_HOVER } else { Color32::TRANSPARENT };
+    painter.rect(rect, CornerRadius::same(theme::RADIUS_S), fill, if on { Stroke::new(1.0_f32, theme::EMA20) } else { Stroke::NONE }, egui::StrokeKind::Inside);
+    if !on {
+        let r = rect.shrink(0.5);
+        let points = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+        crate::ui::chart::overlays::draw::dashed_polyline(painter, &points, 4.0, 3.0, Stroke::new(1.0_f32, theme::BORDER_POPOVER));
+    }
     let text_color = if on { theme::EMA20 } else { theme::TEXT_MUTED };
     painter.text(Pos2::new(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, "EMA", theme::font(theme::FONT_BODY), text_color);
     // The pill: "15m" and a painted arrow (or a dot when flat).

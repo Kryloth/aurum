@@ -630,6 +630,9 @@ fn crosshair_tags(f: &ChartFrame, painter: &egui::Painter) {
     time_painter.text(tag.center(), Align2::CENTER_CENTER, text, font, theme::TEXT);
 }
 
+/// The room before the HUD's change for its up or down arrow (always kept, so nothing shifts).
+const HUD_ARROW_W: f32 = 12.0;
+
 /// One HUD cell: label, value, colour, and the widest value it may hold (its fixed width).
 type HudCell = (&'static str, String, Color32, &'static str);
 
@@ -678,24 +681,32 @@ fn hud_rect(f: &ChartFrame, cells: &[HudCell]) -> Rect {
     let (numbers, label_font, title_font) = (theme::font_numbers(theme::FONT_SMALL), theme::font(theme::FONT_SMALL), theme::font_semibold(theme::FONT_SMALL));
     let mut total = text_width(f, &hud_title(f), &title_font) + theme::SPACE_M;
     for (label, _, _, template) in cells {
-        let label_w = if label.is_empty() { 0.0 } else { text_width(f, label, &label_font) + theme::SPACE_XS };
+        // The change cell has no label: its room holds the direction arrow.
+        let label_w = if label.is_empty() { HUD_ARROW_W } else { text_width(f, label, &label_font) + theme::SPACE_XS };
         total += label_w + text_width(f, template, &numbers) + theme::SPACE_M;
     }
-    Rect::from_min_size(f.plot.min + Vec2::new(theme::SPACE_S, theme::SPACE_S), Vec2::new(total + theme::SPACE_S, 22.0))
+    Rect::from_min_size(f.plot.min + Vec2::new(theme::SPACE_S, theme::SPACE_S), Vec2::new(total + theme::SPACE_S + 3.0, 22.0))
 }
 
 fn paint_hud(f: &ChartFrame, cells: &[HudCell]) {
     let painter = &f.painter;
     let (numbers, label_font, title_font) = (theme::font_numbers(theme::FONT_SMALL), theme::font(theme::FONT_SMALL), theme::font_semibold(theme::FONT_SMALL));
     let bg = hud_rect(f, cells);
-    painter.rect_filled(bg, CornerRadius::same(4), theme::BG_BASE.gamma_multiply(0.85));
+    // A dark tile with a gold edge, as the top strip and the dock (Mulla's pick, 2026-12-11).
+    painter.rect_filled(bg, CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, theme::BG_BASE.gamma_multiply(0.92));
+    painter.rect_filled(Rect::from_min_size(bg.min, Vec2::new(3.0, bg.height())), CornerRadius::ZERO, theme::GOLD);
     let y = bg.center().y;
-    let mut x = bg.left() + theme::SPACE_S;
+    let mut x = bg.left() + theme::SPACE_S + 3.0;
     let title = hud_title(f);
     painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, &title, title_font.clone(), theme::TEXT);
     x += text_width(f, &title, &title_font) + theme::SPACE_M;
     for (label, value, color, template) in cells {
-        if !label.is_empty() {
+        if label.is_empty() {
+            if *color == theme::UP || *color == theme::DOWN {
+                crate::ui::widgets::triangle(painter, Pos2::new(x + 4.0, y), *color == theme::UP, *color);
+            }
+            x += HUD_ARROW_W;
+        } else {
             painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, *label, label_font.clone(), theme::TEXT_MUTED);
             x += text_width(f, label, &label_font) + theme::SPACE_XS;
         }

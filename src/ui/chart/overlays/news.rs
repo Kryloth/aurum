@@ -123,6 +123,9 @@ pub fn name_text(top: &NewsEvent, total: usize, future: bool, tz_offset_secs: i6
     text
 }
 
+/// The room before the banner's countdown for its painted clock.
+const BANNER_CLOCK_W: f32 = 16.0;
+
 /// The banner's countdown and text: ("in 12m 05s", "US Inflation (consumer prices) and 1 more
 /// · usually about $14 in the hour after").
 pub fn banner_text(soon: &BigSoon, now: i64) -> (String, String) {
@@ -342,7 +345,8 @@ pub fn paint_banner(f: &ChartFrame, hits: &mut Hits) {
     let (when, text) = banner_text(&soon, f.now);
     let mut job = egui::text::LayoutJob::default();
     let style = |font: egui::FontId, color: Color32| egui::TextFormat { font_id: font, color, ..Default::default() };
-    job.append(&when, 0.0, style(theme::font_semibold(theme::FONT_SMALL), theme::GOLD));
+    // Room at the left for the clock; the countdown in the news colour (the top strip's pill).
+    job.append(&when, BANNER_CLOCK_W, style(theme::font_semibold(theme::FONT_SMALL), theme::NEWS_BIG));
     let (name, rest) = text.split_at(soon.plain_name.len());
     job.append(name, 8.0, style(theme::font_semibold(theme::FONT_SMALL), theme::TEXT));
     job.append(rest, 0.0, style(theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY));
@@ -354,17 +358,27 @@ pub fn paint_banner(f: &ChartFrame, hits: &mut Hits) {
     // Along the top under the HUD and the "Now" chip, else along the bottom (over the volume,
     // where no dot or label goes).
     let bottom = p.height() - s - size.y;
-    let candidates = [at(centre, s), at(right, s), at(right, 36.0), at(centre, 36.0), at(centre, bottom), at(right, bottom)];
+    // The top first, anywhere along it, and only then the bottom.
+    let top = [at(centre, s), at(right, s), at(right, 36.0), at(centre, 36.0)];
+    let low = [at(centre, bottom), at(right, bottom)];
+    let along = |y: f32| f.labels.place_along(size, p.top() + y, p.left() + s, p.right() - s);
     let rect = f
         .labels
-        .place(candidates.into_iter().filter(|r| r.left() >= p.left()))
-        .or_else(|| [s, 36.0, bottom].into_iter().find_map(|y| f.labels.place_along(size, p.top() + y, p.left() + s, p.right() - s)))
+        .place(top.into_iter().filter(|r| r.left() >= p.left()))
+        .or_else(|| [s, 36.0].into_iter().find_map(along))
+        .or_else(|| f.labels.place(low.into_iter().filter(|r| r.left() >= p.left())))
+        .or_else(|| along(bottom))
         .unwrap_or_else(|| {
             let forced = at(centre.max(p.left()), s);
             f.labels.reserve(forced);
             forced
         });
-    f.painter.rect(rect, egui::CornerRadius::same(6), theme::mix(theme::BG_CARD, theme::NEWS_BIG, 0.32), Stroke::new(1.0_f32, theme::NEWS_BIG), egui::StrokeKind::Inside);
+    f.painter.rect_filled(rect, egui::CornerRadius::same(6), theme::mix(theme::BG_BASE, theme::NEWS_BIG, 0.24));
+    let c = Pos2::new(rect.left() + theme::SPACE_M + 5.0, rect.center().y);
+    let s = Stroke::new(1.2_f32, theme::NEWS_BIG);
+    f.painter.circle_stroke(c, 5.0, s);
+    f.painter.line_segment([c, c + Vec2::new(0.0, -3.0)], s);
+    f.painter.line_segment([c, c + Vec2::new(2.5, 0.0)], s);
     f.painter.galley(rect.min + Vec2::new(theme::SPACE_M, 5.0), galley, theme::TEXT);
     hits.banner = Some((rect, soon.lead));
 }

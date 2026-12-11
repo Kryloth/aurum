@@ -680,14 +680,19 @@ fn clock(utc: i64, tz_offset_mins: i32) -> String {
 
 /// A toggle chip for the chart toolbar.
 pub fn toggle_chip(ui: &mut egui::Ui, label: &str, flag: &mut bool, accent: Color32) {
-    let btn = egui::Button::new(RichText::new(label).color(if *flag { accent } else { theme::TEXT_MUTED }))
-        .fill(if *flag {
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 24)
-        } else {
-            theme::BG_CARD
-        })
-        .stroke(Stroke::new(1.0_f32, if *flag { accent.gamma_multiply(0.6) } else { theme::BORDER }));
-    if ui.add(btn).clicked() {
+    // Outlined in its colour while on; a dashed outline and muted words while off (the dock's
+    // look for a control that is not acting, Mulla's pick for the chart, 2026-12-11).
+    let on = *flag;
+    let btn = egui::Button::new(RichText::new(label).color(if on { accent } else { theme::TEXT_MUTED }))
+        .fill(Color32::TRANSPARENT)
+        .stroke(if on { Stroke::new(1.0_f32, accent) } else { Stroke::NONE });
+    let resp = ui.add(btn);
+    if !on {
+        let r = resp.rect.shrink(0.5);
+        let points = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+        crate::ui::chart::overlays::draw::dashed_polyline(ui.painter(), &points, 4.0, 3.0, Stroke::new(1.0_f32, theme::BORDER_POPOVER));
+    }
+    if resp.clicked() {
         *flag = !*flag;
     }
 }
