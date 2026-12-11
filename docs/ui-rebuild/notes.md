@@ -1244,3 +1244,4 @@ Proposal 5 of `docs/radar-research.md`; Mulla approved the design ("Yes, build i
   apply at once, from the saved config) (`active_rules`). Edges: target green, ceiling and the
   peak lock gold, loss limit and +SL red, cooldown and the alerts amber, news purple, the rest
   neutral. The pending note moved here. The curve card is 264 px again.
+- (Mulla) The lock sits above the Active Rules card, right under the curve.

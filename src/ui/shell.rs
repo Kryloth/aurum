@@ -585,7 +585,7 @@ mod tests {
                     DeskTab::History => &["history.range", "history.tiles", "history.scorecard", "history.list"],
                     DeskTab::Market => &["market.horizon", "market.outlook", "market.flow", "market.digest"],
                     DeskTab::News => &["news.view", "news.controls", "news.list"],
-                    DeskTab::Guard => &["guard.status", "guard.curve", "guard.active", "guard.actions", "guard.rules"],
+                    DeskTab::Guard => &["guard.status", "guard.curve", "guard.actions", "guard.active", "guard.rules"],
                     DeskTab::Settings => &["settings.general", "settings.services", "settings.mcp", "settings.shortcuts"],
                 };
                 let dock_slots: &[&str] = match dock_tab {

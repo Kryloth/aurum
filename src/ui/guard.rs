@@ -43,8 +43,9 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
     ui.spacing_mut().item_spacing.y = theme::SPACE_S;
     slot(ui, "guard.status", Vec2::new(w, STATUS_H), |ui| status_card(ui, snap.guard.as_ref()));
     slot(ui, "guard.curve", Vec2::new(w, CURVE_H), |ui| curve_card(ui, snap));
-    slot(ui, "guard.active", Vec2::new(w, ACTIVE_H), |ui| active_card(ui, snap));
+    // The lock sits right under the day's figures, above the Active Rules (Mulla, 2026-12-11).
     slot(ui, "guard.actions", Vec2::new(w, ACTIONS_H), |ui| actions_card(ui, engine, snap, state));
+    slot(ui, "guard.active", Vec2::new(w, ACTIVE_H), |ui| active_card(ui, snap));
     slot(ui, "guard.rules", Vec2::new(w, rules_h(state.guard_rules_open)), |ui| rules_card(ui, engine, snap, state));
 }
 
