@@ -507,21 +507,6 @@ pub fn two_step_button<'a>(ui: &mut Ui, rect: Rect, id: Id, enabled: bool, butto
 // Display
 // =============================================================================================
 
-/// A card filling `ui`'s rect (a slot): its border and fill, 12 px of padding, and `add` laid out
-/// inside, clipped to the card. Returns how far the content runs past the card's padding, down
-/// or to the right (at most 0 when it fits), measured against the rect taken before drawing:
-/// egui grows a Ui's max rect with its content.
-pub fn fixed_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> f32 {
-    let rect = ui.max_rect();
-    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_M), theme::BG_CARD, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
-    let inner = rect.shrink(12.0);
-    let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
-    child.shrink_clip_rect(rect);
-    add(&mut child);
-    let used = child.min_rect();
-    (used.bottom() - inner.bottom()).max(used.right() - inner.right())
-}
-
 /// A pill painted in `rect` (a badge or a tag in a painted row).
 pub fn pill_in(painter: &egui::Painter, rect: Rect, s: &str, fg: Color32, bg: Color32) {
     painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_S), bg);

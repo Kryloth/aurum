@@ -1278,3 +1278,24 @@ Mulla's pick: "Do B but also with Next Big release of C".
 - Pure parts with tests: `local_day`, `clock`, `day_heading`, `day_groups`, `split_next`,
   `move_figure`, `expected_line`. `release_meta` drops the date, which the timeline now shows.
   `widgets::dot` is removed, because the rail paints its own dots.
+
+## Settings tab: B · Settings list (2026-12-11)
+
+Mulla's pick: "B · Settings list".
+
+- General, MetaTrader 5 and AI clients are groups of one dark card that spans three slots. The
+  slots touch and each paints its own part of the corners. Shortcuts are a second card.
+- Each setting is a row: its name over a muted description at the left, its controls at the
+  right, and thin lines between rows. Sounds is now a switch (`widgets::switch`) with Win and
+  Alarm test buttons.
+- Save is gold with "Unsaved changes" while the shared draft differs from the live config
+  (`ConfigDraft::changed`). Otherwise it is dashed and grey with "No unsaved changes". Only its
+  colour changes. The draft is shared with the Guard's rules, and Save writes all of it, as
+  before.
+- The MT5 row has a status dot read from the bridge's message (`service_state`): green when
+  installed, grey while checking, amber otherwise. Its button is now "Install or verify", and
+  `mt5::RESTART_TO_INSTALL` names it that way. A test keeps the two in step.
+- Shortcuts are key caps at the right of what they do ("1 to 7" is two caps).
+- Slot heights come from the fit test at the narrowest panel with the longest MT5 message:
+  general 214, services 124, MCP 94, shortcuts 254.
+- `widgets::fixed_card` is removed, because Settings was its last user.

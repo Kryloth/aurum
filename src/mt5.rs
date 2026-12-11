@@ -82,7 +82,7 @@ pub struct PlaceOrdersResult {
 
 /// The services message when MetaTrader 5 has to close first; it names Settings' button.
 pub const RESTART_TO_INSTALL: &str =
-    "MT5 is open: close MetaTrader 5 once and click \"Install or verify the MT5 services\" in Settings to activate 1 ms tick push.";
+    "MT5 is open: close MetaTrader 5 once and click \"Install or verify\" under MetaTrader 5 in Settings to activate 1 ms tick push.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClosedOrderResult {

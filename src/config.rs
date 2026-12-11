@@ -334,6 +334,11 @@ impl ConfigDraft {
         self.base = live.clone();
     }
 
+    /// Whether the draft holds edits not yet saved (Settings lights its Save button by this).
+    pub fn changed(&self) -> bool {
+        self.edit != self.base
+    }
+
     /// The draft was just saved: the next live config is the saved one, so nothing is "edited".
     pub fn saved(&mut self) {
         self.base = self.edit.clone();
