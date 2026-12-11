@@ -13,7 +13,7 @@ use crate::order_math::{amount_at, level_for_amount, Level};
 use crate::ui::cockpit::CockpitState;
 use crate::ui::theme;
 use crate::ui::widgets::{self, StepRule};
-use egui::{Align2, Color32, CornerRadius, Pos2, RichText, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
 
 /// One band of the plan: where the level goes and what it is worth.
@@ -68,16 +68,26 @@ pub fn can_send(armed: bool, plan_valid: bool, busy: bool, guard_open: bool) -> 
 /// The Go button's text (D3.8): `Sell 0.05 · +$5.00 / −$35.00`, `Buy 3 × 0.05 · ...` with totals
 /// for every order, parts that are off left out; "Sending…" while busy, "Locked" while unarmed.
 pub fn go_label(buy: bool, lots: Lots, count: usize, plan: Option<&TicketPlan>, armed: bool, busy: bool) -> String {
+    let (head, figures) = go_parts(buy, lots, count, plan, armed, busy);
+    if figures.is_empty() {
+        head
+    } else {
+        format!("{head} · {}", figures.join(" / "))
+    }
+}
+
+/// The Go button's words and its figures apart: ("Buy 0.05", ["+$5.00", "−$35.00"]).
+pub fn go_parts(buy: bool, lots: Lots, count: usize, plan: Option<&TicketPlan>, armed: bool, busy: bool) -> (String, Vec<String>) {
     if busy {
-        return "Sending…".into();
+        return ("Sending…".into(), Vec::new());
     }
     if !armed {
-        return "Locked".into();
+        return ("Locked".into(), Vec::new());
     }
     let side = if buy { "Buy" } else { "Sell" };
     let head = if count > 1 { format!("{side} {count} × {lots:.2}") } else { format!("{side} {lots:.2}") };
     let n = count as f64;
-    let parts: Vec<String> = plan
+    let figures = plan
         .map(|p| {
             [p.target, p.stop]
                 .into_iter()
@@ -86,11 +96,7 @@ pub fn go_label(buy: bool, lots: Lots, count: usize, plan: Option<&TicketPlan>, 
                 .collect()
         })
         .unwrap_or_default();
-    if parts.is_empty() {
-        head
-    } else {
-        format!("{head} · {}", parts.join(" / "))
-    }
+    (head, figures)
 }
 
 /// The note line's hint when there is no recent result (D3.1, D3.9): it follows whether the
@@ -186,6 +192,15 @@ const ROW_H: f32 = 30.0;
 const LABEL_W: f32 = 64.0;
 /// The Lots value box ("0.05").
 const LOTS_VALUE_W: f32 = 40.0;
+/// The Sell and Buy price tiles.
+const SIDE_H: f32 = 40.0;
+/// Inside a tile: the room after its edge and before its right side.
+const TILE_PAD: f32 = 6.0;
+/// The Orders row inside the Lots tile.
+const ORDERS_ROW_H: f32 = 26.0;
+/// The Lots tile (Lots and Orders) and a band's tile (its row and its line).
+const LOTS_TILE_H: f32 = ROW_H + ORDERS_ROW_H + 6.0;
+const BAND_TILE_H: f32 = ROW_H + 16.0 + 6.0;
 
 /// Where the ticket's Go button was drawn (tests click it).
 pub struct TicketOutput {
@@ -238,11 +253,8 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
 
     ui.add_enabled_ui(state.ticket_armed, |ui| {
         // Sell | Buy with live prices.
-        let sell = quote.map_or_else(|| "Sell".to_string(), |(b, _)| format!("Sell {}", theme::fmt_price(b.get())));
-        let buy = quote.map_or_else(|| "Buy".to_string(), |(_, a)| format!("Buy {}", theme::fmt_price(a.get())));
-        let mut side = state.side_buy;
-        widgets::segmented(ui, Vec2::new(ui.available_width(), 36.0), &mut side, &[(false, sell.as_str()), (true, buy.as_str())]);
-        state.side_buy = side;
+        // Two price tiles (Mulla's mix, 2026-12-11): the chosen side outlined in its colour.
+        side_tiles(ui, &mut state.side_buy, quote);
 
         // The counter-trend warning keeps its line whether or not it shows.
         let warning = snap
@@ -258,8 +270,9 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
             ui.painter().text(line.left_center(), Align2::LEFT_CENTER, w, theme::font_semibold(theme::FONT_SMALL), theme::WARNING);
         }
 
-        // Lots.
+        // Lots and Orders share a tile with a neutral edge.
         let rule = StepRule::lots(step, min, cap);
+        edged_tile(ui, LOTS_TILE_H, theme::BORDER_POPOVER, |ui| {
         ui.horizontal(|ui| {
             ui.set_height(ROW_H);
             // Safe sits under "Lots": the stepper's buttons say their real steps and need the room.
@@ -278,7 +291,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
 
         // Orders: 1-5, or Any with its own stepper (1-20) in the same row; Any again goes back.
         ui.horizontal(|ui| {
-            ui.set_height(ROW_H);
+            ui.set_height(ORDERS_ROW_H);
             field_label(ui, "Orders");
             if state.count_any {
                 if ui.add(egui::Button::new(RichText::new("Any").size(theme::FONT_SMALL)).selected(true).min_size(Vec2::new(36.0, 24.0))).on_hover_text("Back to 1-5").clicked() {
@@ -300,6 +313,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
                 }
             }
         });
+        });
 
         // Lots the broker and the guard would take: inside the broker's minimum and maximum and
         // today's per-order cap (D3.2); anything else gives no plan, so nothing to send.
@@ -312,8 +326,10 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
         };
 
         // Take profit and stop loss.
+        // Take profit and stop loss, each in a tile with its colour edge and its switch inside.
         for level in [Level::Target, Level::Stop] {
-            band_row(ui, state, level, plan.as_ref());
+            let edge = if state.band_on(level) { band_color(level) } else { theme::BORDER_POPOVER };
+            edged_tile(ui, BAND_TILE_H, edge, |ui| band_row(ui, state, level, plan.as_ref()));
         }
 
         // The basis line (D3.6).
@@ -328,13 +344,30 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
         let ready = can_send(state.ticket_armed, plan.is_some() && bands_ok, snap.busy_trade, guard_open);
         let lots_shown = lots.unwrap_or(Lots::ZERO);
         // Under the guard's lock the button reads "Locked", like an unarmed ticket.
-        let label = go_label(state.side_buy, lots_shown, state.count, plan.as_ref(), state.ticket_armed && guard_open, snap.busy_trade);
+        let armed_open = state.ticket_armed && guard_open;
+        let (head, figures) = go_parts(state.side_buy, lots_shown, state.count, plan.as_ref(), armed_open, snap.busy_trade);
         let (fill, text) = if state.side_buy { (theme::UP, Color32::BLACK) } else { (theme::DOWN, Color32::WHITE) };
-        let go = egui::Button::new(RichText::new(label).font(theme::font_semibold(theme::FONT_BODY)).color(text))
-            .fill(fill)
-            .min_size(Vec2::new(ui.available_width(), 36.0));
+        let go = egui::Button::new("").fill(fill).min_size(Vec2::new(ui.available_width(), 36.0));
         let resp = ui.add_enabled(ready, go);
         go_rect = resp.rect;
+        // The words at the left after the side's arrow, the target and stop figures at the right.
+        let p = ui.painter_at(resp.rect);
+        // An unarmed ticket's painter already fades; the words keep the button's own colour.
+        let tc = text;
+        let cy = resp.rect.center().y;
+        let mut x = resp.rect.left() + 12.0;
+        if armed_open && !snap.busy_trade {
+            widgets::triangle(&p, Pos2::new(x + 4.0, cy), state.side_buy, tc);
+            x += 16.0;
+        }
+        p.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &head, theme::font_semibold(theme::FONT_BODY), tc);
+        let mut rx = resp.rect.right() - 12.0;
+        for (i, f) in figures.iter().enumerate().rev() {
+            let c = if i == 0 { tc } else { tc.gamma_multiply(0.75) };
+            let r = p.text(Pos2::new(rx, cy), Align2::RIGHT_CENTER, f, theme::font_numbers(theme::FONT_BODY), c);
+            rx = r.left() - 10.0;
+        }
+        let resp = resp.on_hover_text(go_label(state.side_buy, lots_shown, state.count, plan.as_ref(), armed_open, snap.busy_trade));
         if resp.clicked() {
             if let Some(l) = lots {
                 let side = if state.side_buy { "buy" } else { "sell" }.to_string();
@@ -389,40 +422,81 @@ fn field_label(ui: &mut egui::Ui, text: &str) {
     ui.painter().text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, theme::font(theme::FONT_SMALL), theme::TEXT_SECONDARY);
 }
 
+/// The colour of a band that is on: the target's sky blue, the stop's amber.
+fn band_color(level: Level) -> Color32 {
+    match level {
+        Level::Target => theme::TARGET,
+        Level::Stop => theme::WARNING,
+    }
+}
+
 fn band_row(ui: &mut egui::Ui, state: &mut CockpitState, level: Level, plan: Option<&TicketPlan>) {
     let (name, tip) = match level {
         Level::Target => ("Take profit", "Turn the target on or off."),
         Level::Stop => ("Stop loss", "Turn the stop on. It starts at the profit amount."),
     };
+    let on = state.band_on(level);
+    let color = if on { band_color(level) } else { theme::TEXT_MUTED };
     ui.horizontal(|ui| {
         ui.set_height(ROW_H);
-        field_label(ui, name);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ROW_H), Sense::hover());
+        ui.painter().text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, name, theme::font(theme::FONT_SMALL), if on { color } else { theme::TEXT_SECONDARY });
         let mut value = state.amount_value(level);
         // A step turns the band on (the stepper contract).
         if widgets::stepper(ui, name, &StepRule::dollars(), &mut value, 48.0) {
             state.set_amount_value(level, value);
         }
+        // The band's switch, at the right of its row.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut switched = on;
+            widgets::switch(ui, &mut switched).on_hover_text(tip);
+            if switched != on {
+                state.set_band(level, switched);
+            }
+        });
     });
     let band = plan.and_then(|p| match level {
         Level::Target => p.target,
         Level::Stop => p.stop,
     });
+    // Its price, distance and "if hit".
     let text = band_text(band.as_ref(), state.band_on(level), level, state.side_buy, state.count);
-    let color = match (level, state.band_on(level)) {
-        (_, false) => theme::TEXT_MUTED,
-        (Level::Target, true) => theme::TARGET,
-        (Level::Stop, true) => theme::WARNING,
-    };
-    // The band's switch, then its price, distance and "if hit".
-    ui.horizontal(|ui| {
-        let on_before = state.band_on(level);
-        let mut on = on_before;
-        widgets::switch(ui, &mut on).on_hover_text(tip);
-        if on != on_before {
-            state.set_band(level, on);
+    ui.label(RichText::new(text).font(theme::font_numbers(theme::FONT_SMALL)).color(if state.band_on(level) { band_color(level) } else { theme::TEXT_MUTED }));
+}
+
+/// Sell and Buy as two price tiles; the chosen side outlined in its colour on a light wash.
+fn side_tiles(ui: &mut egui::Ui, side_buy: &mut bool, quote: Option<(Price, Price)>) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, SIDE_H), Sense::hover());
+    let half = (w - 6.0) / 2.0;
+    for (i, buy) in [false, true].into_iter().enumerate() {
+        let r = Rect::from_min_size(rect.min + Vec2::new(i as f32 * (half + 6.0), 0.0), Vec2::new(half, SIDE_H));
+        let resp = ui.interact(r, ui.id().with(("side", buy)), Sense::click());
+        let on = *side_buy == buy;
+        let col = if buy { theme::UP } else { theme::DOWN };
+        let fill = if on { col.gamma_multiply(0.12) } else if resp.hovered() { theme::BG_HOVER } else { Color32::TRANSPARENT };
+        let painter = ui.painter();
+        painter.rect(r, CornerRadius::same(theme::RADIUS_S), fill, Stroke::new(1.0_f32, if on { col } else { theme::BORDER }), StrokeKind::Inside);
+        let word = if buy { "BUY" } else { "SELL" };
+        let price = quote.map_or_else(|| theme::PLACEHOLDER.to_string(), |(b, a)| theme::fmt_price(if buy { a.get() } else { b.get() }));
+        painter.text(r.center() - Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, word, theme::font_semibold(10.0), if on { col } else { theme::TEXT_MUTED });
+        painter.text(r.center() + Vec2::new(0.0, 7.0), Align2::CENTER_CENTER, price, theme::font_numbers(theme::FONT_BODY), if on { col } else { theme::TEXT_SECONDARY });
+        if resp.clicked() {
+            *side_buy = buy;
         }
-        ui.label(RichText::new(text).font(theme::font_numbers(theme::FONT_SMALL)).color(color));
-    });
+    }
+}
+
+/// A dark tile with a colour edge, as the radar and the status line; `content` lays out inside.
+fn edged_tile<R>(ui: &mut egui::Ui, h: f32, edge: Color32, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, theme::BG_BASE);
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, h)), CornerRadius::ZERO, edge);
+    let inner = Rect::from_min_max(rect.min + Vec2::new(3.0 + TILE_PAD, 3.0), rect.max - Vec2::new(TILE_PAD, 3.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.shrink_clip_rect(rect);
+    child.spacing_mut().item_spacing.y = 0.0;
+    content(&mut child)
 }
 
 fn lock_overlay(ui: &mut egui::Ui, engine: &Arc<Engine>, g: &crate::discipline::GuardSnapshot, state: &mut CockpitState) {
@@ -520,6 +594,10 @@ mod tests {
         assert_eq!(go_label(true, lot(0.05), 1, Some(&p), false, false), "Locked");
         assert_eq!(go_label(true, lot(0.05), 1, Some(&p), true, true), "Sending…");
         assert_eq!(go_label(true, lot(0.05), 1, None, true, false), "Buy 0.05");
+        // The Go button draws its words at the left and the figures at the right (Mulla's mix).
+        assert_eq!(go_parts(true, lot(0.05), 1, Some(&p), true, false), ("Buy 0.05".to_string(), vec!["+$5.00".to_string(), "\u{2212}$35.00".to_string()]));
+        assert_eq!(go_parts(true, lot(0.05), 1, Some(&p), false, false), ("Locked".to_string(), vec![]));
+        assert_eq!(go_parts(true, lot(0.05), 1, None, true, false), ("Buy 0.05".to_string(), vec![]));
         assert_eq!(note_hint(false, true, true), "Turn the switch on to place orders.");
         assert_eq!(note_hint(true, false, true), "Waiting for a price from MetaTrader 5.");
         assert_eq!(note_hint(true, true, true), "Fills at the market price. A target or stop that is on is set from the fill.");
@@ -558,7 +636,9 @@ mod tests {
                 .response
                 .rect;
         });
-        assert!(row.width() <= 340.0 - 2.0 * theme::CARD_PADDING as f32, "the Lots row is {} px", row.width());
+        // Inside its tile: the edge (3) and the tile's padding on both sides.
+        let room = 340.0 - 2.0 * theme::CARD_PADDING as f32 - 3.0 - 2.0 * TILE_PAD;
+        assert!(row.width() <= room, "the Lots row is {} px of {room}", row.width());
     }
 
     #[test]

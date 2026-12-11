@@ -1065,3 +1065,16 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   ticket at the narrowest panel (323 of 312 px). Safe now sits under "Lots" in the label column,
   gold and clickable (`lots_label`); the label column is 64 px and the lots box 40 px.
   `the_lots_row_fits_the_narrowest_ticket` pins the row at 312 px.
+
+### Order ticket: the mix (Mulla's pick, 2026-12-11)
+
+- Mulla mixed three mockups: C's top (Sell and Buy as two price tiles, `side_tiles`, the chosen
+  side outlined in its colour on a light wash), B's middle (Lots with Orders, Take profit and Stop
+  loss each in a dark tile with a colour edge, `edged_tile`: neutral for lots, sky blue for the
+  target and amber for the stop while each is on; each band's switch moved into its tile, at the
+  right of its stepper), and C's bottom (the Go button with the side's triangle and its words at
+  the left, the target and stop figures at the right, `go_parts`; `go_label` is its tooltip).
+- The stepper's value box has a border of its own, so it reads on the dark tiles. The Lots row
+  fits inside its tile at the narrowest panel (297 px), pinned by
+  `the_lots_row_fits_the_narrowest_ticket`.
+- No order path changed: the same `can_send`, the same `place_orders` call, the same lock overlay.

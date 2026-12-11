@@ -423,7 +423,8 @@ pub fn stepper(ui: &mut Ui, id_salt: &str, rule: &StepRule, value: &mut f64, val
                 for (i, steps) in STEPPER_STEPS.into_iter().enumerate() {
                     if i == 2 {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(value_width, theme::CONTROL_H), Sense::hover());
-                        ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_BASE);
+                        // A box of its own, which also reads on the ticket's dark tiles.
+                        ui.painter().rect(rect, CornerRadius::same(theme::RADIUS_S), theme::BG_BASE, Stroke::new(1.0_f32, theme::BORDER), StrokeKind::Inside);
                         ui.painter().text(
                             rect.center(),
                             Align2::CENTER_CENTER,
