@@ -44,8 +44,9 @@ the day, so you cannot loosen them in the heat of the moment.
   drag, like TradingView's.
 - EMA 20 and 50 with the 15-minute trend overlaid on short timeframes, session VWAP, yesterday's
   and today's highs and lows, and the Sydney, Tokyo, London and New York sessions.
-- Economic releases on the chart. Click a marked candle to see what came out and how gold
-  usually reacts to it.
+- Economic releases on the chart. Click a marked candle to open them in the Release desk: what
+  came out against the forecast on a small gauge, what that has usually meant for gold, and how
+  gold moved this time.
 - Your positions and pending orders as lines. Drag a target or stop line to move it on the
   broker.
 
@@ -54,29 +55,37 @@ the day, so you cannot loosen them in the heat of the moment.
   level's price and what it makes if hit, worked out from your broker's own contract values.
 - Batches of 1 to 20 orders, a safe lot size from your equity, and a switch that keeps the ticket
   locked until you arm it.
-- An Orders dock with every position and pending order: live P/L, the path to target and stop,
-  "Stop to entry", "+SL" for a position without a stop, and two-click closing behind its own
-  lock.
+- An Orders dock with every position and pending order as a card: live P/L, a track from stop to
+  target with the entry and the current price on it, **Breakeven** (stop to entry), **Add Stop**
+  for a position without one, and two-click closing behind its own lock.
 
 **Market**
-- A setup radar that reads the trend on five timeframes, RSI, stretch from the mean and the
-  session, and says in plain words whether the setup is worth taking.
-- An Outlook for the next hour, 4 hours or 12 hours: the range gold most likely stays in, how far
-  it swings, and which way it leans, from 60 days of its own history, widened for scheduled news.
-- A daily summary of the last seven days: what gold did, which release moved it and what the
-  news talked about.
-- Coming-up and past economic news from your terminal's calendar, with gold headlines from RSS.
+- A setup radar that reads the trend on five timeframes, RSI, ATR and the session, and spells
+  out the conditions and cautions (news just out, a stretched move, a squeeze) in plain words. It
+  does not pick a side for you.
+- An Outlook for the next hour, 4 hours or 12 hours: the range gold most likely stays in, drawn
+  as a ladder, how far it swings, and a dial for which way it leans, from 60 days of its own
+  history, widened for scheduled news.
+- Buying and selling pressure and the crowd's positioning as split bars, and a daily summary of
+  the last seven days that folds by day.
+- News on a timeline by day: what is coming up, led by a countdown to the next big release, and
+  everything already out, with gold headlines from RSS.
 
 **Account and history**
 - Balance, equity, free margin, today's P/L and open P/L, live from your terminal.
-- Closed trades grouped by day, with win rate, profit factor and a "leak" scorecard by hold time
-  and by trading with or against the 15-minute trend.
+- Closed trades grouped by day, each day folding open or shut, with a P/L curve, win rate,
+  profit factor and a "leak" scorecard by hold time and by trading with or against the
+  15-minute trend.
 
 ## Screenshots
 
 | Orders dock | Iron Guard lock |
 | :-: | :-: |
 | ![Orders dock with positions and pending orders](docs/screenshots/dock.png) | ![The order ticket under the Iron Guard's lock](docs/screenshots/locked.png) |
+
+The Release desk, with three reports that came out together:
+
+![Release desk with three reports and the first one open](docs/screenshots/desk.png)
 
 The History, Market, News and Guard tabs:
 
@@ -121,7 +130,10 @@ deals exactly as MetaTrader 5 reports them, and never looks at floating P/L.
 - **Cooldown:** a pause after a losing trade, against revenge trading.
 - **Lot caps:** per order, per batch and in total, checked before anything reaches the broker.
 - **Optional news block:** no new orders around big US releases.
-- **Done for today:** locks the day, and can close MetaTrader 5 and Aurum with it.
+- **Lock trading for today:** one button that locks the rest of the day by hand.
+
+The Guard tab shows today's result against these limits as a curve with gauges, the cooldown's
+time left, and every rule in force today as a tile.
 
 The day's limits are frozen when the day starts. Changes you save apply from the next trading
 day, so a limit cannot be loosened mid-session. A lock never hides closing positions or moving
@@ -176,7 +188,7 @@ the original Python code (`tests/fixtures`; each generator says what it runs as 
 
 | Path | What is there |
 | --- | --- |
-| `src/ui/` | The window: chart, order ticket, Orders dock and every tab |
+| `src/ui/` | The window: chart, order ticket, Orders dock, Release desk and every tab |
 | `src/engine.rs` | Background work: market data, orders, history, news |
 | `src/discipline.rs` | The Iron Guard |
 | `src/mt5.rs`, `assets/mt5_bridge.py` | The MetaTrader 5 bridge |

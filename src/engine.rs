@@ -16,7 +16,7 @@ use crate::discipline::{
 use crate::indicators::{build_setup_radar, SetupRadar};
 use crate::market::{self, Anchors, SpreadTracker, SpreadView};
 use crate::mt5::{
-    close_mt5_terminal, install_mt5_services, ClosedTrade, DeskPayload, Mt5Bridge, Tick, TickFlow,
+    install_mt5_services, ClosedTrade, DeskPayload, Mt5Bridge, Tick, TickFlow,
 };
 use crate::reactions;
 /// The services status the engine reports when MetaTrader 5 must close first (Settings shows it).
@@ -1093,18 +1093,6 @@ impl Engine {
         let g = override_lock(&self.db, &cfg_disc, Utc::now().timestamp(), tz_off, realized, phrase)?;
         self.state.write().guard = Some(g);
         self.set_notice("Lock overridden. Trade carefully — override has been logged.", true);
-        Ok(())
-    }
-
-    // Kept for a "Done for today" button to come back: Mulla took it off the Guard tab
-    // (2026-12-11, "just lock for today button is enough").
-    #[allow(dead_code)]
-    pub fn done_for_today(self: &Arc<Self>, close_mt5: bool) -> Result<(), String> {
-        self.ensure_live()?;
-        self.lock_for_today(Some("Done for Today — locked & closed cleanly.".into()))?;
-        if close_mt5 {
-            close_mt5_terminal();
-        }
         Ok(())
     }
 

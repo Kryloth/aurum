@@ -828,22 +828,6 @@ pub fn is_mt5_running() -> bool {
         .unwrap_or(false)
 }
 
-/// Gracefully closes MetaTrader 5 terminal64.exe (used by "Done for Today" when opted in).
-// Only "Done for today" closed the terminal; kept with it (see `Engine::done_for_today`).
-#[allow(dead_code)]
-pub fn close_mt5_terminal() -> bool {
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/IM", "terminal64.exe"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    cmd.status().map(|s| s.success()).unwrap_or(false)
-}
-
 /// Runs a subprocess completely hidden (CREATE_NO_WINDOW) and returns whether exit status == 0.
 fn run_hidden(exe: &Path, args: &[&str]) -> bool {
     let mut cmd = Command::new(exe);

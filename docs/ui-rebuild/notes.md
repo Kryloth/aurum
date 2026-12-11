@@ -1328,3 +1328,14 @@ Mulla's pick: "B".
   1,100 px window.
 - `--demo-open desk-full` opens the tall desk on the demo's busiest bundle of big releases,
   with the first one open, for screenshots.
+
+## Done for today removed; README refreshed (2026-12-11)
+
+- Mulla asked to remove "Done for today" entirely: `Engine::done_for_today`,
+  `mt5::close_mt5_terminal` and the config switch `close_mt5_on_done` are gone. Old
+  `config.json` files that still carry the key load as before; the input fixtures keep it to show
+  that, and the expected outputs drop it. The Guard's lock button is the one manual lock.
+- The README describes the polished app: the Path dock's Breakeven and Add Stop, a radar that
+  states conditions without picking a side, the Outlook's ladder and dial, the News timeline, the
+  Release desk's gauge, and History's folding days. The screenshots were retaken from the demo,
+  and a Release desk shot (`docs/screenshots/desk.png`) was added.

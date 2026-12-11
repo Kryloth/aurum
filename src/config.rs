@@ -123,7 +123,6 @@ impl DisciplineConfig {
 pub struct AppConfig {
     pub symbol: String,
     pub sound_enabled: bool,
-    pub close_mt5_on_done: bool,
     pub timezone_offset_mins: i32,
     pub discipline: DisciplineConfig,
 }
@@ -133,7 +132,6 @@ impl Default for AppConfig {
         Self {
             symbol: "XAUUSD247".to_string(),
             sound_enabled: true,
-            close_mt5_on_done: true,
             timezone_offset_mins: 420, // UTC+7 (WIB)
             discipline: DisciplineConfig::default(),
         }

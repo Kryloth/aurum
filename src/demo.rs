@@ -683,11 +683,9 @@ mod tests {
         assert_eq!(engine.set_positions_sltp(vec![51_000_100], Some(Price::new(3760.0)), None), refused);
         assert_eq!(engine.lock_for_today(None), refused);
         assert_eq!(engine.try_override_lock("I ACCEPT THE RISK"), refused);
-        // `false`: if the demo refusal ever regressed, `true` would kill the developer's real
-        // MetaTrader 5 terminal. For the same reason this test does not call
-        // `launch_mt5_terminal` or `trigger_install_services`, which act on this machine directly;
-        // they share the same `ensure_live()` refusal as every action above.
-        assert_eq!(engine.done_for_today(false), refused);
+        // This test does not call `launch_mt5_terminal` or `trigger_install_services`, which act
+        // on this machine directly; they share the same `ensure_live()` refusal as every action
+        // above.
         assert_eq!(engine.save_new_config(AppConfig::default()), refused);
         assert_eq!(engine.set_history_days(30), refused);
         assert_eq!(engine.save_ui_state(&crate::config::UiState::default()), refused);

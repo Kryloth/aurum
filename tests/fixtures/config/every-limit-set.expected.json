@@ -1,5 +1,4 @@
 {
-  "close_mt5_on_done": false,
   "discipline": {
     "allow_override": true,
     "daily_loss_limit": 142.1,
