@@ -455,6 +455,7 @@ pub fn snapshot(state: DemoState, now: i64) -> LiveSnapshot {
         margin_call: 100.0,
         stop_out: 50.0,
         realized_today: realized,
+        realized_known: true,
         moved_cash_today: 0.0,
         start_balance: 2_500.0,
         // One position held over midnight, worth +$12.40 at the close before it.

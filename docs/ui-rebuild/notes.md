@@ -1339,3 +1339,18 @@ Mulla's pick: "B".
   states conditions without picking a side, the Outlook's ladder and dial, the News timeline, the
   Release desk's gauge, and History's folding days. The screenshots were retaken from the demo,
   and a Release desk shot (`docs/screenshots/desk.png`) was added.
+
+## Iron Guard: no lock on a failed read; the lock text follows the day (2026-12-11)
+
+- The cause: when MetaTrader 5's history call failed, the bridge still sent the account with
+  today's result as 0.0 (`history_deals_get(...) or ()`). The guard compared the peak with $0.00
+  and locked: "peaked at +$134.58, dropped $134.58 to +$0.00" on 2026-12-11 at 13:52 (the real
+  lock would have come at 14:38:41), and the same on 2026-12-10 at 19:08. Reproduced with the
+  bridge's fake terminal; today's real figures were read from MT5 and match Aurum's −$146.08.
+- The bridge now sends `realized_known: false` after a failed read. The engine keeps the last
+  good day figures on screen (`AccountInfo::keep_last_day`) and checks the guard only against a
+  day MT5 reported, on each desk refresh and after a settings save.
+- Mulla's call: a lock's words follow today's result, counting every trade closed after it
+  fired, winners and losers. Automatic locks (give-back, loss limit, ceiling) are rebuilt from
+  the peak, today's result and the frozen limits on each snapshot (`live_reason`); a lock by hand
+  keeps its words. Money in the guard's lines carries its sign (`signed`: "−$146.08").

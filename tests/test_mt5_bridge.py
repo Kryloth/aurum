@@ -310,6 +310,13 @@ class DeskDayTests(unittest.TestCase):
         # The fake account reports no stop-out mode: unknown, not guessed.
         self.assertIsNone(a["stop_mode_pct"])
 
+    def test_a_failed_history_read_is_reported_not_summed_as_zero(self):
+        # MT5 answers None when the history call fails. That is no day result, and the Iron
+        # Guard must not read it as $0.00 (it locked twice on a false $0.00, 2026-12-10 and -11).
+        self.assertTrue(self.account()["realized_known"])
+        mt5.history_deals_get = lambda *a, **k: None
+        self.assertFalse(self.account()["realized_known"])
+
     def test_a_failing_midnight_read_never_stops_the_days_result(self):
         # The day result feeds the Iron Guard; the midnight figure is only shown. A terminal call
         # that raises inside the midnight work leaves that figure unknown and the desk whole.

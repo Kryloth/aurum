@@ -198,10 +198,7 @@ pub fn update_and_snapshot(
         let peak = Dollars::new(row.peak_pnl);
         if eff.daily_profit_ceiling > Dollars::ZERO && realized_today >= eff.daily_profit_ceiling {
             row.locked = true;
-            row.lock_reason = Some(format!(
-                "Daily profit ceiling reached (+${:.2} / +${:.2}). Lock in your monster day!",
-                realized_today, eff.daily_profit_ceiling
-            ));
+            row.lock_reason = Some(ceiling_text(realized_today, eff.daily_profit_ceiling));
             row.locked_at_utc = Some(now_utc);
             dirty = true;
         } else if eff.peak_lock_arm_at > Dollars::ZERO
@@ -210,20 +207,12 @@ pub fn update_and_snapshot(
             && (peak - realized_today) >= eff.peak_giveback_limit
         {
             row.locked = true;
-            row.lock_reason = Some(format!(
-                "Peak Give-Back Lock triggered: peaked at +${:.2}, dropped ${:.2} to +${:.2}. Protect your green day!",
-                peak,
-                peak - realized_today,
-                realized_today
-            ));
+            row.lock_reason = Some(giveback_text(peak, realized_today));
             row.locked_at_utc = Some(now_utc);
             dirty = true;
         } else if eff.daily_loss_limit > Dollars::ZERO && realized_today <= -eff.daily_loss_limit {
             row.locked = true;
-            row.lock_reason = Some(format!(
-                "Daily loss limit reached (${:.2} / -${:.2}). Step away and come back fresh tomorrow.",
-                realized_today, eff.daily_loss_limit
-            ));
+            row.lock_reason = Some(loss_text(realized_today, eff.daily_loss_limit));
             row.locked_at_utc = Some(now_utc);
             dirty = true;
         }
@@ -365,6 +354,49 @@ pub fn check_order_allowed(
     Ok(())
 }
 
+/// Money with its sign: "+$134.58", "\u{2212}$146.08", "$0.00".
+pub fn signed(d: Dollars) -> String {
+    let c = d.round_cents().get();
+    if c > 0.0 {
+        format!("+${c:.2}")
+    } else if c < 0.0 {
+        format!("\u{2212}${:.2}", -c)
+    } else {
+        "$0.00".into()
+    }
+}
+
+const CEILING_LOCK: &str = "Daily profit ceiling reached";
+const GIVEBACK_LOCK: &str = "Peak Give-Back Lock triggered";
+const LOSS_LOCK: &str = "Daily loss limit reached";
+
+fn ceiling_text(realized: Dollars, ceiling: Dollars) -> String {
+    format!("{CEILING_LOCK} ({} / {}). Lock in your monster day!", signed(realized), signed(ceiling))
+}
+
+fn giveback_text(peak: Dollars, realized: Dollars) -> String {
+    format!("{GIVEBACK_LOCK}: peaked at {}, dropped ${:.2} to {}. Protect your green day!", signed(peak), (peak - realized).round_cents().get(), signed(realized))
+}
+
+fn loss_text(realized: Dollars, limit: Dollars) -> String {
+    format!("{LOSS_LOCK} ({} / {}). Step away and come back fresh tomorrow.", signed(realized), signed(-limit))
+}
+
+/// An automatic lock's words, said for today's result now: every trade closed after the lock
+/// fired counts, winners and losers (Mulla, 2026-12-11). A lock by hand keeps its own words.
+fn live_reason(saved: Option<&str>, peak: Dollars, realized: Dollars, eff: &DisciplineConfig) -> Option<String> {
+    let saved = saved?;
+    Some(if saved.starts_with(GIVEBACK_LOCK) {
+        giveback_text(peak, realized)
+    } else if saved.starts_with(LOSS_LOCK) {
+        loss_text(realized, eff.daily_loss_limit)
+    } else if saved.starts_with(CEILING_LOCK) {
+        ceiling_text(realized, eff.daily_profit_ceiling)
+    } else {
+        saved.to_string()
+    })
+}
+
 fn build_snapshot(
     row: &DisciplineDayRow,
     eff: &DisciplineConfig,
@@ -397,16 +429,18 @@ fn build_snapshot(
     let mut warnings = Vec::new();
     if target_hit && !row.locked {
         warnings.push(format!(
-            "Daily profit target hit (+${:.2} / +${:.2}). Consider locking your day now.",
-            realized_today, eff.daily_profit_target
+            "Daily profit target hit ({} / {}). Consider locking your day now.",
+            signed(realized_today),
+            signed(eff.daily_profit_target)
         ));
     }
     if let Some(floor) = peak_floor {
         let cushion = realized_today - floor;
         if cushion > Dollars::ZERO && cushion <= eff.peak_giveback_limit.scale(0.45) && !row.locked {
             warnings.push(format!(
-                "Close to Peak Give-Back Lock: only ${:.2} above your +${:.2} floor.",
-                cushion, floor
+                "Close to Peak Give-Back Lock: only ${:.2} above your {} floor.",
+                cushion.round_cents().get(),
+                signed(floor)
             ));
         }
     }
@@ -414,8 +448,10 @@ fn build_snapshot(
         let used_pct = (-realized_today).ratio(eff.daily_loss_limit) * 100.0;
         if used_pct >= 60.0 {
             warnings.push(format!(
-                "Used {:.0}% of your daily loss limit (${:.2} / -${:.2}).",
-                used_pct, realized_today, eff.daily_loss_limit
+                "Used {:.0}% of your daily loss limit ({} / {}).",
+                used_pct,
+                signed(realized_today),
+                signed(-eff.daily_loss_limit)
             ));
         }
     }
@@ -440,7 +476,7 @@ fn build_snapshot(
         target_progress_pct: pct(realized_today.max(Dollars::ZERO).get(), eff.daily_profit_target.get()),
         ceiling_progress_pct: pct(realized_today.max(Dollars::ZERO).get(), eff.daily_profit_ceiling.get()),
         loss_progress_pct: pct((-realized_today).max(Dollars::ZERO).get(), eff.daily_loss_limit.get()),
-        lock_reason: row.lock_reason.clone(),
+        lock_reason: live_reason(row.lock_reason.as_deref(), peak, realized_today, eff),
         locked_at_utc: row.locked_at_utc,
         cooldown_remaining_secs: cooldown_rem,
         cooldown_reason: if cooldown_rem > 0 {
@@ -477,6 +513,51 @@ mod tests {
     const EVENING: i64 = 1_796_821_200;
     const DAY_START: i64 = 1_796_749_200;
     const DAY_END: i64 = 1_796_835_600;
+
+    #[test]
+    fn money_reads_with_its_sign() {
+        assert_eq!(signed(usd(134.58)), "+$134.58");
+        assert_eq!(signed(usd(-146.08)), "\u{2212}$146.08");
+        assert_eq!(signed(usd(0.0)), "$0.00");
+        assert_eq!(signed(usd(-0.001)), "$0.00");
+    }
+
+    #[test]
+    fn a_lock_says_where_the_day_stands_now_not_where_it_stood_when_it_fired() {
+        // Mulla's day on 2026-12-11: a peak of +$134.58, a close to -$18.58 that tripped the
+        // give-back lock, then more closes, winners and losers, to -$146.08.
+        let db = temp_db("live_reason");
+        let cfg = DisciplineConfig { peak_lock_arm_at: usd(100.0), peak_giveback_limit: usd(60.0), daily_loss_limit: usd(100.0), ..DisciplineConfig::default() };
+        update_and_snapshot(&db, &cfg, EVENING - 600, 420, usd(134.58), 0, 0);
+        let fired = update_and_snapshot(&db, &cfg, EVENING - 300, 420, usd(-18.58), EVENING - 300, 1);
+        assert_eq!(fired.state, GuardStateKind::Locked);
+        assert_eq!(fired.lock_reason.as_deref(), Some("Peak Give-Back Lock triggered: peaked at +$134.58, dropped $153.16 to \u{2212}$18.58. Protect your green day!"));
+        let later = update_and_snapshot(&db, &cfg, EVENING, 420, usd(-146.08), EVENING, 2);
+        assert_eq!(later.lock_reason.as_deref(), Some("Peak Give-Back Lock triggered: peaked at +$134.58, dropped $280.66 to \u{2212}$146.08. Protect your green day!"));
+        // A winner after the lock counts too.
+        let won = update_and_snapshot(&db, &cfg, EVENING + 60, 420, usd(-120.0), EVENING, 0);
+        assert_eq!(won.lock_reason.as_deref(), Some("Peak Give-Back Lock triggered: peaked at +$134.58, dropped $254.58 to \u{2212}$120.00. Protect your green day!"));
+        // The same for the loss limit, and a lock by hand keeps its own words.
+        let db = temp_db("live_reason_loss");
+        update_and_snapshot(&db, &cfg, EVENING - 300, 420, usd(-104.0), 0, 0);
+        let s = update_and_snapshot(&db, &cfg, EVENING, 420, usd(-146.08), 0, 0);
+        assert_eq!(s.lock_reason.as_deref(), Some("Daily loss limit reached (\u{2212}$146.08 / \u{2212}$100.00). Step away and come back fresh tomorrow."));
+        let db = temp_db("live_reason_hand");
+        manual_lock_day(&db, &cfg, EVENING - 300, 420, usd(10.0), None);
+        let s = update_and_snapshot(&db, &cfg, EVENING, 420, usd(-50.0), 0, 0);
+        assert_eq!(s.lock_reason.as_deref(), Some("Manually locked for the rest of the day \u{2014} smart move."));
+    }
+
+    #[test]
+    fn todays_saved_false_lock_reads_the_real_day() {
+        // The row the false $0.00 left on 2026-12-11: its words are rebuilt from the real result.
+        let db = temp_db("false_zero_row");
+        let cfg = DisciplineConfig { peak_lock_arm_at: usd(100.0), peak_giveback_limit: usd(60.0), daily_loss_limit: usd(100.0), ..DisciplineConfig::default() };
+        update_and_snapshot(&db, &cfg, EVENING - 600, 420, usd(134.58), 0, 0);
+        update_and_snapshot(&db, &cfg, EVENING - 300, 420, usd(0.0), 0, 0);
+        let s = update_and_snapshot(&db, &cfg, EVENING, 420, usd(-146.08), 0, 0);
+        assert_eq!(s.lock_reason.as_deref(), Some("Peak Give-Back Lock triggered: peaked at +$134.58, dropped $280.66 to \u{2212}$146.08. Protect your green day!"));
+    }
 
     #[test]
     fn a_timezone_change_inside_a_locked_day_keeps_the_lock() {

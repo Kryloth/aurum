@@ -478,12 +478,18 @@ impl Engine {
         // change cannot shrink the losses the guard counts.
         let day_start = current_day_start(&self.db, &cfg_disc, now, tz_off);
 
-        let Ok(desk) = self.bridge.fetch_desk(day_start) else {
+        let Ok(mut desk) = self.bridge.fetch_desk(day_start) else {
             let mut st = self.state.write();
             st.tick = None;
             st.tick_live = false;
             return;
         };
+
+        // A failed history read is no day result: the last good figures stay on screen.
+        if let Some(acct) = desk.account.as_mut() {
+            let st = self.state.read();
+            acct.keep_last_day(st.desk.as_ref().and_then(|d| d.account.as_ref()));
+        }
 
         // Auto-sync broker Gold symbol if the bridge resolved a different name (e.g. XAUUSD / XAUUSDm / GOLD)
         if desk.connected && !desk.symbol.is_empty() {
@@ -552,8 +558,8 @@ impl Engine {
             }
         }
 
-        // Update Iron Guard
-        let guard = if let Some(ref acct) = desk.account {
+        // Update Iron Guard, from a day MetaTrader 5 actually reported (never a failed read's $0.00).
+        let guard = if let Some(acct) = desk.account.as_ref().filter(|a| a.realized_known) {
             let g = update_and_snapshot(
                 &self.db,
                 &cfg_disc,
@@ -807,33 +813,25 @@ impl Engine {
         {
             let mut st = self.state.write();
             st.config = new_cfg.clone();
-            let realized = st
+            // The guard is checked again only against a day MetaTrader 5 reported; without one
+            // (no account yet, or a failed read) the next desk refresh checks it.
+            let day = st
                 .desk
                 .as_ref()
                 .and_then(|d| d.account.as_ref())
-                .map(|a| Dollars::new(a.realized_today))
-                .unwrap_or(Dollars::ZERO);
-            let last_loss = st
-                .desk
-                .as_ref()
-                .and_then(|d| d.account.as_ref())
-                .map(|a| a.last_loss_utc)
-                .unwrap_or(0);
-            let consec = st
-                .desk
-                .as_ref()
-                .and_then(|d| d.account.as_ref())
-                .map(|a| a.consecutive_losses)
-                .unwrap_or(0);
-            st.guard = Some(update_and_snapshot(
-                &self.db,
-                &new_cfg.discipline,
-                Utc::now().timestamp(),
-                new_cfg.timezone_offset_mins,
-                realized,
-                last_loss,
-                consec,
-            ));
+                .filter(|a| a.realized_known)
+                .map(|a| (Dollars::new(a.realized_today), a.last_loss_utc, a.consecutive_losses));
+            if let Some((realized, last_loss, consec)) = day {
+                st.guard = Some(update_and_snapshot(
+                    &self.db,
+                    &new_cfg.discipline,
+                    Utc::now().timestamp(),
+                    new_cfg.timezone_offset_mins,
+                    realized,
+                    last_loss,
+                    consec,
+                ));
+            }
         }
         if limits_changed {
             self.set_notice(

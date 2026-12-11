@@ -403,6 +403,9 @@ class Bridge:
             }
 
         realized_today = 0.0
+        # False when MT5's history call fails: no day result then, and the Iron Guard must not
+        # read the 0.0 above as one (it locked twice on a false $0.00).
+        realized_known = True
         moved_cash_today = 0.0
         closed_count_today = 0
         wins_today = 0
@@ -418,7 +421,9 @@ class Bridge:
 
         if day_start > 0:
             now = int(time.time())
-            deals = mt5.history_deals_get(srv_dt(day_start + off - 7 * 86400), srv_dt(now + off + 120)) or ()
+            raw_deals = mt5.history_deals_get(srv_dt(day_start + off - 7 * 86400), srv_dt(now + off + 120))
+            realized_known = raw_deals is not None
+            deals = raw_deals or ()
             tt = (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL)
             pos_groups: dict[int, list] = {}
             for dl in deals:
@@ -510,6 +515,7 @@ class Bridge:
             "stop_mode_pct": (int(acct.margin_so_mode) == 0) if getattr(acct, "margin_so_mode", None) is not None else None,
             "stop_out": float(acct.margin_so_so),
             "realized_today": round(realized_today, 2),
+            "realized_known": realized_known,
             "moved_cash_today": round(moved_cash_today, 2),
             "start_balance": start_balance,
             "floating_at_start": floating_at_start,

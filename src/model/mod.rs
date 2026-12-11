@@ -101,6 +101,10 @@ pub struct AccountInfo {
     pub margin_call: f64,
     pub stop_out: f64,
     pub realized_today: f64,
+    /// False when MetaTrader 5's history call failed, so `realized_today` and the day's counts
+    /// are not a reading; the Iron Guard skips it. A bridge from before the flag reads as true.
+    #[serde(default = "read_ok")]
+    pub realized_known: bool,
     pub moved_cash_today: f64,
     pub start_balance: f64,
     /// Positions held over midnight, marked to the last close before it; `None` when the bridge
@@ -121,6 +125,30 @@ pub struct AccountInfo {
     pub last_loss_utc: i64,
     pub consecutive_losses: i32,
     pub intraday_curve: Vec<IntradayPoint>,
+}
+
+fn read_ok() -> bool {
+    true
+}
+
+impl AccountInfo {
+    /// After a failed history read, the last good day figures stay on screen instead of a
+    /// $0.00 day; `realized_known` stays false, so the Iron Guard still skips this reading.
+    pub fn keep_last_day(&mut self, last: Option<&AccountInfo>) {
+        let Some(last) = last.filter(|_| !self.realized_known) else { return };
+        self.realized_today = last.realized_today;
+        self.moved_cash_today = last.moved_cash_today;
+        self.start_balance = last.start_balance;
+        self.floating_at_start = last.floating_at_start;
+        self.start_equity = last.start_equity;
+        self.today_pct = last.today_pct;
+        self.closed_count_today = last.closed_count_today;
+        self.wins_today = last.wins_today;
+        self.losses_today = last.losses_today;
+        self.last_loss_utc = last.last_loss_utc;
+        self.consecutive_losses = last.consecutive_losses;
+        self.intraday_curve = last.intraday_curve.clone();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,6 +220,32 @@ mod tests {
         assert_eq!(serde_json::from_str::<Lots>("1").unwrap(), Lots::new(1.0));
         assert_eq!(serde_json::from_str::<Option<Dollars>>("null").unwrap(), None);
         assert!(serde_json::from_str::<Price>("{\"0\":1.0}").is_err());
+    }
+
+    #[test]
+    fn a_failed_day_read_keeps_the_last_good_day_figures() {
+        let json = r#"{"connected":true,"login":1,"server":"s","currency":"USD","trade_allowed":true,
+            "balance":100.0,"equity":100.0,"floating":0.0,"margin_free":100.0,"margin_used":0.0,"margin_level":null,
+            "margin_call":100.0,"stop_out":50.0,"realized_today":-146.08,"moved_cash_today":0.0,"start_balance":246.08,
+            "today_pct":-59.4,"closed_count_today":9,"wins_today":4,"losses_today":5,"last_loss_utc":77,
+            "consecutive_losses":1,"intraday_curve":[]}"#;
+        // A bridge from before the flag: its result counts as read.
+        let good: AccountInfo = serde_json::from_str(json).unwrap();
+        assert!(good.realized_known);
+        let failed_json = json.replace("-146.08", "0.0").replace("\"today_pct\"", "\"realized_known\":false,\"today_pct\"");
+        let mut failed: AccountInfo = serde_json::from_str(&failed_json).unwrap();
+        assert!(!failed.realized_known);
+        failed.keep_last_day(Some(&good));
+        assert_eq!((failed.realized_known, failed.realized_today, failed.closed_count_today, failed.last_loss_utc), (false, -146.08, 9, 77));
+        // Nothing to keep: it stays unknown, and the guard skips it.
+        let mut first: AccountInfo = serde_json::from_str(&failed_json).unwrap();
+        first.keep_last_day(None);
+        assert_eq!((first.realized_known, first.realized_today), (false, 0.0));
+        // A good read is never overwritten.
+        let mut fresh = good.clone();
+        fresh.realized_today = -150.0;
+        fresh.keep_last_day(Some(&good));
+        assert_eq!(fresh.realized_today, -150.0);
     }
 
     /// A bridge from before the midnight figures still parses; the figures are then unknown.
