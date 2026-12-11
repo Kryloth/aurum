@@ -1030,3 +1030,16 @@ every figure kept. Mockups live on the private design canvas "Aurum UI direction
   unknown); Free margin green when safe and amber or red with its margin warnings (`tile_edge`,
   `TILE_NEUTRAL`). The three lines, the cards and the fixed cell widths are unchanged. "Free
   margin" is the tightest label at the 380 px panel.
+
+### Setup radar: the gauge with outlined trend chips (Mulla's mix, 2026-12-11)
+
+- Mulla mixed C's gauge and B's trend chips: the score is a ring at the left (`gauge_arc`, the
+  verdict's colour on a raised ring, the number and "/100" inside, the score on hover); beside it
+  the header with RSI and ATR at the right, the headline in at most two lines (cut with "…", the
+  whole on hover), the timeframes as small chips outlined in their direction's colour with a
+  painted triangle (a dash when flat), and the cautions after a painted warning sign.
+- The two-line headline leaves room for two cautions, not three (`RADAR_CAUTIONS` = 2): with
+  more, one shows and "+N more cautions" carries the rest on hover. A long caution is cut and
+  shows in full on hover.
+- The verdict-to-colour match is unchanged on purpose: the radar fix (`fix/radar-reversal`, its
+  own session) may add a verdict there, and the two branches should merge without a clash.
