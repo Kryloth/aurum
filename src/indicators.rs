@@ -476,6 +476,13 @@ pub fn build_setup_radar(
             ));
         }
     }
+    if let (Some(p), Some(t15)) = (price, r15.as_ref()) {
+        if t15.dir == TrendDir::Down && p > t15.ema50 {
+            cautions.push("Price is already above 15m EMA50 — 15m downtrend may be reversing.".into());
+        } else if t15.dir == TrendDir::Up && p < t15.ema50 {
+            cautions.push("Price is already below 15m EMA50 — 15m uptrend may be reversing.".into());
+        }
+    }
 
     // Yesterday & Today High/Low from H1 candles
     let yday_start = day_start_utc - 86400;
@@ -695,6 +702,33 @@ mod tests {
         let now = MONDAY + 17 * 86_400 + 12 * 3600 + 52 * 60;
         let r = build_setup_radar(&bars, &bars, &bars, &bars, &bars, Some(3700.0), Some(0.1), 1.0, None, now, 0, now - 3600, None, None);
         assert_eq!((r.expected_range_15m, r.expected_range_1h), expected_ranges(&bars, now).map(|(a, b)| (Some(a), Some(b))).unwrap());
+    }
+
+    #[test]
+    fn cautions_when_price_crosses_15m_ema50_against_15m_trend() {
+        let down = synthetic_candles(3800.0, -1.0, 60); // 15m EMA20 < EMA50 (~3765)
+        let up = synthetic_candles(3700.0, 1.0, 60);    // 15m EMA20 > EMA50 (~3735)
+        let flat = synthetic_candles(3700.0, 0.0, 60);
+
+        // Price below 15m EMA50 in a 15m downtrend: no reversal caution.
+        let ok_dn = build_setup_radar(&down, &down, &down, &down, &down, Some(3740.0), Some(0.1), 1.0, Some(400.0), PRIME_NOW, 0, PRIME_NOW - 3600, None, None);
+        assert!(!ok_dn.cautions.iter().any(|c| c.contains("15m EMA50")), "{:?}", ok_dn.cautions);
+
+        // Price already above 15m EMA50 while 15m EMA20 is still below EMA50: must caution!
+        let rev_dn = build_setup_radar(&up, &up, &down, &down, &down, Some(3780.0), Some(0.1), 1.0, Some(400.0), PRIME_NOW, 0, PRIME_NOW - 3600, None, None);
+        assert_eq!(dir(&rev_dn, "M15"), TrendDir::Down);
+        assert_eq!(rev_dn.alert, RadarAlert::Caution);
+        assert!(rev_dn.cautions.iter().any(|c| c.contains("above 15m EMA50")), "{:?}", rev_dn.cautions);
+
+        // Mirror: price already below 15m EMA50 while 15m EMA20 is still above EMA50.
+        let rev_up = build_setup_radar(&down, &down, &up, &up, &up, Some(3718.0), Some(0.1), 1.0, Some(400.0), PRIME_NOW, 0, PRIME_NOW - 3600, None, None);
+        assert_eq!(dir(&rev_up, "M15"), TrendDir::Up);
+        assert_eq!(rev_up.alert, RadarAlert::Caution);
+        assert!(rev_up.cautions.iter().any(|c| c.contains("below 15m EMA50")), "{:?}", rev_up.cautions);
+
+        // Flat 15m: never fires.
+        let fl = build_setup_radar(&flat, &flat, &flat, &flat, &flat, Some(3700.0), Some(0.1), 1.0, Some(400.0), PRIME_NOW, 0, PRIME_NOW - 3600, None, None);
+        assert!(!fl.cautions.iter().any(|c| c.contains("15m EMA50")));
     }
 
     #[test]
