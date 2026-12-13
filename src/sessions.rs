@@ -64,9 +64,22 @@ pub struct Band {
 }
 
 /// `city`'s session on its local date `date`, or `None` on its Saturday and Sunday.
+///
+/// Sydney is anchored to the global forex day open (17:00 New York time the previous NY day,
+/// running 9 hours): 22:00–07:00 UTC (05:00–14:00 WIB) during US EST, and 21:00–06:00 UTC
+/// (04:00–13:00 WIB) during US EDT. That guarantees Monday's Sydney session never opens an hour
+/// before the forex market itself opens, and Mon–Thu hands off cleanly at New York's 17:00 close.
 pub fn session_on(city: City, date: NaiveDate) -> Option<Band> {
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
         return None;
+    }
+    if city == City::Sydney {
+        let ny_day = date - Duration::days(1);
+        let start = chrono_tz::America::New_York
+            .from_local_datetime(&ny_day.and_hms_opt(17, 0, 0)?)
+            .earliest()?
+            .timestamp();
+        return Some(Band { city, start, end: start + 9 * 3600 });
     }
     let (open, close) = city.hours();
     // No zone here changes its clock between 08:00 and 18:00, so the local hour is unique.
@@ -84,7 +97,7 @@ pub fn bands(from: i64, to: i64) -> Vec<Band> {
         let local_date = |t: i64| city.zone().timestamp_opt(t, 0).single().map(|d| d.date_naive());
         let (Some(first), Some(last)) = (local_date(from), local_date(to)) else { continue };
         let mut date = first - Duration::days(1);
-        while date <= last {
+        while date <= last + Duration::days(1) {
             if let Some(b) = session_on(city, date).filter(|b| b.start < to && b.end > from) {
                 out.push(b);
             }
@@ -204,14 +217,14 @@ mod tests {
     }
 
     #[test]
-    fn sydney_follows_southern_daylight_time_both_ways() {
-        // AEDT (UTC+11) ends on Sunday 5 April 2026; AEST is UTC+10. The session opens the
-        // evening before in UTC.
-        assert_eq!(session_on(City::Sydney, day(2026, 4, 3)), Some(band(City::Sydney, utc(2026, 4, 2, 21), utc(2026, 4, 3, 6))));
-        assert_eq!(session_on(City::Sydney, day(2026, 4, 6)), Some(band(City::Sydney, utc(2026, 4, 5, 22), utc(2026, 4, 6, 7))));
-        // AEDT starts again on Sunday 4 October 2026.
-        assert_eq!(session_on(City::Sydney, day(2026, 10, 2)).map(|b| b.start), Some(utc(2026, 10, 1, 22)));
-        assert_eq!(session_on(City::Sydney, day(2026, 10, 5)).map(|b| b.start), Some(utc(2026, 10, 4, 21)));
+    fn sydney_anchors_to_new_york_5pm_forex_open_across_dst() {
+        // US EST (winter, UTC-5): NY 17:00 = 22:00 UTC (05:00 WIB), runs 9h to 07:00 UTC (14:00 WIB).
+        assert_eq!(session_on(City::Sydney, day(2026, 12, 14)), Some(band(City::Sydney, utc(2026, 12, 13, 22), utc(2026, 12, 14, 7))));
+        assert_eq!(session_on(City::Sydney, day(2026, 3, 6)), Some(band(City::Sydney, utc(2026, 3, 5, 22), utc(2026, 3, 6, 7))));
+        // US EDT starts Sunday 8 March 2026: NY 17:00 = 21:00 UTC (04:00 WIB) to 06:00 UTC (13:00 WIB).
+        assert_eq!(session_on(City::Sydney, day(2026, 3, 9)), Some(band(City::Sydney, utc(2026, 3, 8, 21), utc(2026, 3, 9, 6))));
+        // Back to US EST on Sunday 1 November 2026: Monday 2 Nov opens 22:00 UTC (05:00 WIB).
+        assert_eq!(session_on(City::Sydney, day(2026, 11, 2)), Some(band(City::Sydney, utc(2026, 11, 1, 22), utc(2026, 11, 2, 7))));
     }
 
     #[test]
