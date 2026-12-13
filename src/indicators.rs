@@ -198,29 +198,18 @@ pub fn classify_session(now_utc: i64, tz_offset_mins: i32) -> SessionInfo {
         .timestamp_opt(now_utc, 0)
         .single()
         .unwrap_or_else(|| Utc::now().with_timezone(&offset));
-    let utc = Utc
+    let ny = chrono_tz::America::New_York
         .timestamp_opt(now_utc, 0)
         .single()
-        .unwrap_or_else(Utc::now);
+        .unwrap_or_else(|| Utc::now().with_timezone(&chrono_tz::America::New_York));
     let hr_local = local.hour();
-    let hr_utc = utc.hour();
-    let weekend = matches!(utc.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
+    let ny_wd = ny.weekday();
+    let ny_hr = ny.hour();
 
-    let mut active = Vec::new();
-    if !weekend {
-        if (22..24).contains(&hr_utc) || hr_utc < 7 {
-            active.push("Sydney".into());
-        }
-        if hr_utc < 9 {
-            active.push("Tokyo".into());
-        }
-        if (7..16).contains(&hr_utc) {
-            active.push("London".into());
-        }
-        if (12..21).contains(&hr_utc) {
-            active.push("New York".into());
-        }
-    }
+    // Global forex/spot gold weekend: Friday 17:00 NY through Sunday 17:00 NY (DST-aware).
+    let weekend = matches!(ny_wd, chrono::Weekday::Sat)
+        || (ny_wd == chrono::Weekday::Fri && ny_hr >= 17)
+        || (ny_wd == chrono::Weekday::Sun && ny_hr < 17);
 
     if weekend {
         return SessionInfo {
@@ -232,8 +221,16 @@ pub fn classify_session(now_utc: i64, tz_offset_mins: i32) -> SessionInfo {
         };
     }
 
-    // Rollover (22:00-23:59 UTC => 05:00-06:59 WIB)
-    if (22..24).contains(&hr_utc) {
+    // Read open cities from the exact same DST-aware session schedule the chart draws.
+    let open: Vec<crate::sessions::City> = crate::sessions::bands(now_utc - 86_400, now_utc + 86_400)
+        .into_iter()
+        .filter(|b| b.start <= now_utc && now_utc < b.end)
+        .map(|b| b.city)
+        .collect();
+    let active: Vec<String> = open.iter().map(|c| c.name().to_string()).collect();
+
+    // Daily rollover: 17:00–18:59 NY (22:00–23:59 UTC in winter EST; 21:00–22:59 UTC in summer EDT).
+    if (17..19).contains(&ny_hr) {
         return SessionInfo {
             local_hour: hr_local,
             label: "Daily Rollover".into(),
@@ -243,8 +240,10 @@ pub fn classify_session(now_utc: i64, tz_offset_mins: i32) -> SessionInfo {
         };
     }
 
-    // Prime London / NY overlap (05:00-14:00 UTC => 12:00-21:00 WIB)
-    if (12..16).contains(&hr_utc) {
+    let has_london = open.contains(&crate::sessions::City::London);
+    let has_ny = open.contains(&crate::sessions::City::NewYork);
+
+    if has_london && has_ny {
         return SessionInfo {
             local_hour: hr_local,
             label: "London–NY Overlap".into(),
@@ -253,7 +252,7 @@ pub fn classify_session(now_utc: i64, tz_offset_mins: i32) -> SessionInfo {
             note: "Peak liquidity and cleanest directional follow-through for gold scalping.".into(),
         };
     }
-    if (6..12).contains(&hr_utc) {
+    if has_london {
         return SessionInfo {
             local_hour: hr_local,
             label: "London Session".into(),
@@ -262,8 +261,7 @@ pub fn classify_session(now_utc: i64, tz_offset_mins: i32) -> SessionInfo {
             note: "Strong London momentum — your historically highest-EV session.".into(),
         };
     }
-    // Late NY / dead hours (15:00-21:59 UTC => 22:00-04:59 WIB)
-    if (15..22).contains(&hr_utc) {
+    if has_ny {
         return SessionInfo {
             local_hour: hr_local,
             label: "Late NY / Chop".into(),
@@ -744,5 +742,33 @@ mod tests {
         assert_eq!(suggested_lot_for_equity(Some(f64::NAN)), 0.01);
         assert_eq!(suggested_lot_for_equity(Some(f64::INFINITY)), 0.01);
         assert_eq!(rsi_last(&[3000.0; 20], 14), Some(50.0));
+    }
+
+    #[test]
+    fn classify_session_follows_dst_and_matches_chart_sessions() {
+        let ts = |y: i32, m: u32, d: u32, h: u32, min: u32| {
+            chrono::NaiveDate::from_ymd_opt(y, m, d)
+                .unwrap()
+                .and_hms_opt(h, min, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp()
+        };
+        // Winter (Dec 14, 2026): London 08-17 UTC, NY 13-22 UTC, Rollover 22-24 UTC.
+        assert_eq!(classify_session(ts(2026, 12, 14, 7, 59), 420).label, "Asia Session");
+        assert_eq!(classify_session(ts(2026, 12, 14, 8, 0), 420).label, "London Session");
+        assert_eq!(classify_session(ts(2026, 12, 14, 12, 59), 420).label, "London Session");
+        assert_eq!(classify_session(ts(2026, 12, 14, 13, 0), 420).label, "London–NY Overlap");
+        assert_eq!(classify_session(ts(2026, 12, 14, 16, 59), 420).label, "London–NY Overlap");
+        assert_eq!(classify_session(ts(2026, 12, 14, 17, 0), 420).label, "Late NY / Chop");
+        assert_eq!(classify_session(ts(2026, 12, 14, 22, 0), 420).label, "Daily Rollover");
+        // Summer (Jul 15, 2026): London 07-16 UTC, NY 12-21 UTC, Rollover 21-23 UTC.
+        assert_eq!(classify_session(ts(2026, 7, 15, 7, 0), 420).label, "London Session");
+        assert_eq!(classify_session(ts(2026, 7, 15, 12, 0), 420).label, "London–NY Overlap");
+        assert_eq!(classify_session(ts(2026, 7, 15, 16, 0), 420).label, "Late NY / Chop");
+        assert_eq!(classify_session(ts(2026, 7, 15, 21, 0), 420).label, "Daily Rollover");
+        // Weekend ends Sunday 17:00 NY (22:00 UTC in Dec -> Mon 05:00 WIB).
+        assert_eq!(classify_session(ts(2026, 12, 13, 21, 59), 420).label, "Weekend CFD");
+        assert_eq!(classify_session(ts(2026, 12, 13, 22, 0), 420).label, "Daily Rollover");
     }
 }

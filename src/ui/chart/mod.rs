@@ -372,11 +372,12 @@ pub fn render_chart(
     f.labels.reserve(hud_rect(&f, &hud_cells));
     let news_hits = overlays::paint_over(&f, &chart.overlay_state);
     price_tags(&f);
-    crosshair_tags(&f, &painter);
+    crosshair_price_tag(&f);
     // Every price tag, stacked as one column, over the grid's labels.
     let tags = f.labels.resolve_axis(f.price_axis);
     axis_labels(&f, &painter, &time_ticks, &tags);
     labels::paint_axis(&f.axis_painter, &tags);
+    crosshair_time_tag(&f, &painter);
     paint_hud(&f, &hud_cells);
     if !data.synced {
         paint_sync_banner(&f, snap);
@@ -624,10 +625,16 @@ fn crosshair_lines(f: &ChartFrame) {
     dashed_hline(f, p.y, 4.0, 4.0, color);
 }
 
-/// The crosshair's price tag (into the axis column, held at the pointer) and its time tag.
-fn crosshair_tags(f: &ChartFrame, painter: &egui::Painter) {
-    let (Some(p), Some(slot)) = (f.hover, crosshair_slot(f)) else { return };
+/// The crosshair's price tag (into the axis column, held at the pointer).
+fn crosshair_price_tag(f: &ChartFrame) {
+    let Some(p) = f.hover else { return };
     f.labels.axis_tag(AxisTag { weight: WEIGHT_POINTER, ..AxisTag::new(p.y, theme::fmt_price(f.price_at(p.y)), theme::BG_RAISED, theme::TEXT) });
+}
+
+/// The crosshair's time tag on the bottom axis, painted after `axis_labels` so it sits cleanly
+/// over any regular time tick underneath.
+fn crosshair_time_tag(f: &ChartFrame, painter: &egui::Painter) {
+    let Some(slot) = crosshair_slot(f) else { return };
     let x = f.x(slot as f32).round() + 0.5;
     let text = ticks::crosshair_label(f.time_of_index(slot), f.tz_offset_secs, f.bar_secs);
     let font = theme::font_numbers(theme::FONT_SMALL);
@@ -635,7 +642,7 @@ fn crosshair_tags(f: &ChartFrame, painter: &egui::Painter) {
     let cx = x.clamp(f.time_axis.left() + w * 0.5, f.time_axis.right() - w * 0.5);
     let tag = Rect::from_center_size(Pos2::new(cx, f.time_axis.center().y), Vec2::new(w, TAG_H));
     let time_painter = painter.with_clip_rect(f.time_axis);
-    time_painter.rect_filled(tag, CornerRadius::same(3), theme::BG_RAISED);
+    time_painter.rect(tag, CornerRadius::same(3), theme::BG_RAISED, Stroke::new(1.0_f32, theme::BORDER_POPOVER), egui::StrokeKind::Inside);
     time_painter.text(tag.center(), Align2::CENTER_CENTER, text, font, theme::TEXT);
 }
 
