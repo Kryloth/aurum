@@ -623,7 +623,11 @@ fn guard_chip(ui: &mut egui::Ui, snap: &LiveSnapshot, active_tab: &mut DeskTab) 
     let (label, fg, bg) = match g.state {
         GuardStateKind::Open => (
             match g.peak_lock_floor {
-                Some(fl) => format!("GUARD · Floor +${fl:.0}"),
+                Some(fl) => {
+                    let v = fl.get();
+                    let amt = if v < 0.0 { format!("\u{2212}${:.0}", -v) } else { format!("+${v:.0}") };
+                    format!("GUARD \u{b7} Floor {amt}")
+                }
                 None => "GUARD OPEN".into(),
             },
             theme::UP,
@@ -675,24 +679,27 @@ fn more_cell(ui: &mut egui::Ui, snap: &LiveSnapshot, view: &account::AccountView
             Item::Open,
             Item::Mcp,
         ];
-        for item in order.into_iter().filter(|i| hidden.contains(i)) {
-            let size = Vec2::new(240.0, theme::TOP_STRIP_H);
-            ui.allocate_ui(size, |ui| {
-                ui.set_min_size(size);
-                match item {
-                    Item::Week => period(ui, snap, span, Period::Week, now, tz),
-                    Item::Pressure => pressure_cell(ui, snap),
-                    Item::Traders => traders_cell(ui, snap),
-                    Item::Outlook => outlook_cell(ui, snap.outlook_4h.as_ref(), active_tab),
-                    Item::Countdown => countdown_cell(ui, snap, now),
-                    Item::Mcp => mcp_cell(ui, snap, now),
-                    Item::Balance => account::top_cell(ui, view, 0, dock_tab),
-                    Item::Equity => account::top_cell(ui, view, 1, dock_tab),
-                    Item::Margin => account::top_cell(ui, view, 2, dock_tab),
-                    Item::Open => account::top_cell(ui, view, 4, dock_tab),
-                }
-            });
-        }
+        let max_h = (ui.ctx().screen_rect().height() - 96.0).max(200.0);
+        egui::ScrollArea::vertical().id_salt("more_popover_scroll").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+            for item in order.into_iter().filter(|i| hidden.contains(i)) {
+                let size = Vec2::new(240.0, theme::TOP_STRIP_H);
+                ui.allocate_ui(size, |ui| {
+                    ui.set_min_size(size);
+                    match item {
+                        Item::Week => period(ui, snap, span, Period::Week, now, tz),
+                        Item::Pressure => pressure_cell(ui, snap),
+                        Item::Traders => traders_cell(ui, snap),
+                        Item::Outlook => outlook_cell(ui, snap.outlook_4h.as_ref(), active_tab),
+                        Item::Countdown => countdown_cell(ui, snap, now),
+                        Item::Mcp => mcp_cell(ui, snap, now),
+                        Item::Balance => account::top_cell(ui, view, 0, dock_tab),
+                        Item::Equity => account::top_cell(ui, view, 1, dock_tab),
+                        Item::Margin => account::top_cell(ui, view, 2, dock_tab),
+                        Item::Open => account::top_cell(ui, view, 4, dock_tab),
+                    }
+                });
+            }
+        });
     });
 }
 

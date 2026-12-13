@@ -218,7 +218,13 @@ pub fn render_chart(
 
     let base: &[crate::model::Candle] = if data.tf == chart.tf { &data.bars } else { &[] };
     let bar_secs = tf_seconds(&chart.tf);
-    let live = snap.tick.as_ref().and_then(|t| live_bar(base, bar_secs, t.time_utc, t.bid));
+    // Do NOT synthesize a fake forming bar across an unsynced SQLite cache gap: it looks live
+    // while hiding missing bars. Only apply live_bar once live MT5 candles have synced.
+    let live = if data.synced {
+        snap.tick.as_ref().and_then(|t| live_bar(base, bar_secs, t.time_utc, t.bid))
+    } else {
+        None
+    };
     let bars = BarView::new(base, live);
     if bars.is_empty() {
         painter.text(
@@ -372,6 +378,9 @@ pub fn render_chart(
     axis_labels(&f, &painter, &time_ticks, &tags);
     labels::paint_axis(&f.axis_painter, &tags);
     paint_hud(&f, &hud_cells);
+    if !data.synced {
+        paint_sync_banner(&f, snap);
+    }
     auto_button(&painter, corner, chart.price.is_auto(), corner_resp.hovered());
     chart.overlay_state.news = news_hits;
     corner_resp.on_hover_text("Fit the price scale to the candles (A). Drag the price axis to set it yourself.");
@@ -713,6 +722,27 @@ fn paint_hud(f: &ChartFrame, cells: &[HudCell]) {
         painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, value, numbers.clone(), *color);
         x += text_width(f, template, &numbers) + theme::SPACE_M;
     }
+}
+
+/// Prominent banner when the chart is still displaying cold SQLite cached candles before MT5 has
+/// synced live bars, so the trader can never mistake stale candles for live price action.
+fn paint_sync_banner(f: &ChartFrame, snap: &LiveSnapshot) {
+    let disconnected = snap.desk.as_ref().is_some_and(|d| !d.connected);
+    let text = if disconnected {
+        "Cached candles — MetaTrader 5 disconnected"
+    } else {
+        "Syncing live candles from MetaTrader 5…"
+    };
+    let font = theme::font_semibold(theme::FONT_SMALL);
+    let color = if disconnected { theme::DOWN } else { theme::WARNING };
+    let bg_col = if disconnected { theme::DOWN_BG } else { theme::WARNING_BG };
+    let g = f.painter.layout_no_wrap(text.to_string(), font, color);
+    let pad = Vec2::new(12.0, 5.0);
+    let size = g.size() + pad * 2.0;
+    let center = Pos2::new(f.plot.center().x, f.plot.top() + 52.0);
+    let rect = Rect::from_center_size(center, size);
+    f.painter.rect(rect, CornerRadius::same(theme::RADIUS_S), bg_col, Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
+    f.painter.galley(rect.min + pad, g, color);
 }
 
 /// The "A" corner button: gold while the price scale fits the candles automatically.

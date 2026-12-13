@@ -37,7 +37,8 @@ fn m15_emas(f: &ChartFrame) {
     if m15.len() < 20 {
         return;
     }
-    let m15 = m15_with_live(m15, f.snap.tick.as_ref().map(|t| (t.time_utc, t.bid)));
+    let tick = f.snap.chart.m15_synced.then_some(f.snap.tick.as_ref()).flatten().map(|t| (t.time_utc, t.bid));
+    let m15 = m15_with_live(m15, tick);
     let closes: Vec<f64> = m15.iter().map(|c| c.close).collect();
     let (e20, e50) = (ema_series(&closes, 20), ema_series(&closes, 50));
     let (mut p20, mut p50) = (Vec::new(), Vec::new());

@@ -167,15 +167,16 @@ pub fn analyze_history(trades: &[ClosedTrade], m15_candles: &[Candle]) -> Histor
         let e20 = ema_series(&closes, 20);
         let e50 = ema_series(&closes, 50);
         for (i, c) in m15_candles.iter().enumerate() {
-            m15_dir.insert((c.time / 900) * 900, e20[i] >= e50[i]);
+            m15_dir.insert(c.time.div_euclid(900) * 900, e20[i] >= e50[i]);
         }
     }
 
     let mut with_m15 = Vec::new();
     let mut counter_m15 = Vec::new();
     for t in trades {
-        let bar = (t.open_utc / 900) * 900;
-        if let Some(&is_up) = m15_dir.get(&bar) {
+        // Use the last closed M15 bar before entry so we never leak the in-progress candle's future close.
+        let prev_bar = t.open_utc.div_euclid(900) * 900 - 900;
+        if let Some(&is_up) = m15_dir.get(&prev_bar) {
             let aligned = (t.side == "buy" && is_up) || (t.side == "sell" && !is_up);
             if aligned {
                 with_m15.push(t);
@@ -306,5 +307,38 @@ mod tests {
         assert_eq!(stats.counter_m15.losses, 1);
         assert_eq!(stats.by_hold[1].count, 1); // 11s-3m
         assert_eq!(stats.by_hold[2].count, 1); // 3m+
+    }
+
+    #[test]
+    fn m15_alignment_uses_prior_closed_bar_not_future_close() {
+        let base_t = (1_700_000_000 / 900) * 900;
+        let mut m15 = Vec::new();
+        // 65 bars of steady uptrend so EMA20 > EMA50 on bar 64 (last closed bar before entry)
+        for i in 0..65 {
+            let px = 3000.0 + i as f64 * 1.5;
+            m15.push(Candle { time: base_t + i * 900, open: px - 0.5, high: px + 1.0, low: px - 1.0, close: px, tick_volume: 100, spread: 120 });
+        }
+        // Bar 65 crashes hard at the end of the 15-minute window, flipping EMA20 < EMA50 on bar 65
+        m15.push(Candle { time: base_t + 65 * 900, open: 3096.0, high: 3097.0, low: 2500.0, close: 2500.0, tick_volume: 100, spread: 120 });
+        let entry_bar_t = m15[65].time;
+        let trade = ClosedTrade {
+            position: 1,
+            symbol: "XAUUSD247".into(),
+            side: "buy".into(),
+            volume: Lots::new(0.05),
+            open_price: Price::new(3096.0),
+            close_price: Price::new(3090.0),
+            open_utc: entry_bar_t + 30,
+            close_utc: entry_bar_t + 90,
+            net: -30.0,
+            costs: 0.0,
+            reason: "manual".into(),
+            closes: 1,
+            source: "desktop".into(),
+            source_name: "Aurum".into(),
+        };
+        let stats = analyze_history(&[trade], &m15);
+        assert_eq!(stats.with_m15.count, 1, "buy entered when prior closed M15 was up must stay With 15m Trend");
+        assert_eq!(stats.counter_m15.count, 0);
     }
 }

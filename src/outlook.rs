@@ -308,8 +308,8 @@ pub fn estimate(inp: &Inputs) -> Option<SwingEstimate> {
         let value_ids = inp.releases.iter().filter(|x| x.time_utc == r.time_utc).map(|x| x.value_id).collect();
         watch.push(Watch { time_utc: r.time_utc, time_local: at, plain_name: plain, name: r.name.clone(), importance: r.importance, text, value_ids });
     }
-    watch.sort_by_key(|w| w.time_utc);
     watch.truncate(5);
+    watch.sort_by_key(|w| w.time_utc);
     let multiplier = round_dp(scale, 3);
     let calm = multiplier < 1.05;
     let money = |v: f64| crate::ui::theme::fmt_price(v);

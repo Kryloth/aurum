@@ -202,6 +202,10 @@ impl Shell {
             self.cockpit.disarm();
         }
         ctx.input(|i| {
+            // Never hijack Ctrl/Alt/Cmd shortcuts (e.g. Ctrl+A, Ctrl+R, Alt+1).
+            if i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command {
+                return;
+            }
             if i.key_pressed(egui::Key::R) {
                 self.chart.reset_view();
             }
@@ -316,6 +320,10 @@ impl Shell {
     /// The armed ticket as the chart previews it: the lots the order would go out with (none
     /// when the ticket would refuse them), so the preview's levels are the order's real ones.
     fn order_preview(&self, snap: &LiveSnapshot) -> Option<OrderPreview> {
+        let guard_open = snap.guard.as_ref().is_none_or(|g| g.can_trade);
+        if !guard_open {
+            return None;
+        }
         let c = &self.cockpit;
         let lots = c.sendable_lots(snap)?;
         c.ticket_armed.then(|| OrderPreview {

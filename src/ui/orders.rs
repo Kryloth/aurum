@@ -910,7 +910,11 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let sl_r = Rect::from_min_size(lr(ax, r2 - BUTTON_H / 2.0), Vec2::new(act_w, BUTTON_H));
     let close_r = Rect::from_min_size(lr(ax + act_w + 8.0, cy - CLOSE_H / 2.0), Vec2::new(close_w, CLOSE_H));
 
-    let be = stop_to_entry(t, f.pl);
+    let be = if t.symbol != book.symbol {
+        Err("Only for chart symbol positions.")
+    } else {
+        stop_to_entry(t, f.pl)
+    };
     let ab_cfg = &snap.config.auto_be;
     let ab_check = if t.symbol != book.symbol {
         Err("Only for chart symbol positions.")

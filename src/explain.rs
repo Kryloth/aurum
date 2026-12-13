@@ -150,6 +150,9 @@ fn fmt_grouped(v: f64) -> String {
 /// A release's number as the old app wrote it: "3.7%", "225K", "$1.234B", "1,234.5".
 pub fn fmt_value(v: Option<f64>, unit: &str, multiplier: i32) -> Option<String> {
     let v = v?;
+    if !v.is_finite() {
+        return None;
+    }
     if unit == "percent" {
         return Some(format!("{}%", fmt_g(v)));
     }

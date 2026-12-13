@@ -296,6 +296,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
 
         // Lots and Orders share a tile with a neutral edge.
         let rule = StepRule::lots(step, min, cap);
+        let mut lots_changed = false;
         let ((), over) = edged_tile(ui, LOTS_TILE_H, theme::BORDER_POPOVER, |ui| {
         // Heading: "Lots", and the radar's safe size at the right (gold, a click takes it).
         let safe = snap.radar.as_ref().map(|r| r.suggested_lot);
@@ -306,7 +307,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
             }
         }
         ui.add_space(TILE_GAP);
-        widgets::value_box(ui, "lots", &rule, &mut state.lots_str, "");
+        lots_changed = widgets::value_box(ui, "lots", &rule, &mut state.lots_str, "");
         ui.add_space(TILE_GAP);
         let current = state.lots_str.trim().parse::<f64>().ok();
         if let Some(v) = widgets::amount_chips(ui, "lot_chips", &rule, &lot_chips(&rule), current, "") {
@@ -359,8 +360,9 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
             overflow = overflow.max(over);
         }
 
-        // Per-trade Auto-BE toggle tile (armed when Take profit is on and switched on).
-        let ab_active = state.use_tp && state.auto_be;
+        // Per-trade Auto-BE toggle tile (armed when Take profit is on, switched on, and eligible).
+        let ab_eligible = auto_be_is_eligible(&snap.config.auto_be, plan.as_ref());
+        let ab_active = state.use_tp && state.auto_be && ab_eligible;
         let ab_edge = if ab_active { theme::GOLD } else { theme::BORDER_POPOVER };
         let ((), over) = edged_tile(ui, AUTOBE_TILE_H, ab_edge, |ui| auto_be_row(ui, snap, state, plan.as_ref()));
         overflow = overflow.max(over);
@@ -372,9 +374,10 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
         );
         ui.label(RichText::new(basis).font(theme::font_numbers(theme::FONT_SMALL)).color(theme::TEXT_MUTED));
 
-        // Go.
+        // Go. Keep disabled on the exact frame Lots mutated (e.g. blur-clamping an out-of-range
+        // typo like "50" -> "2.00") so clicking a disabled Go can never fire a clamped order.
         let bands_ok = (!state.use_tp || target.is_some()) && (!state.use_sl || stop.is_some());
-        let ready = can_send(state.ticket_armed, plan.is_some() && bands_ok, snap.busy_trade, guard_open);
+        let ready = can_send(state.ticket_armed, plan.is_some() && bands_ok, snap.busy_trade, guard_open) && !lots_changed;
         let lots_shown = lots.unwrap_or(Lots::ZERO);
         // Under the guard's lock the button reads "Locked", like an unarmed ticket.
         let armed_open = state.ticket_armed && guard_open;
@@ -446,16 +449,26 @@ pub fn band_color(level: Level) -> Color32 {
     }
 }
 
+fn auto_be_is_eligible(ab_cfg: &crate::config::AutoBeConfig, plan: Option<&TicketPlan>) -> bool {
+    let Some(dist) = plan.and_then(|p| p.target.map(|b| b.distance)) else {
+        return true;
+    };
+    let clean = ab_cfg.sanitized();
+    let move_needed = (dist * (clean.trigger_pct / 100.0)).max(clean.min_move);
+    dist > 0.05 && move_needed < dist - 0.02
+}
+
 fn auto_be_row(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, plan: Option<&TicketPlan>) {
-    let ab_cfg = &snap.config.auto_be;
+    let ab_cfg = snap.config.auto_be.sanitized();
     let tp_on = state.use_tp;
-    let active = tp_on && state.auto_be;
+    let eligible = auto_be_is_eligible(&ab_cfg, plan);
+    let active = tp_on && state.auto_be && eligible;
     let subtitle = if !tp_on {
         "Needs Take profit".to_string()
     } else if let Some((entry, dist)) = plan.and_then(|p| p.target.map(|b| (p.entry.get(), b.distance))) {
         let move_needed = (dist * (ab_cfg.trigger_pct / 100.0)).max(ab_cfg.min_move);
-        if move_needed >= dist {
-            format!("Target < ${:.2} min", ab_cfg.min_move)
+        if dist <= 0.05 || move_needed >= dist - 0.02 {
+            format!("Target too small (min ${:.2})", ab_cfg.min_move)
         } else if active {
             let trig = if state.side_buy { entry + move_needed } else { entry - move_needed };
             format!("At {} ({:.0}%)", theme::fmt_level(trig), ab_cfg.trigger_pct)
@@ -506,9 +519,12 @@ fn band_row(ui: &mut egui::Ui, state: &mut CockpitState, level: Level, plan: Opt
         Level::Target => &mut state.tp_str,
         Level::Stop => &mut state.sl_str,
     };
-    // Typing or a step turns the band on (the stepper contract).
+    // Typing or a step turns the band on directly without overwriting the user's typed SL with TP.
     if widgets::value_box(ui, name, &rule, text, "$") {
-        state.set_band(level, true);
+        match level {
+            Level::Target => state.use_tp = true,
+            Level::Stop => state.use_sl = true,
+        }
     }
     ui.add_space(TILE_GAP);
     let current = state.band_on(level).then(|| state.amount_value(level));
@@ -841,5 +857,23 @@ mod tests {
         assert!(!can_send(true, false, false, true), "no plan");
         assert!(!can_send(true, true, true, true), "already sending");
         assert!(!can_send(true, true, false, false), "the guard is locked or cooling down");
+    }
+
+    #[test]
+    fn auto_be_eligibility_matches_engine_minimum_headroom() {
+        use crate::config::AutoBeConfig;
+        use crate::model::{Dollars, Price};
+        let cfg = AutoBeConfig { default_on: true, trigger_pct: 40.0, min_move: 0.50 };
+        let plan_with_dist = |dist: f64| TicketPlan {
+            entry: Price::new(3700.0),
+            target: Some(Band { price: Price::new(3700.0 + dist), distance: dist, amount: Dollars::new(dist * 5.0) }),
+            stop: None,
+            spread_cost: Dollars::new(0.5),
+            per_dollar: Dollars::new(5.0),
+        };
+        // Distance $0.51 -> move_needed = max(0.204, 0.50) = 0.50 >= 0.51 - 0.02 (0.49) -> NOT eligible
+        assert!(!auto_be_is_eligible(&cfg, Some(&plan_with_dist(0.51))));
+        // Distance $0.60 -> move_needed = 0.50 < 0.58 -> eligible
+        assert!(auto_be_is_eligible(&cfg, Some(&plan_with_dist(0.60))));
     }
 }

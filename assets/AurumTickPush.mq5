@@ -54,6 +54,7 @@ void PushTick(const MqlTick &tick)
 
 void OnStart()
   {
+   SymbolSelect(InpSymbol, true);
    while(!IsStopped())
      {
       MqlTick tick;

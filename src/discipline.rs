@@ -148,6 +148,22 @@ pub fn current_day_start(db: &Database, cfg: &DisciplineConfig, now_utc: i64, tz
         .unwrap_or_else(|| local_day_bounds(now_utc, tz_offset_mins).1)
 }
 
+/// Loads or initializes today's frozen Iron Guard snapshot on startup WITHOUT evaluating
+/// automatic daily loss / ceiling / peak give-back lock triggers against a placeholder `$0.00`
+/// realized P/L before MetaTrader 5 reports today's actual trades.
+pub fn load_snapshot(
+    db: &Database,
+    cfg: &DisciplineConfig,
+    now_utc: i64,
+    tz_offset_mins: i32,
+) -> GuardSnapshot {
+    let (row, eff, dirty) = load_or_freeze_day(db, cfg, now_utc, tz_offset_mins);
+    if dirty {
+        db.save_discipline_day(&row);
+    }
+    build_snapshot(&row, &eff, cfg, now_utc, Dollars::new(row.peak_pnl))
+}
+
 /// Evaluates and persists the Iron Guard state machine for the current day using today's frozen limits.
 pub fn update_and_snapshot(
     db: &Database,
@@ -809,5 +825,30 @@ mod tests {
         // Total: six open hundredths plus that batch are the 0.21 cap.
         assert!(check_order_allowed(&snap, 6, hundredths(6), lot(0.05), 3, true, None, lot(0.01)).is_ok());
         assert!(check_order_allowed(&snap, 7, hundredths(7), lot(0.05), 3, true, None, lot(0.01)).is_err());
+    }
+
+    #[test]
+    fn load_snapshot_does_not_trip_peak_lock_on_restart_with_zero_pnl() {
+        let db = temp_db("restart_peak_lock");
+        let mut cfg = DisciplineConfig::default();
+        cfg.peak_lock_arm_at = usd(30.0);
+        cfg.peak_giveback_limit = usd(20.0);
+        let now = 1_796_700_000;
+        // Green day reaches +$50 peak (armed; lock floor is +$30).
+        let live = update_and_snapshot(&db, &cfg, now, 420, usd(50.0), 0, 0);
+        assert!(live.can_trade);
+        assert_eq!(live.peak_pnl, usd(50.0));
+
+        // App restarts before MT5 connects: startup calls load_snapshot without live P&L.
+        // Must NOT evaluate $0.00 against peak +$50 and permanently lock the day!
+        let startup = load_snapshot(&db, &cfg, now + 60, 420);
+        assert!(startup.can_trade, "startup load_snapshot must not trip peak lock: {startup:?}");
+        assert_eq!(startup.state, GuardStateKind::Open);
+        assert_eq!(startup.peak_pnl, usd(50.0));
+
+        // Once live P&L actually drops to +$25 (<= $30 floor), evaluate DOES trip the lock.
+        let tripped = update_and_snapshot(&db, &cfg, now + 120, 420, usd(25.0), 0, 0);
+        assert!(!tripped.can_trade);
+        assert_eq!(tripped.state, GuardStateKind::Locked);
     }
 }

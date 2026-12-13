@@ -251,7 +251,8 @@ fn curve_card(ui: &mut egui::Ui, snap: &LiveSnapshot) -> f32 {
         if let Some(fl) = floor {
             let yf = y_of(fl);
             p.line_segment([Pos2::new(rect.min.x, yf), Pos2::new(rect.max.x, yf)], Stroke::new(1.2_f32, theme::DOWN));
-            p.text(Pos2::new(rect.max.x - 5.0, yf - 2.0), Align2::RIGHT_BOTTOM, format!("Lock floor +${fl:.0}"), theme::font_numbers(theme::FONT_SMALL), theme::DOWN);
+            let fl_txt = if fl < 0.0 { format!("Lock floor \u{2212}${:.0}", -fl) } else { format!("Lock floor +${fl:.0}") };
+            p.text(Pos2::new(rect.max.x - 5.0, yf - 2.0), Align2::RIGHT_BOTTOM, fl_txt, theme::font_numbers(theme::FONT_SMALL), theme::DOWN);
         }
         if let Some(last) = curve.last() {
             let mut pts = vec![Pos2::new(rect.min.x + 4.0, y0)];
@@ -366,8 +367,8 @@ pub const RULES: [Rule; 20] = [
     // These apply as soon as they are saved: the engine reads them from the live config.
     Rule { label: "Scalp overhold alert (sec)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.discipline.scalp_time_warn_secs).speed(15).range(0..=3600)); }, bump: |c| c.discipline.scalp_time_warn_secs += 1 },
     Rule { label: "Warn on entries against the 15m trend", next_day: false, draw: |ui, c| { ui.checkbox(&mut c.discipline.warn_counter_trend, ""); }, bump: |c| c.discipline.warn_counter_trend = !c.discipline.warn_counter_trend },
-    Rule { label: "Emergency stop, +SL ($)", next_day: false, draw: |ui, c| { ui.add(drag_typed(&mut c.discipline.default_emergency_sl, Dollars::get, Dollars::new).speed(1.0).range(f64::MIN_POSITIVE..=f64::MAX)).on_hover_text("The stop +SL sets on a position without one, in dollars from its entry."); }, bump: |c| c.discipline.default_emergency_sl = Dollars::new(c.discipline.default_emergency_sl.get() + 1.0) },
-    Rule { label: "Spread warning above ($)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.discipline.max_spread_warn).speed(0.01).range(f64::MIN_POSITIVE..=f64::MAX).fixed_decimals(2)).on_hover_text("The setup radar warns when the spread is wider than this."); }, bump: |c| c.discipline.max_spread_warn += 0.01 },
+    Rule { label: "Emergency stop, +SL ($)", next_day: false, draw: |ui, c| { ui.add(drag_typed(&mut c.discipline.default_emergency_sl, Dollars::get, Dollars::new).speed(1.0).range(1.0..=f64::MAX)).on_hover_text("The stop +SL sets on a position without one, in dollars from its entry."); }, bump: |c| c.discipline.default_emergency_sl = Dollars::new(c.discipline.default_emergency_sl.get() + 1.0) },
+    Rule { label: "Spread warning above ($)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.discipline.max_spread_warn).speed(0.01).range(0.01..=f64::MAX).fixed_decimals(2)).on_hover_text("The setup radar warns when the spread is wider than this."); }, bump: |c| c.discipline.max_spread_warn += 0.01 },
     Rule { label: "Auto-BE on new orders", next_day: false, draw: |ui, c| { ui.checkbox(&mut c.auto_be.default_on, "").on_hover_text("Default new orders to Auto-BE on (still toggleable per trade in New order and Orders)."); }, bump: |c| c.auto_be.default_on = !c.auto_be.default_on },
     Rule { label: "Auto-BE trigger (% of TP)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.auto_be.trigger_pct).speed(1.0).range(35.0..=95.0).fixed_decimals(0).suffix("%")).on_hover_text("Moves the stop to entry once price reaches this % of the take-profit distance."); }, bump: |c| c.auto_be.trigger_pct += 1.0 },
     Rule { label: "Auto-BE min gold move ($)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.auto_be.min_move).speed(0.05).range(0.0..=10.0).fixed_decimals(2)).on_hover_text("Minimum favourable gold price move ($) before Auto-BE can fire."); }, bump: |c| c.auto_be.min_move += 0.1 },

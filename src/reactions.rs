@@ -92,7 +92,8 @@ pub fn round_dp(x: f64, dp: usize) -> f64 {
 /// left empty (`surprises` fills them).
 pub fn react(value_id: i64, event_id: i64, t: i64, series: &Series, now: i64) -> Option<Reaction> {
     let base = series.close_at(t)?;
-    let ret = |secs: i64| (t + secs <= now).then(|| series.close_at(t + secs)).flatten().map(|p| round_dp(p - base, 3));
+    let covered = |end: i64| end <= now && series.last.is_some_and(|l| l + series.step >= end);
+    let ret = |secs: i64| covered(t + secs).then(|| series.close_at(t + secs)).flatten().map(|p| round_dp(p - base, 3));
     Some(Reaction {
         value_id,
         event_id,
@@ -104,7 +105,7 @@ pub fn react(value_id: i64, event_id: i64, t: i64, series: &Series, now: i64) ->
         ret_15m: ret(HORIZONS[1]),
         ret_1h: ret(HORIZONS[2]),
         ret_4h: ret(HORIZONS[3]),
-        range_1h: (t + 3600 <= now).then(|| series.range_between(t, t + 3600)).flatten().map(|r| round_dp(r, 3)),
+        range_1h: covered(t + 3600).then(|| series.range_between(t, t + 3600)).flatten().map(|r| round_dp(r, 3)),
     })
 }
 
@@ -184,7 +185,7 @@ pub fn refresh(db: &Database, now: i64) -> usize {
         let (s, z) = surprise[&e.value_id];
         let old = known.get(&e.value_id);
         let fresh = match old {
-            Some(r) if r.ret_4h.is_some() && !touched(e.time_utc) => Some(Reaction { surprise: s, surprise_z: z, ..r.clone() }),
+            Some(r) if r.ret_4h.is_some() && r.time_utc == e.time_utc && !touched(e.time_utc) => Some(Reaction { surprise: s, surprise_z: z, ..r.clone() }),
             _ => {
                 let edges = |(first, last), step| Series { step, bars: &[], first, last };
                 let (e1, e5) = (edges(m1, 60), edges(m5, 300));
@@ -477,11 +478,27 @@ mod tests {
         assert_eq!(got, want);
         // Nothing changed: nothing written.
         assert_eq!(refresh(&db, now), 0);
-        // Four hours on, the recent ones gain their later horizons; the settled ones stay.
+        // Advancing the clock without new candles must NOT fabricate later horizons from stale bars.
+        let _ = refresh(&db, now + 4 * 3600);
+        let r18_stale = db.reactions().into_iter().find(|r| r.value_id == 18).unwrap();
+        assert!(r18_stale.ret_1h.is_none() && r18_stale.ret_4h.is_none(), "stale bars must not fill ret_1h/ret_4h: {r18_stale:?}");
+        // Once four hours of bars arrive, the recent ones gain their later horizons; settled ones stay.
+        let extra_m1: Vec<Candle> = (0..240)
+            .map(|k| Candle {
+                time: now + k * 60,
+                open: 3710.0,
+                high: 3712.0,
+                low: 3708.0,
+                close: 3711.0,
+                tick_volume: 1,
+                spread: 0,
+            })
+            .collect();
+        db.upsert_candles_unchecked("M1", &extra_m1);
         let later = refresh(&db, now + 4 * 3600);
         assert!(later > 0 && later < want.len(), "{later}");
         let r18 = db.reactions().into_iter().find(|r| r.value_id == 18).unwrap();
-        assert!(r18.ret_1h.is_some(), "{r18:?}");
+        assert!(r18.ret_1h.is_some() && r18.ret_4h.is_some(), "{r18:?}");
     }
 
     #[test]

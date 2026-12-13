@@ -301,7 +301,7 @@ pub fn render(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, 
                 NewsView::ComingUp => {
                     let (next, rows) = split_next(coming_up(&snap.news, now, state.news.big_only));
                     if next.is_none() && rows.is_empty() {
-                        ui.label(RichText::new("No upcoming events. Is the GoldCalendarExport service running in MT5?").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
+                        ui.label(RichText::new("No upcoming events. Is the AurumCalendar service running in MT5?").size(theme::FONT_SMALL).color(theme::TEXT_MUTED));
                     }
                     if let Some(e) = next {
                         if next_card(ui, &snap.news, e, now, tz) {

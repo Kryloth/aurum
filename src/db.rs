@@ -181,6 +181,9 @@ impl Database {
              LIMIT 300;
              COMMIT;"
         ));
+        if res.is_err() {
+            let _ = conn.execute("ROLLBACK", []);
+        }
         let _ = conn.execute("DETACH DATABASE legacy", []);
         res.is_ok()
     }

@@ -110,8 +110,7 @@ struct BridgeProc {
 
 impl Drop for BridgeProc {
     fn drop(&mut self) {
-        let _ = writeln!(self.stdin, "{{\"id\":0,\"cmd\":\"shutdown\"}}");
-        let _ = self.stdin.flush();
+        // Kill immediately without blocking on a potentially full/hung stdin pipe.
         let _ = self.child.kill();
         #[cfg(windows)]
         if self.job_handle != 0 {
@@ -120,6 +119,13 @@ impl Drop for BridgeProc {
             }
         }
     }
+}
+
+enum BridgeErr {
+    /// Transport/pipe failure or process crash (safe to restart worker; retry ONLY non-trade reads).
+    Io(String),
+    /// Valid JSON-RPC application error (`ok: false`) from MT5/bridge — NEVER restart or retry!
+    Rpc(String),
 }
 
 /// Bridge commands that trade (they also carry the session token).
@@ -209,6 +215,8 @@ impl Mt5Bridge {
 
     pub fn set_symbol(&self, sym: String) {
         *self.symbol.lock() = sym;
+        *self.latest_tick.lock() = None;
+        self.last_push_ms.store(0, Ordering::Relaxed);
     }
 
     pub fn symbol(&self) -> String {
@@ -549,12 +557,19 @@ impl Mt5Bridge {
         let res = Self::exchange(guard.as_mut().unwrap(), &line_out);
         match res {
             Ok(v) => Ok(v),
-            Err(first_err) => {
-                // One clean restart if the hidden worker exited
+            Err(BridgeErr::Rpc(msg)) => Err(msg),
+            Err(BridgeErr::Io(first_err)) => {
+                // Worker pipe broke: drop the dead process so the next call gets a clean one.
                 *guard = None;
+                // NEVER auto-retry trade mutations (place/close/modify) after bytes went to stdin!
+                if trading {
+                    return Err(first_err);
+                }
                 if let Ok(new_proc) = self.spawn_proc() {
                     *guard = Some(new_proc);
-                    Self::exchange(guard.as_mut().unwrap(), &line_out)
+                    Self::exchange(guard.as_mut().unwrap(), &line_out).map_err(|e| match e {
+                        BridgeErr::Io(s) | BridgeErr::Rpc(s) => s,
+                    })
                 } else {
                     Err(first_err)
                 }
@@ -562,29 +577,31 @@ impl Mt5Bridge {
         }
     }
 
-    fn exchange(p: &mut BridgeProc, line_out: &str) -> Result<Value, String> {
+    fn exchange(p: &mut BridgeProc, line_out: &str) -> Result<Value, BridgeErr> {
         p.stdin
             .write_all(line_out.as_bytes())
             .and_then(|_| p.stdin.flush())
-            .map_err(|e| format!("Bridge write failed: {e}"))?;
+            .map_err(|e| BridgeErr::Io(format!("Bridge write failed: {e}")))?;
         let mut resp_line = String::new();
         let n = p
             .stdout
             .read_line(&mut resp_line)
-            .map_err(|e| format!("Bridge read failed: {e}"))?;
+            .map_err(|e| BridgeErr::Io(format!("Bridge read failed: {e}")))?;
         if n == 0 {
-            return Err("MT5 bridge closed unexpectedly".into());
+            return Err(BridgeErr::Io("MT5 bridge closed unexpectedly".into()));
         }
-        let parsed: Value =
-            serde_json::from_str(resp_line.trim()).map_err(|e| format!("Bad bridge JSON: {e}"))?;
+        let parsed: Value = serde_json::from_str(resp_line.trim())
+            .map_err(|e| BridgeErr::Io(format!("Bad bridge JSON: {e}")))?;
         if parsed.get("ok").and_then(|v| v.as_bool()) == Some(true) {
             Ok(parsed.get("data").cloned().unwrap_or(Value::Null))
         } else {
-            Err(parsed
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Unknown MT5 error")
-                .to_string())
+            Err(BridgeErr::Rpc(
+                parsed
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unknown MT5 error")
+                    .to_string(),
+            ))
         }
     }
 

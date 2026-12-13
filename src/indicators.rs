@@ -109,7 +109,7 @@ pub fn rsi_last(closes: &[f64], period: usize) -> Option<f64> {
         avg_loss = (avg_loss * (period as f64 - 1.0) + l) / period as f64;
     }
     if avg_loss < 1e-12 {
-        return Some(100.0);
+        return Some(if avg_gain < 1e-12 { 50.0 } else { 100.0 });
     }
     let rs = avg_gain / avg_loss;
     Some(((100.0 - 100.0 / (1.0 + rs)) * 10.0).round() / 10.0)
@@ -287,7 +287,7 @@ pub fn suggested_lot_for_equity(equity: Option<f64>) -> f64 {
     let Some(eq) = equity else {
         return 0.01;
     };
-    if eq <= 0.0 {
+    if !eq.is_finite() || eq <= 0.0 {
         return 0.01;
     }
     let raw = (eq / 4000.0).clamp(0.01, 0.10);
@@ -347,13 +347,15 @@ pub fn expected_ranges(m15: &[Candle], now: i64) -> Option<(f64, f64)> {
     for i in 0..m15.len().saturating_sub(4) {
         let next = &m15[i + 1..=i + 4];
         let joined = next.iter().enumerate().all(|(k, c)| c.time == m15[i].time + 900 * (k as i64 + 1));
-        if !is_weekday(m15[i].time) || !joined || atr[i] <= 0.0 {
+        let f15 = factor(next[0].time);
+        let f1h = hour_factor(next[0].time);
+        if !is_weekday(m15[i].time) || !joined || atr[i] <= 0.0 || f15 <= 0.0 || f1h <= 0.0 {
             continue;
         }
-        k15.push((next[0].high - next[0].low) / (atr[i] * factor(next[0].time)));
+        k15.push((next[0].high - next[0].low) / (atr[i] * f15));
         let hi = next.iter().map(|c| c.high).fold(f64::MIN, f64::max);
         let lo = next.iter().map(|c| c.low).fold(f64::MAX, f64::min);
-        k1h.push((hi - lo) / (atr[i] * hour_factor(next[0].time)));
+        k1h.push((hi - lo) / (atr[i] * f1h));
     }
     if k15.len() < 96 {
         return None;
@@ -363,6 +365,9 @@ pub fn expected_ranges(m15: &[Candle], now: i64) -> Option<(f64, f64)> {
         v[v.len() / 2]
     };
     let now_atr = *atr.last()?;
+    if !now_atr.is_finite() || now_atr <= 0.0 {
+        return None;
+    }
     // The next 15 minutes centre on now + 7.5 minutes.
     let mid = now + 450;
     let round = |x: f64| (x * 100.0).round() / 100.0;
@@ -736,5 +741,8 @@ mod tests {
         assert_eq!(suggested_lot_for_equity(Some(190.0)), 0.04);
         assert_eq!(suggested_lot_for_equity(Some(420.0)), 0.10);
         assert_eq!(suggested_lot_for_equity(Some(30.0)), 0.01);
+        assert_eq!(suggested_lot_for_equity(Some(f64::NAN)), 0.01);
+        assert_eq!(suggested_lot_for_equity(Some(f64::INFINITY)), 0.01);
+        assert_eq!(rsi_last(&[3000.0; 20], 14), Some(50.0));
     }
 }

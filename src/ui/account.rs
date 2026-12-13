@@ -32,7 +32,7 @@ pub struct LiveAccount {
 /// as its row and its chart line), and the difference from the server's figure moves floating,
 /// equity and free margin together. Without a quote or a value per lot, the server's figures.
 pub fn live_account(a: &AccountInfo, positions: &[AccountTrade], symbol: &str, quote: Option<(Price, Price)>, value_per_lot: Option<f64>) -> LiveAccount {
-    let diff: f64 = match (quote, value_per_lot) {
+    let diff: f64 = match (quote, value_per_lot.filter(|v| v.is_finite() && *v > 0.0)) {
         (Some(_), Some(value_per_lot)) => positions
             .iter()
             .filter(|p| p.symbol == symbol && p.profit.is_some())

@@ -163,7 +163,8 @@ const TIMEFRAME_H: f32 = 24.0;
 
 /// "EMA" with the live 15m trend pill; opens the EMA menu.
 fn ema_button(ui: &mut egui::Ui, chart: &mut ChartState, snap: &LiveSnapshot) {
-    let m15 = ema_read(&snap.chart.m15, 900, snap.tick.as_ref());
+    let m15_tick = snap.chart.m15_synced.then_some(snap.tick.as_ref()).flatten();
+    let m15 = ema_read(&snap.chart.m15, 900, m15_tick);
     let on = chart.overlays.show_ema || (chart.overlays.show_m15_ema && short_tf(&chart.tf));
     let (rect, resp) = ui.allocate_exact_size(EMA_BUTTON, Sense::click());
     let painter = ui.painter();
@@ -217,8 +218,9 @@ fn ema_menu(ui: &mut egui::Ui, chart: &mut ChartState, snap: &LiveSnapshot, m15:
     }
     ui.separator();
     trend_block(ui, "15m", m15);
+    let tf_tick = snap.chart.synced.then_some(snap.tick.as_ref()).flatten();
     let chart_read = (snap.chart.tf == chart.tf)
-        .then(|| ema_read(&snap.chart.bars, tf_seconds(&chart.tf), snap.tick.as_ref()))
+        .then(|| ema_read(&snap.chart.bars, tf_seconds(&chart.tf), tf_tick))
         .flatten();
     if short {
         trend_block(ui, &tf, chart_read);

@@ -43,10 +43,15 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, focu
     let ready = matches!(snap.history_status, HistoryStatus::Ready | HistoryStatus::Stale);
     let stats = snap.history_stats.as_ref().filter(|_| ready);
     let tiles = stat_tiles(stats.map(|s| &s.total), stats.and_then(|s| s.best), stats.and_then(|s| s.worst));
-    let (shown, total) = latest(&snap.history_trades);
+    let mut ordered: Vec<&ClosedTrade> = snap.history_trades.iter().collect();
+    ordered.sort_by(|a, b| b.close_utc.cmp(&a.close_utc).then(b.position.cmp(&a.position)));
+    let curve = pnl_curve(if ready { &ordered } else { &[] });
+    let total = ordered.len();
+    ordered.truncate(MAX_ROWS);
+    let shown = ordered;
     // "C · Pictures" (Mulla's pick, 2026-12-11): the net with the period's curve, wins against
     // losses, and the other six figures, in the slot the tiles had.
-    slot(ui, "history.tiles", Vec2::new(w, SUMMARY_H), |ui| summary(ui, &tiles, &pnl_curve(if ready { &shown } else { &[] })));
+    slot(ui, "history.tiles", Vec2::new(w, SUMMARY_H), |ui| summary(ui, &tiles, &curve));
     slot(ui, "history.scorecard", Vec2::new(w, SCORECARD_H), |ui| scorecard(ui, stats));
     slot(ui, "history.list", Vec2::new(w, LIST_H), |ui| {
         if let Some(text) = status_text(snap.history_status, snap.history_trades.is_empty()) {
@@ -103,6 +108,7 @@ pub fn stale_note(status: HistoryStatus) -> Option<&'static str> {
 }
 
 /// The newest trades first, at most `MAX_ROWS`, and how many there are in all.
+#[cfg(test)]
 pub fn latest(trades: &[ClosedTrade]) -> (Vec<&ClosedTrade>, usize) {
     let mut v: Vec<&ClosedTrade> = trades.iter().collect();
     v.sort_by(|a, b| b.close_utc.cmp(&a.close_utc).then(b.position.cmp(&a.position)));
@@ -182,10 +188,18 @@ pub fn held_text(open_utc: i64, close_utc: i64) -> String {
     } else if s < 3600 {
         format!("{}m", round(s as f64 / 60.0))
     } else if s < 86_400 {
-        let (h, m) = (s / 3600, round((s % 3600) as f64 / 60.0));
+        let (mut h, mut m) = (s / 3600, round((s % 3600) as f64 / 60.0));
+        if m == 60 {
+            h += 1;
+            m = 0;
+        }
         if m > 0 { format!("{h}h {m}m") } else { format!("{h}h") }
     } else {
-        let (d, h) = (s / 86_400, round((s % 86_400) as f64 / 3600.0));
+        let (mut d, mut h) = (s / 86_400, round((s % 86_400) as f64 / 3600.0));
+        if h == 24 {
+            d += 1;
+            h = 0;
+        }
         if h > 0 { format!("{d}d {h}h") } else { format!("{d}d") }
     }
 }

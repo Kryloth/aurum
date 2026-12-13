@@ -135,7 +135,7 @@ impl AccountInfo {
     /// After a failed history read, the last good day figures stay on screen instead of a
     /// $0.00 day; `realized_known` stays false, so the Iron Guard still skips this reading.
     pub fn keep_last_day(&mut self, last: Option<&AccountInfo>) {
-        let Some(last) = last.filter(|_| !self.realized_known) else { return };
+        let Some(last) = last.filter(|l| !self.realized_known && l.login == self.login && l.server == self.server) else { return };
         self.realized_today = last.realized_today;
         self.moved_cash_today = last.moved_cash_today;
         self.start_balance = last.start_balance;
@@ -246,6 +246,13 @@ mod tests {
         fresh.realized_today = -150.0;
         fresh.keep_last_day(Some(&good));
         assert_eq!(fresh.realized_today, -150.0);
+        // Switching to a different MT5 account must never inherit the previous account's day P&L.
+        let mut other_acc: AccountInfo = serde_json::from_str(
+            &failed_json.replace("\"login\":1", "\"login\":2").replace("\"closed_count_today\":9", "\"closed_count_today\":0"),
+        )
+        .unwrap();
+        other_acc.keep_last_day(Some(&good));
+        assert_eq!((other_acc.realized_today, other_acc.closed_count_today), (0.0, 0));
     }
 
     /// A bridge from before the midnight figures still parses; the figures are then unknown.

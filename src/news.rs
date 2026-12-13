@@ -152,6 +152,18 @@ fn parse_rss_items(xml: &str, source: &str) -> Vec<Headline> {
                     }
                 }
             }
+            Ok(Event::Empty(e)) if in_item => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).to_lowercase();
+                if name == "link" && link.is_empty() {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == b"href" {
+                            if let Ok(v) = attr.unescape_value() {
+                                link = v.into_owned();
+                            }
+                        }
+                    }
+                }
+            }
             Ok(Event::Text(e)) if in_item => {
                 if let Ok(t) = e.unescape() {
                     match tag.as_str() {
@@ -248,6 +260,9 @@ pub async fn fetch_fxssi_sentiment() -> Option<RetailSentiment> {
             .and_then(|v| v.as_str())
             .and_then(|s| s.parse::<f64>().ok())
     })?;
+    if !long_pct.is_finite() {
+        return None;
+    }
     let titles: HashMap<String, String> = body
         .get("broker_titles")
         .and_then(|v| v.as_object())
@@ -266,12 +281,12 @@ pub async fn fetch_fxssi_sentiment() -> Option<RetailSentiment> {
         let val = v
             .as_f64()
             .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()));
-        if let Some(n) = val {
+        if let Some(n) = val.filter(|n| n.is_finite()) {
             let label = titles.get(k).cloned().unwrap_or_else(|| k.clone());
             brokers.push((label, (n * 10.0).round() / 10.0));
         }
     }
-    brokers.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    brokers.sort_by(|a, b| b.1.total_cmp(&a.1));
     let long_r = (long_pct * 10.0).round() / 10.0;
     Some(RetailSentiment {
         long_pct: long_r,

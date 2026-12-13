@@ -10,8 +10,8 @@ use crate::config::{db_path, load_config, save_config, AppConfig};
 use crate::db::{Database, Headline};
 use crate::model::{Dollars, Lots, Price};
 use crate::discipline::{
-    check_order_allowed, current_day_start, local_day_bounds, manual_lock_day, override_lock, update_and_snapshot,
-    GuardSnapshot, GuardStateKind,
+    check_order_allowed, current_day_start, load_snapshot, local_day_bounds, manual_lock_day,
+    override_lock, update_and_snapshot, GuardSnapshot, GuardStateKind,
 };
 use crate::indicators::{build_setup_radar, SetupRadar};
 use crate::market::{self, Anchors, SpreadTracker, SpreadView};
@@ -128,6 +128,8 @@ pub struct Engine {
     candles: Mutex<CandleStore>,
     /// Requests for more history, answered by the candle worker (`None` in demo mode).
     candle_requests: Option<UnboundedSender<CandleRequest>>,
+    /// Wakes the candle sync loop immediately on bootstrap completion, TF switch, or symbol switch.
+    sync_wake: Arc<tokio::sync::Notify>,
     warned_3m_tickets: parking_lot::Mutex<HashSet<i64>>,
     /// Tickets whose Auto-BE stop move is currently in flight (prevents duplicate RPCs across 80ms ticks).
     auto_be_in_flight: parking_lot::Mutex<HashSet<i64>>,
@@ -200,15 +202,9 @@ impl Engine {
         let _ = db.seed_from_legacy_db_if_empty();
         db.use_candle_symbol(&cfg.symbol);
         let now_utc = Utc::now().timestamp();
-        let initial_guard = update_and_snapshot(
-            &db,
-            &cfg.discipline,
-            now_utc,
-            cfg.timezone_offset_mins,
-            Dollars::ZERO,
-            0,
-            0,
-        );
+        // Load today's frozen rules on startup WITHOUT evaluating lock triggers against $0.00
+        // before MetaTrader 5 reports today's actual realized P/L.
+        let initial_guard = load_snapshot(&db, &cfg.discipline, now_utc, cfg.timezone_offset_mins);
         // Freeze the bridge process's hard lot ceilings to today's effective rules
         let bridge = Mt5Bridge::new(
             cfg.symbol.clone(),
@@ -290,6 +286,7 @@ impl Engine {
             rt,
             candles: Mutex::new(store),
             candle_requests: Some(candle_tx),
+            sync_wake: Arc::new(tokio::sync::Notify::new()),
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
             auto_be_in_flight: parking_lot::Mutex::new(HashSet::new()),
             spreads: parking_lot::Mutex::new((SpreadTracker::default(), 0)),
@@ -318,6 +315,7 @@ impl Engine {
             rt,
             candles: Mutex::new(candles),
             candle_requests: None,
+            sync_wake: Arc::new(tokio::sync::Notify::new()),
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
             auto_be_in_flight: parking_lot::Mutex::new(HashSet::new()),
             spreads: parking_lot::Mutex::new((SpreadTracker::default(), 0)),
@@ -354,9 +352,11 @@ impl Engine {
             match res {
                 Ok(_) => {
                     me_boot.state.write().bootstrap_status = None;
+                    me_boot.sync_wake.notify_one();
                 }
                 Err(err) => {
                     me_boot.state.write().bootstrap_status = None;
+                    me_boot.sync_wake.notify_one();
                     me_boot.set_notice(err, true);
                 }
             }
@@ -392,16 +392,24 @@ impl Engine {
             }
         });
 
-        // 4. Candle sync every 15 s (catch up to now). Once a pass reaches the bridge, the
-        //    history upkeep (`keep_history`: two years of backfill and the gap fill) runs in the
-        //    background until it completes for the current candle symbol; after a failure it
-        //    is tried again 5 minutes later, and after a symbol change at once.
+        // 4. Candle sync: wakes immediately when bootstrap finishes, syncs the active timeframe
+        //    first (publishing it at once), then M15 and the rest. Retries every 2s while initial
+        //    sync has not succeeded (e.g. MT5 still opening), and every 5s once live (or sooner
+        //    when woken by a timeframe/symbol switch or bar rollover).
         let me = self.clone();
         self.rt.spawn(async move {
             let mut kept_for: Option<String> = None;
             let mut next_try = std::time::Instant::now();
             let mut upkeep: Option<tokio::task::JoinHandle<(Option<String>, bool)>> = None;
             loop {
+                // Wait for first-run Python runtime check without burning a sleep cycle.
+                while me.state.read().bootstrap_status.is_some() {
+                    let notified = me.sync_wake.notified();
+                    if me.state.read().bootstrap_status.is_none() {
+                        break;
+                    }
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(100), notified).await;
+                }
                 let m = me.clone();
                 let synced = tokio::task::spawn_blocking(move || m.sync_candles_step()).await.unwrap_or(false);
                 if let Some(finished) = upkeep.take_if(|h| h.is_finished()) {
@@ -418,7 +426,12 @@ impl Engine {
                     let m = me.clone();
                     upkeep = Some(tokio::task::spawn_blocking(move || (symbol, m.keep_history())));
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                let wait = if synced {
+                    std::time::Duration::from_secs(5)
+                } else {
+                    std::time::Duration::from_secs(2)
+                };
+                let _ = tokio::time::timeout(wait, me.sync_wake.notified()).await;
             }
         });
 
@@ -443,6 +456,9 @@ impl Engine {
             loop {
                 let m = me.clone();
                 let _ = tokio::task::spawn_blocking(move || {
+                    if m.state.read().bootstrap_status.is_some() {
+                        return;
+                    }
                     if let Some(flow) = m.bridge.fetch_tick_flow() {
                         m.state.write().flow = Some(flow);
                     }
@@ -542,6 +558,7 @@ impl Engine {
         // change cannot shrink the losses the guard counts.
         let day_start = current_day_start(&self.db, &cfg_disc, now, tz_off);
 
+        let req_sym = self.state.read().config.symbol.clone();
         let Ok(mut desk) = self.bridge.fetch_desk(day_start) else {
             let mut st = self.state.write();
             st.tick = None;
@@ -555,10 +572,11 @@ impl Engine {
             acct.keep_last_day(st.desk.as_ref().and_then(|d| d.account.as_ref()));
         }
 
-        // Auto-sync broker Gold symbol if the bridge resolved a different name (e.g. XAUUSD / XAUUSDm / GOLD)
-        if desk.connected && !desk.symbol.is_empty() {
+        // Auto-sync broker Gold symbol only if the broker resolved a different name than what
+        // this request asked for AND the user did not manually switch symbols while in flight.
+        if desk.connected && !desk.symbol.is_empty() && desk.symbol != req_sym {
             let current_sym = self.state.read().config.symbol.clone();
-            if desk.symbol != current_sym {
+            if current_sym == req_sym {
                 let resolved = desk.symbol.clone();
                 self.bridge.set_symbol(resolved.clone());
                 let new_cfg = {
@@ -582,11 +600,13 @@ impl Engine {
                 .iter()
                 .map(|p| (p.ticket, p.profit.unwrap_or(0.0) + p.swap))
                 .collect();
+            let mut closed_ids: HashSet<i64> = HashSet::new();
             if !prev.is_empty() {
                 let mut closed_net = 0.0;
                 let mut closed_any = false;
                 for (tkt, last_pl) in prev.iter() {
                     if !current_map.contains_key(tkt) {
+                        closed_ids.insert(*tkt);
                         closed_net += *last_pl;
                         closed_any = true;
                     }
@@ -604,12 +624,16 @@ impl Engine {
             }
             *prev = current_map;
 
-            // Check 3-minute scalp hold timer alarm on losing positions & prune closed Auto-BE tickets
+            // Check 3-minute scalp hold timer alarm on losing positions & prune closed Auto-BE tickets.
+            // Only prune Auto-BE tickets that were actually observed closing (so an in-flight stale
+            // fetch_desk never strips Auto-BE from a brand-new fill before it appears on desk).
             let mut warned = self.warned_3m_tickets.lock();
             let open_ids: HashSet<i64> = desk.positions.iter().map(|p| p.ticket).collect();
             warned.retain(|t| open_ids.contains(t));
             self.auto_be_in_flight.lock().retain(|t| open_ids.contains(t));
-            self.state.write().auto_be_tickets.retain(|t| open_ids.contains(t));
+            if !closed_ids.is_empty() {
+                self.state.write().auto_be_tickets.retain(|t| !closed_ids.contains(t));
+            }
             for p in &desk.positions {
                 let held = now - p.time_utc;
                 let pl = p.profit.unwrap_or(0.0) + p.swap;
@@ -693,16 +717,34 @@ impl Engine {
         st.mcp_seen_utc = mcp_seen_utc;
     }
 
-    /// Brings every timeframe up to now from the bridge into SQLite and the store. True if at
-    /// least one timeframe synced.
+    /// Brings every timeframe up to now from the bridge into SQLite and the store, syncing the
+    /// active chart timeframe FIRST and publishing immediately so the visible chart updates right
+    /// away without waiting for all 7 timeframes. True if at least one timeframe synced.
     fn sync_candles_step(&self) -> bool {
         if self.state.read().bootstrap_status.is_some() {
             return false;
         }
         let now = Utc::now().timestamp();
-        let mut synced = false;
+        let active = self.candles.lock().active_tf();
+        let mut order: Vec<&str> = Vec::with_capacity(TIMEFRAMES.len());
+        if let Some(&tf) = TIMEFRAMES.iter().find(|&&t| t == active) {
+            order.push(tf);
+        }
+        if !order.contains(&"M15") {
+            order.push("M15");
+        }
         for &tf in TIMEFRAMES {
-            synced |= sync(&self.candles, &self.db, self.bridge.as_ref(), tf, now, &history_pause).is_ok();
+            if !order.contains(&tf) {
+                order.push(tf);
+            }
+        }
+        let mut synced = false;
+        for tf in order {
+            let ok = sync(&self.candles, &self.db, self.bridge.as_ref(), tf, now, &history_pause).is_ok();
+            synced |= ok;
+            if ok && (tf == active || tf == "M15") {
+                self.publish_chart();
+            }
         }
         self.publish_chart();
         synced
@@ -756,12 +798,15 @@ impl Engine {
     /// Shows `tf` on the chart: the snapshot's `chart` switches at once, from memory. Not an
     /// action (it reaches neither the bridge nor the account), so demo mode allows it.
     pub fn select_timeframe(self: &Arc<Self>, tf: &str) -> ChartCandles {
-        let view = {
+        let (view, needs_sync) = {
             let mut store = self.candles.lock();
             store.select(tf);
-            store.view()
+            (store.view(), !store.is_synced(tf))
         };
         self.state.write().chart = view.clone();
+        if needs_sync {
+            self.sync_wake.notify_one();
+        }
         view
     }
 
@@ -796,6 +841,7 @@ impl Engine {
             store.reload(&self.db);
         }
         self.publish_chart();
+        self.sync_wake.notify_one();
     }
 
     fn refresh_history_sync(&self) {
@@ -910,11 +956,13 @@ impl Engine {
         }
         let me = self.clone();
         self.rt.spawn_blocking(move || {
-            me.tick_and_desk_step(true);
             if sym_changed {
+                let msg = install_mt5_services(&new_cfg.symbol);
+                me.state.write().service_status = msg;
                 me.switch_candle_symbol(&new_cfg.symbol);
                 me.sync_candles_step();
             }
+            me.tick_and_desk_step(true);
         });
         Ok(())
     }
@@ -971,21 +1019,34 @@ impl Engine {
             }
             hits
         };
+        let tick_size = self
+            .state
+            .read()
+            .desk
+            .as_ref()
+            .and_then(|d| d.spec.as_ref())
+            .map(|s| s.tick_size)
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .unwrap_or(0.001);
         for (ticket, entry, side) in to_fire {
             let bridge = self.bridge.clone();
-            let entry_val = entry.get();
-            let be_sl = if side.starts_with("sell") {
-                ((entry_val - 0.05) * 1000.0).round() / 1000.0
+            let offset = 0.05_f64.max(tick_size);
+            let raw_sl = if side.starts_with("sell") {
+                entry.get() - offset
             } else {
-                ((entry_val + 0.05) * 1000.0).round() / 1000.0
+                entry.get() + offset
             };
+            let be_sl = crate::order_math::snap_to_tick(crate::model::Price::new(raw_sl), tick_size).get();
             match bridge.modify_sltp(ticket, Some(be_sl), None) {
                 Ok(_) => {
+                    self.auto_be_in_flight.lock().remove(&ticket);
                     self.set_notice(format!("Auto-BE locked #{ticket} stop at breakeven ({be_sl:.3})."), false);
                 }
                 Err(e) => {
+                    // Clear in-flight and restore arming so a transient requote doesn't silently disarm Auto-BE.
                     self.auto_be_in_flight.lock().remove(&ticket);
-                    self.set_notice(format!("Auto-BE failed on #{ticket}: {e}"), true);
+                    self.state.write().auto_be_tickets.insert(ticket);
+                    self.set_notice(format!("Auto-BE retry pending on #{ticket}: {e}"), true);
                 }
             }
         }
@@ -1001,9 +1062,9 @@ impl Engine {
         auto_be: bool,
     ) -> Result<(), String> {
         self.ensure_live()?;
-        // Hard Iron Guard enforcement in Rust using TODAY'S FROZEN rules BEFORE touching MT5!
+        // Atomic Iron Guard check + busy_trade claim under a single write lock (no TOCTOU bypass).
         let (check, eff_max_order, eff_max_batch) = {
-            let st = self.state.read();
+            let mut st = self.state.write();
             let eff = st
                 .guard
                 .as_ref()
@@ -1018,16 +1079,24 @@ impl Engine {
                     .as_ref()
                     .map(|d| d.positions.iter().map(|p| p.volume).sum())
                     .unwrap_or(Lots::ZERO);
+                let volume_step = st
+                    .desk
+                    .as_ref()
+                    .and_then(|d| d.spec.as_ref())
+                    .map(|s| s.volume_step)
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .map(Lots::new)
+                    .unwrap_or(Lots::new(0.01));
                 let now = Utc::now().timestamp();
+                let window_secs = (eff.news_block_mins.max(5) * 60) + 60;
+                // Read from NewsBook (retains releases even after `actual` is published) over ±news_block_mins.
                 let next_high_mins = st
-                    .upcoming
+                    .news
+                    .between(now - window_secs, now + window_secs)
                     .iter()
-                    .find(|u| {
-                        u.event.importance >= 3
-                            && u.event.currency == "USD"
-                            && u.event.time_utc >= now - 300
-                    })
-                    .map(|u| (u.event.time_utc - now) / 60);
+                    .filter(|e| e.event.importance >= 3 && e.event.currency == "USD")
+                    .min_by_key(|e| (e.event.time_utc - now).abs())
+                    .map(|e| (e.event.time_utc - now) / 60);
                 check_order_allowed(
                     g,
                     open_pos,
@@ -1036,13 +1105,14 @@ impl Engine {
                     count,
                     loss.is_some(),
                     next_high_mins,
-                    // The broker's step on this account; reading the symbol's own step would
-                    // change the guard, which is out of scope here.
-                    Lots::new(0.01),
+                    volume_step,
                 )
             } else {
                 Ok(())
             };
+            if res.is_ok() {
+                st.busy_trade = true;
+            }
             (res, eff.max_order_lots, eff.max_batch_lots)
         };
         if let Err(msg) = check {
@@ -1050,9 +1120,15 @@ impl Engine {
             return Err(msg);
         }
 
-        self.state.write().busy_trade = true;
         let me = self.clone();
         self.rt.spawn_blocking(move || {
+            struct BusyGuard(Arc<Engine>);
+            impl Drop for BusyGuard {
+                fn drop(&mut self) {
+                    self.0.state.write().busy_trade = false;
+                }
+            }
+            let _busy = BusyGuard(me.clone());
             // The bridge speaks plain numbers.
             let res = me.bridge.place_orders(
                 &side,
@@ -1067,7 +1143,6 @@ impl Engine {
             let outcome = |fills: Vec<Fill>, error: Option<String>| OrderOutcome { fills, error, want: count, use_profit, use_loss, at_ms: Utc::now().timestamp_millis() };
             {
                 let mut st = me.state.write();
-                st.busy_trade = false;
                 if auto_be && use_profit {
                     if let Ok(ref done) = res {
                         for f in &done.filled {
@@ -1107,6 +1182,7 @@ impl Engine {
                             false,
                         );
                     }
+                    // Refresh desk & Iron Guard BEFORE releasing busy_trade!
                     me.tick_and_desk_step(true);
                 }
                 Err(e) => me.set_notice(e, true),
@@ -1123,19 +1199,29 @@ impl Engine {
         if tickets.is_empty() {
             return Ok(());
         }
-        if self.state.read().busy_trade {
-            return Ok(());
+        {
+            let mut st = self.state.write();
+            if st.busy_trade {
+                return Ok(());
+            }
+            st.busy_trade = true;
         }
-        self.state.write().busy_trade = true;
         let me = self.clone();
         self.rt.spawn_blocking(move || {
+            struct BusyGuard(Arc<Engine>);
+            impl Drop for BusyGuard {
+                fn drop(&mut self) {
+                    self.0.state.write().busy_trade = false;
+                }
+            }
+            let _busy = BusyGuard(me.clone());
             let n_want = tickets.len();
             let res = me.bridge.close_trades(&tickets);
-            me.state.write().busy_trade = false;
             match res {
                 Ok(done) => {
                     let (text, failed) = close_notice(&job, n_want, &done);
                     me.set_notice(text, failed);
+                    // Refresh desk & Iron Guard BEFORE releasing busy_trade (so daily loss / cooldown applies immediately)!
                     me.tick_and_desk_step(true);
                     me.refresh_history_sync();
                 }
@@ -1149,13 +1235,22 @@ impl Engine {
         self.ensure_live()?;
         let me = self.clone();
         self.rt.spawn_blocking(move || {
-            let entry = entry.get();
-            // Place SL slightly on the winning side of entry (+$0.05) to cover spread/tiny slippage
-            let be_sl = if side.starts_with("sell") {
-                ((entry - 0.05) * 1000.0).round() / 1000.0
+            let tick_size = me
+                .state
+                .read()
+                .desk
+                .as_ref()
+                .and_then(|d| d.spec.as_ref())
+                .map(|s| s.tick_size)
+                .filter(|t| t.is_finite() && *t > 0.0)
+                .unwrap_or(0.001);
+            let offset = 0.05_f64.max(tick_size);
+            let raw_sl = if side.starts_with("sell") {
+                entry.get() - offset
             } else {
-                ((entry + 0.05) * 1000.0).round() / 1000.0
+                entry.get() + offset
             };
+            let be_sl = crate::order_math::snap_to_tick(crate::model::Price::new(raw_sl), tick_size).get();
             match me.bridge.modify_sltp(ticket, Some(be_sl), None) {
                 Ok(_) => {
                     me.set_notice(format!("#{ticket} stop moved to breakeven ({be_sl:.3})."), false);

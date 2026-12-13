@@ -191,12 +191,14 @@ class Bridge:
         self.connected = False
         self.server_offset = 0
         self._offset_at = 0.0
+        self._offset_tick_time = 0
         self._profit_cache: dict[tuple, float] = {}
         self._values: dict[str, tuple[float, float]] = {}
         self._midnight: dict[tuple[str, int], float] = {}
 
     def ensure_connected(self, symbol: str | None = None) -> bool:
-        if symbol and symbol != self.symbol:
+        symbol_changed = bool(symbol and symbol != self.symbol)
+        if symbol_changed:
             self.symbol = symbol
             self._values.clear()
         if not _mt5_terminal_running():
@@ -208,6 +210,12 @@ class Bridge:
             self.connected = False
             return False
         if self.connected and mt5.terminal_info() is not None:
+            if symbol_changed and not mt5.symbol_select(self.symbol, True):
+                detected = pick_gold_symbol(mt5.symbols_get() or (), self.symbol)
+                if not detected or not mt5.symbol_select(detected, True):
+                    return False
+                self.symbol = detected
+                self._values.clear()
             if time.time() - self._offset_at > 3600:
                 self._detect_offset()
             return True
@@ -228,10 +236,21 @@ class Bridge:
 
     def _detect_offset(self) -> None:
         tick = mt5.symbol_info_tick(self.symbol)
-        if tick is not None and abs(tick.time - time.time()) < 15 * 3600:
-            raw = tick.time - time.time()
-            self.server_offset = int(round(raw / 900.0) * 900)
-            self._offset_at = time.time()
+        if tick is None:
+            return
+        now = time.time()
+        # Only recompute offset when a fresh tick arrives (advancing tick.time) so a frozen
+        # market during daily rollover or weekend never corrupts a verified server_offset.
+        if self._offset_at > 0 and tick.time == self._offset_tick_time:
+            self._offset_at = now
+            return
+        if abs(tick.time - now) < 15 * 3600:
+            raw = tick.time - now
+            snapped = int(round(raw / 900.0) * 900)
+            if self._offset_at == 0 or abs(raw - snapped) < 120:
+                self.server_offset = snapped
+                self._offset_tick_time = tick.time
+                self._offset_at = now
 
     def _value_per_lot(self, symbol: str) -> float | None:
         now = time.time()
@@ -837,13 +856,21 @@ class Bridge:
                             new_sl, new_at_stop = self._level_from(side, got_vol, fill, loss, "loss", info)
                         except RuntimeError as exc:
                             problems.append(f"stop: {exc}")
+                    pid = self._position_of(res)
                     try:
                         if (new_tp, new_sl) != (held[0], held[2]):
-                            self._apply_levels(self._position_of(res), self.symbol, new_sl, new_tp)
+                            self._apply_levels(pid, self.symbol, new_sl, new_tp, unchanged_ok=True)
                         tp, realized, sl, at_stop = new_tp, new_realized, new_sl, new_at_stop
                     except RuntimeError as exc:
                         problems.append(str(exc))
-                        tp, realized, sl, at_stop = held
+                        if new_sl and new_tp and new_sl != held[2]:
+                            try:
+                                self._apply_levels(pid, self.symbol, new_sl, held[0], unchanged_ok=True)
+                                tp, realized, sl, at_stop = held[0], held[1], new_sl, new_at_stop
+                            except RuntimeError:
+                                tp, realized, sl, at_stop = held
+                        else:
+                            tp, realized, sl, at_stop = held
                     if loss is not None and not sl:
                         # A stop was asked for and the position has none: never leave it open.
                         self._close_unprotected(res, side, got_vol, fill, "; ".join(problems) or "stop refused")
@@ -855,7 +882,7 @@ class Bridge:
                 if partial:
                     pmsg = f"Partial fill: {got_vol:g} of {snapped:g} lots."
                     warning = f"{pmsg} {warning}" if warning else pmsg
-                ticket = int(getattr(res, "position", 0) or 0) or int(getattr(res, "order", 0) or 0)
+                ticket = self._position_of(res)
                 return {
                     "ticket": ticket,
                     "side": side,

@@ -147,12 +147,14 @@ struct Series {
     generation: u64,
     covered_from: i64,
     older_exhausted: bool,
+    /// True once at least one live sync from MT5 has succeeded for this timeframe (or in demo mode).
+    synced: bool,
 }
 
 impl Series {
     fn new(bars: Vec<Candle>, generation: u64) -> Self {
         let covered_from = bars.first().map_or(i64::MAX, |b| b.time);
-        Self { bars: Arc::new(bars), generation, covered_from, older_exhausted: false }
+        Self { bars: Arc::new(bars), generation, covered_from, older_exhausted: false, synced: true }
     }
 
     /// Where loading older bars would start (exclusive), or `None` when nothing is left to do:
@@ -180,11 +182,15 @@ pub struct ChartCandles {
     pub m15: Arc<Vec<Candle>>,
     /// No older bars exist anywhere; the chart stops asking.
     pub older_exhausted: bool,
+    /// True once live bars for `tf` have been synced from MT5 (false while showing cold SQLite cache).
+    pub synced: bool,
+    /// True once live M15 bars have been synced from MT5 (for 15m EMA overlay and toolbar pill).
+    pub m15_synced: bool,
 }
 
 impl Default for ChartCandles {
     fn default() -> Self {
-        Self { tf: "M1".into(), generation: 0, bars: Arc::default(), m15: Arc::default(), older_exhausted: false }
+        Self { tf: "M1".into(), generation: 0, bars: Arc::default(), m15: Arc::default(), older_exhausted: false, synced: true, m15_synced: true }
     }
 }
 
@@ -215,11 +221,11 @@ impl Default for CandleStore {
 }
 
 impl CandleStore {
-    /// The newest `INITIAL_BARS` of each timeframe in `tfs`, from SQLite.
+    /// The newest `INITIAL_BARS` of each timeframe in `tfs`, from SQLite (unsynced until MT5 responds).
     pub fn load(db: &Database, tfs: &[&str]) -> Self {
         let mut store = Self::default();
         for &tf in tfs {
-            store.replace(tf, db.get_candles(tf, None, None, INITIAL_BARS));
+            store.replace_unsynced(tf, db.get_candles(tf, None, None, INITIAL_BARS));
         }
         store
     }
@@ -230,13 +236,35 @@ impl CandleStore {
         self.series.insert(tf.to_string(), Series::new(bars, self.last_generation));
     }
 
+    /// Replaces `tf`'s run from local SQLite cache, marking it unsynced until live MT5 bars land.
+    fn replace_unsynced(&mut self, tf: &str, bars: Vec<Candle>) {
+        self.last_generation += 1;
+        let mut s = Series::new(bars, self.last_generation);
+        s.synced = false;
+        self.series.insert(tf.to_string(), s);
+    }
+
     /// Reloads every run from SQLite (after `Database::use_candle_symbol` changed the symbol;
     /// replies to requests made before are dropped).
     pub fn reload(&mut self, db: &Database) {
         let tfs: Vec<String> = self.series.keys().cloned().collect();
         for tf in tfs {
-            self.replace(&tf, db.get_candles(&tf, None, None, INITIAL_BARS));
+            self.replace_unsynced(&tf, db.get_candles(&tf, None, None, INITIAL_BARS));
         }
+    }
+
+    pub fn active_tf(&self) -> String {
+        self.active.clone()
+    }
+
+    pub fn mark_synced(&mut self, tf: &str) {
+        if let Some(s) = self.series.get_mut(tf) {
+            s.synced = true;
+        }
+    }
+
+    pub fn is_synced(&self, tf: &str) -> bool {
+        self.series.get(tf).is_some_and(|s| s.synced)
     }
 
     /// Merges bars from the live sync (newest end) into `tf`'s run.
@@ -289,6 +317,8 @@ impl CandleStore {
             bars: s.map(|s| s.bars.clone()).unwrap_or_default(),
             m15: self.bars("M15"),
             older_exhausted: s.is_some_and(|s| s.older_exhausted),
+            synced: s.is_some_and(|s| s.synced),
+            m15_synced: self.is_synced("M15"),
         }
     }
 
@@ -504,10 +534,16 @@ pub fn sync(store: &Mutex<CandleStore>, db: &Database, source: &dyn RatesSource,
     if store.generation(tf) != generation {
         return Ok(());
     }
-    if rows.len() > INITIAL_BARS {
+    let step = tf_seconds(tf);
+    let disconnected_gap = match (store.bars(tf).last(), rows.first()) {
+        (Some(old_last), Some(new_first)) => new_first.time > old_last.time + 3 * step,
+        _ => false,
+    };
+    if rows.len() > INITIAL_BARS || disconnected_gap {
         store.replace(tf, db.get_candles(tf, None, None, INITIAL_BARS));
     } else {
         store.merge_newer(tf, &rows);
+        store.mark_synced(tf);
     }
     Ok(())
 }
@@ -768,6 +804,21 @@ mod tests {
         // A stale tick, or no bars: nothing.
         assert_eq!(live_bar(&series, 60, 30, 99.0), None);
         assert_eq!(live_bar(&[], 60, 30, 99.0), None);
+    }
+
+    #[test]
+    fn cold_loaded_series_stays_unsynced_until_live_sync_succeeds() {
+        let db = memory_db();
+        db.upsert_candles(SYMBOL, "M1", &bars(NOW - 300 * 60, 100, 60)).unwrap();
+        let store = Mutex::new(CandleStore::load(&db, &["M1"]));
+        assert!(!store.lock().is_synced("M1"), "SQLite cold load must start unsynced");
+        assert!(!store.lock().view().synced);
+        let broker = FakeBroker::new(NOW - 400 * 60, 60);
+        sync(&store, &db, &broker, "M1", NOW, &|| {}).unwrap();
+        assert!(store.lock().is_synced("M1"), "live sync must mark timeframe synced");
+        assert!(store.lock().view().synced);
+        store.lock().reload(&db);
+        assert!(!store.lock().is_synced("M1"), "symbol reload must reset synced to false");
     }
 
     #[test]

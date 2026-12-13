@@ -308,11 +308,12 @@ fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<(), Strin
 fn load_config_at(path: &Path) -> AppConfig {
     match fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let cfg = AppConfig::default();
             let _ = save_config_at(path, &cfg);
             cfg
         }
+        Err(_) => AppConfig::default(),
     }
 }
 
@@ -393,7 +394,13 @@ impl ConfigDraft {
 }
 
 fn to_value(cfg: &AppConfig) -> serde_json::Value {
-    serde_json::to_value(cfg).unwrap_or(serde_json::Value::Null)
+    let mut v = serde_json::to_value(cfg).unwrap_or(serde_json::Value::Null);
+    // `auto_be` uses `skip_serializing_if = "is_default"` for config.json compatibility,
+    // so ensure it is always materialized during ConfigDraft::sync rebasing.
+    if let (Some(obj), Ok(ab)) = (v.as_object_mut(), serde_json::to_value(&cfg.auto_be)) {
+        obj.insert("auto_be".into(), ab);
+    }
+    v
 }
 
 /// Three-way merge per leaf: where `edit` equals `base` take `live`, else keep `edit`.
@@ -513,5 +520,23 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "config written differently for {failed:?}; see target/fixture-actual/");
+    }
+
+    #[test]
+    fn draft_sync_preserves_unsaved_auto_be_edits_when_live_changes() {
+        let live = AppConfig::default();
+        let mut draft = ConfigDraft::new(&live);
+        draft.edit.auto_be.default_on = true;
+        draft.edit.auto_be.trigger_pct = 55.0;
+        draft.edit.auto_be.min_move = 0.75;
+
+        let mut live2 = live.clone();
+        live2.symbol = "XAUUSD".into();
+        draft.sync(&live2);
+
+        assert_eq!(draft.edit.symbol, "XAUUSD");
+        assert!(draft.edit.auto_be.default_on, "unsaved auto_be.default_on must survive sync");
+        assert_eq!(draft.edit.auto_be.trigger_pct, 55.0);
+        assert_eq!(draft.edit.auto_be.min_move, 0.75);
     }
 }
