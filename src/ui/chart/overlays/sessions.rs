@@ -46,9 +46,12 @@ fn visible_bands(f: &ChartFrame) -> Vec<Band> {
 }
 
 /// Screen x range of `[start, end)`, cut to the plot; `None` when nothing of it shows (or it
-/// falls in a gap without bars, such as a weekend).
+/// falls in a gap without bars, such as a weekend). On intraday timeframes up to 1h (where every
+/// session open/close falls on a candle open), shift by half a bar so the session edge and end
+/// tick sit directly on the open candle's center/gridline/crosshair instead of half a bar left.
 fn x_span(f: &ChartFrame, start: i64, end: i64) -> Option<(f32, f32, f32, f32)> {
-    let (x0, x1) = (f.x_of_time(start), f.x_of_time(end));
+    let shift = if f.bar_secs <= 3600 { f.bar_secs / 2 } else { 0 };
+    let (x0, x1) = (f.x_of_time(start + shift), f.x_of_time(end + shift));
     let (l, r) = (x0.max(f.plot.left()), x1.min(f.plot.right()));
     (r - l >= 0.5).then_some((x0, x1, l, r))
 }
