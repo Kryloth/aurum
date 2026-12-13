@@ -248,6 +248,10 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
 }
 
 fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> (egui::Rect, f32) {
+    if !state.auto_be_inited {
+        state.auto_be = snap.config.auto_be.default_on;
+        state.auto_be_inited = true;
+    }
     let card_bottom = ui.max_rect().bottom();
     let mut overflow = f32::MIN;
     ui.spacing_mut().item_spacing.y = 6.0;
@@ -349,7 +353,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
         // Take profit and stop loss, each in a tile with its colour edge and its switch inside.
         for level in [Level::Target, Level::Stop] {
             let edge = if state.band_on(level) { band_color(level) } else { theme::BORDER_POPOVER };
-            let ((), over) = edged_tile(ui, BAND_TILE_H, edge, |ui| band_row(ui, state, level, plan.as_ref()));
+            let ((), over) = edged_tile(ui, BAND_TILE_H, edge, |ui| band_row(ui, snap, state, level, plan.as_ref()));
             overflow = overflow.max(over);
         }
 
@@ -399,7 +403,7 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
                 state.sent_at = Some(chrono::Utc::now().timestamp_millis());
                 // A refusal before sending (the guard, demo mode) comes back here; a send's fills
                 // or error come back as the engine's `last_order`.
-                state.send_error = engine.place_orders(side, l, target, stop, count).err();
+                state.send_error = engine.place_orders(side, l, target, stop, count, state.use_tp && state.auto_be).err();
             }
         }
         has_plan = plan.is_some() && bands_ok;
@@ -434,17 +438,43 @@ pub fn band_color(level: Level) -> Color32 {
     }
 }
 
-fn band_row(ui: &mut egui::Ui, state: &mut CockpitState, level: Level, plan: Option<&TicketPlan>) {
+fn band_row(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, level: Level, plan: Option<&TicketPlan>) {
     let (name, tip, chips) = match level {
         Level::Target => ("Take profit", "Turn the target on or off.", &TP_CHIPS),
         Level::Stop => ("Stop loss", "Turn the stop on. It starts at the profit amount.", &SL_CHIPS),
     };
     let on = state.band_on(level);
     let color = if on { band_color(level) } else { theme::TEXT_SECONDARY };
-    // Heading: the band's name, and its switch alone at the right of the line.
+    // Heading: the band's name, optional per-trade Auto-BE toggle (for Take profit), and its switch at the right.
     let mut switched = on;
+    let ab_cfg = &snap.config.auto_be;
     tile_head(ui, name, color, |ui| {
         widgets::switch(ui, &mut switched).on_hover_text(tip);
+        if level == Level::Target {
+            ui.add_space(6.0);
+            let active = on && state.auto_be;
+            ui.scope(|ui| {
+                ui.spacing_mut().button_padding = Vec2::new(6.0, 1.0);
+                let btn = egui::Button::new(
+                    RichText::new("Auto-BE")
+                        .size(theme::FONT_SMALL - 1.0)
+                        .color(if active { theme::GOLD } else { theme::TEXT_MUTED }),
+                )
+                .fill(if active { theme::GOLD.gamma_multiply(0.16) } else { Color32::TRANSPARENT })
+                .stroke(Stroke::new(1.0_f32, if active { theme::GOLD } else { theme::BORDER_POPOVER }))
+                .corner_radius(CornerRadius::same(theme::RADIUS_S))
+                .min_size(Vec2::new(48.0, 16.0));
+                let ab_tip = format!(
+                    "Per-trade Auto-BE ({}): moves stop to entry once price reaches {:.0}% of target and at least ${:.2} in profit.",
+                    if active { "ON" } else { "OFF" },
+                    ab_cfg.trigger_pct,
+                    ab_cfg.min_move
+                );
+                if ui.add_enabled(on, btn).on_hover_text(ab_tip).clicked() {
+                    state.auto_be = !state.auto_be;
+                }
+            });
+        }
         false
     });
     if switched != on {

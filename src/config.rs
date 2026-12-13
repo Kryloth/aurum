@@ -118,6 +118,52 @@ impl DisciplineConfig {
     }
 }
 
+/// Optional per-trade Auto-Breakeven settings: moves stop to entry once price reaches `trigger_pct`%
+/// of the take-profit distance AND at least `min_move` gold dollars in profit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoBeConfig {
+    /// Whether the ticket's per-trade Auto-BE toggle starts on for new orders (false = opt-in).
+    pub default_on: bool,
+    /// Percentage of the TP distance that triggers Auto-BE (default 80%).
+    pub trigger_pct: f64,
+    /// Minimum favourable gold price move ($) before Auto-BE can fire (default $0.60).
+    pub min_move: f64,
+}
+
+impl Default for AutoBeConfig {
+    fn default() -> Self {
+        Self {
+            default_on: false,
+            trigger_pct: 80.0,
+            min_move: 0.60,
+        }
+    }
+}
+
+impl AutoBeConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn sanitized(&self) -> Self {
+        let def = Self::default();
+        Self {
+            default_on: self.default_on,
+            trigger_pct: if self.trigger_pct.is_finite() {
+                self.trigger_pct.clamp(35.0, 95.0)
+            } else {
+                def.trigger_pct
+            },
+            min_move: if self.min_move.is_finite() && self.min_move >= 0.0 {
+                self.min_move.clamp(0.0, 10.0)
+            } else {
+                def.min_move
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -125,6 +171,8 @@ pub struct AppConfig {
     pub sound_enabled: bool,
     pub timezone_offset_mins: i32,
     pub discipline: DisciplineConfig,
+    #[serde(default, skip_serializing_if = "AutoBeConfig::is_default")]
+    pub auto_be: AutoBeConfig,
 }
 
 impl Default for AppConfig {
@@ -134,6 +182,7 @@ impl Default for AppConfig {
             sound_enabled: true,
             timezone_offset_mins: 420, // UTC+7 (WIB)
             discipline: DisciplineConfig::default(),
+            auto_be: AutoBeConfig::default(),
         }
     }
 }

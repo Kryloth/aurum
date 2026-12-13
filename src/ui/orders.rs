@@ -916,12 +916,16 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let close_r = Rect::from_min_size(lr(ax + act_w + 8.0, cy - CLOSE_H / 2.0), Vec2::new(close_w, CLOSE_H));
 
     let be = stop_to_entry(t, f.pl);
+    let auto_w = 44.0_f32;
+    let be_btn_r = Rect::from_min_size(be_r.min, Vec2::new((be_r.width() - auto_w - 4.0).max(60.0), be_r.height()));
+    let auto_r = Rect::from_min_size(Pos2::new(be_btn_r.right() + 4.0, be_r.top()), Vec2::new((be_r.right() - be_btn_r.right() - 4.0).max(40.0), be_r.height()));
+    let be_icon = be_btn_r.width() >= 100.0;
     // Both stay in place and look disabled when they do not apply; the tooltip says why.
     // The buttons live in a child of the card, so placing them never moves the list's cursor
     // (the next card starts ROW_GAP under this one, whatever the buttons' height).
     let mut inner = centred_child(ui, rect);
-    let resp = put_enabled(&mut inner, be_r, be.is_ok(), outline_button(BREAKEVEN, theme::GOLD, be.is_ok(), false, true).min_size(be_r.size()));
-    decorate(&painter, be_r, BREAKEVEN, theme::GOLD, be.is_ok(), Some(Icon::Shield));
+    let resp = put_enabled(&mut inner, be_btn_r, be.is_ok(), outline_button(BREAKEVEN, theme::GOLD, be.is_ok(), false, be_icon).min_size(be_btn_r.size()));
+    decorate(&painter, be_btn_r, BREAKEVEN, theme::GOLD, be.is_ok(), be_icon.then_some(Icon::Shield));
     let resp = match be {
         Ok(()) => resp.on_hover_text("Moves the stop just past your entry price (0.05 on the winning side), so this trade can no longer lose."),
         Err(why) => resp.on_disabled_hover_text(why),
@@ -930,6 +934,29 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
         if let Err(e) = engine.move_to_breakeven(ticket, t.price, t.side.clone()) {
             engine.set_notice(e, true);
         }
+    }
+
+    // Per-trade Auto-BE toggle right next to Breakeven
+    let ab_cfg = &snap.config.auto_be;
+    let ab_check = if t.symbol != book.symbol {
+        Err("Only for chart symbol positions.")
+    } else {
+        crate::engine::auto_be_trigger_price(t, ab_cfg)
+    };
+    let ab_armed = ab_check.is_ok() && snap.auto_be_tickets.contains(&ticket);
+    let ab_color = if ab_armed { theme::GOLD } else { theme::TEXT_SECONDARY };
+    let ab_resp = put_enabled(&mut inner, auto_r, ab_check.is_ok(), outline_button("Auto", ab_color, ab_check.is_ok(), ab_armed, false).min_size(auto_r.size()));
+    decorate(&painter, auto_r, "Auto", ab_color, ab_check.is_ok(), None);
+    let ab_resp = match ab_check {
+        Ok(trig_px) => ab_resp.on_hover_text(if ab_armed {
+            format!("Auto-BE ON · moves stop to entry at {} ({:.0}% of target, min ${:.2}). Click to turn off.", theme::fmt_level(trig_px), ab_cfg.trigger_pct, ab_cfg.min_move)
+        } else {
+            format!("Turn Auto-BE on for this trade · moves stop to entry at {} ({:.0}% of target, min ${:.2}).", theme::fmt_level(trig_px), ab_cfg.trigger_pct, ab_cfg.min_move)
+        }),
+        Err(why) => ab_resp.on_disabled_hover_text(why),
+    };
+    if ab_check.is_ok() && ab_resp.clicked() {
+        engine.toggle_auto_be(ticket);
     }
 
     let dollars = snap.config.discipline.default_emergency_sl;

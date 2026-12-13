@@ -67,6 +67,9 @@ pub struct CockpitState {
     pub tp_str: String,
     pub use_sl: bool,
     pub sl_str: String,
+    /// Per-trade Auto-BE toggle on the ticket (initialized once from `config.auto_be.default_on`).
+    pub auto_be: bool,
+    pub auto_be_inited: bool,
     pub override_input: String,
     pub override_err: Option<String>,
     /// The one settings draft the Guard and Settings tabs share (re-synced every frame).
@@ -101,6 +104,8 @@ impl Default for CockpitState {
             tp_str: "5".into(),
             use_sl: true,
             sl_str: "35".into(),
+            auto_be: false,
+            auto_be_inited: false,
             override_input: String::new(),
             override_err: None,
             draft: None,

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 /// Design "B · Settings list" (Mulla's pick, 2026-12-11): General, MetaTrader 5 and AI clients
 /// as groups of one card across three slots, then the shortcuts card.
-pub const GENERAL_H: f32 = 214.0;
+pub const GENERAL_H: f32 = 264.0;
 pub const SERVICES_H: f32 = 124.0;
 pub const MCP_H: f32 = 94.0;
 pub const SHORTCUTS_H: f32 = 254.0;
@@ -185,6 +185,14 @@ fn general(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: 
             if outlined(ui, "Win", theme::TEXT_SECONDARY, theme::BORDER_POPOVER).on_hover_text("Play the win chime").clicked() {
                 sound::play(SoundKind::WinClose, true);
             }
+        });
+        rule(ui);
+        row(ui, None, "Auto-BE", "Stop to entry near target", |ui| {
+            widgets::switch(ui, &mut draft.auto_be.default_on).on_hover_text("Default new orders to Auto-BE on");
+            ui.add(egui::DragValue::new(&mut draft.auto_be.min_move).range(0.0..=5.0).speed(0.05).prefix("$").max_decimals(2))
+                .on_hover_text("Minimum gold price move ($) before Auto-BE can fire");
+            ui.add(egui::DragValue::new(&mut draft.auto_be.trigger_pct).range(35.0..=95.0).speed(1.0).suffix("%").max_decimals(0))
+                .on_hover_text("Percent of take-profit distance that triggers Auto-BE");
         });
         // Save is gold while the shared draft (Settings and the Guard's rules) holds edits, and
         // dashed and grey otherwise; only its colour changes.

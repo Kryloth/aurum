@@ -115,6 +115,8 @@ pub struct LiveSnapshot {
     pub mcp_seen_utc: Option<i64>,
     /// The last send from the ticket (D3.9).
     pub last_order: Option<OrderOutcome>,
+    /// Open position tickets currently armed for automatic breakeven.
+    pub auto_be_tickets: HashSet<i64>,
 }
 
 pub struct Engine {
@@ -127,6 +129,8 @@ pub struct Engine {
     /// Requests for more history, answered by the candle worker (`None` in demo mode).
     candle_requests: Option<UnboundedSender<CandleRequest>>,
     warned_3m_tickets: parking_lot::Mutex<HashSet<i64>>,
+    /// Tickets whose Auto-BE stop move is currently in flight (prevents duplicate RPCs across 80ms ticks).
+    auto_be_in_flight: parking_lot::Mutex<HashSet<i64>>,
     /// The spreads seen since Aurum started, and the tick time last counted.
     spreads: parking_lot::Mutex<(SpreadTracker, i64)>,
     prev_open_tickets: parking_lot::Mutex<HashMap<i64, f64>>,
@@ -135,10 +139,63 @@ pub struct Engine {
     demo: bool,
 }
 
+/// Computes the exact gold price that will trigger Auto-BE for `pos`, or explains why it cannot arm.
+pub fn auto_be_trigger_price(pos: &crate::model::AccountTrade, cfg: &crate::config::AutoBeConfig) -> Result<f64, &'static str> {
+    if !pos.kind.is_empty() && pos.kind != "position" {
+        return Err("Only for open positions.");
+    }
+    if pos.tp <= Price::ZERO {
+        return Err("Set a take profit to use Auto-BE.");
+    }
+    let buy = !pos.side.starts_with("sell");
+    let already_protected = if buy {
+        pos.sl >= pos.price
+    } else {
+        pos.sl > Price::ZERO && pos.sl <= pos.price
+    };
+    if already_protected {
+        return Err("Stop is already at or past entry.");
+    }
+    let tp_dist = if buy {
+        pos.tp.get() - pos.price.get()
+    } else {
+        pos.price.get() - pos.tp.get()
+    };
+    if tp_dist <= 0.05 {
+        return Err("Take profit is too close to entry.");
+    }
+    let clean = cfg.sanitized();
+    let trig_dist = (tp_dist * (clean.trigger_pct / 100.0)).max(clean.min_move);
+    if trig_dist >= tp_dist - 0.02 {
+        return Err("Target is smaller than the Auto-BE minimum move.");
+    }
+    Ok(if buy {
+        pos.price.get() + trig_dist
+    } else {
+        pos.price.get() - trig_dist
+    })
+}
+
+/// True when the live quote has reached or passed `pos`'s Auto-BE trigger level.
+pub fn should_fire_auto_be(pos: &crate::model::AccountTrade, tick: &Tick, cfg: &crate::config::AutoBeConfig) -> bool {
+    if pos.symbol != tick.symbol {
+        return false;
+    }
+    let Ok(trigger_px) = auto_be_trigger_price(pos, cfg) else {
+        return false;
+    };
+    if pos.side.starts_with("sell") {
+        tick.ask <= trigger_px
+    } else {
+        tick.bid >= trigger_px
+    }
+}
+
 impl Engine {
     pub fn start() -> Arc<Self> {
         let mut cfg = load_config();
         cfg.discipline = cfg.discipline.sanitized();
+        cfg.auto_be = cfg.auto_be.sanitized();
         let db = Arc::new(Database::open(&db_path()).expect("Failed to open SQLite DB"));
         let _ = db.seed_from_legacy_db_if_empty();
         db.use_candle_symbol(&cfg.symbol);
@@ -206,6 +263,7 @@ impl Engine {
             spread: None,
             mcp_seen_utc: None,
             last_order: None,
+            auto_be_tickets: HashSet::new(),
             outlook_12h: crate::outlook::from_db(&db, 12.0, None, now_utc, cfg.timezone_offset_mins),
             digest: crate::digest::digest(&db, crate::digest::DAYS, cfg.timezone_offset_mins, now_utc),
             history_days: 7,
@@ -233,6 +291,7 @@ impl Engine {
             candles: Mutex::new(store),
             candle_requests: Some(candle_tx),
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
+            auto_be_in_flight: parking_lot::Mutex::new(HashSet::new()),
             spreads: parking_lot::Mutex::new((SpreadTracker::default(), 0)),
             prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
             prev_guard_locked: parking_lot::Mutex::new(false),
@@ -260,6 +319,7 @@ impl Engine {
             candles: Mutex::new(candles),
             candle_requests: None,
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
+            auto_be_in_flight: parking_lot::Mutex::new(HashSet::new()),
             spreads: parking_lot::Mutex::new((SpreadTracker::default(), 0)),
             prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
             prev_guard_locked: parking_lot::Mutex::new(false),
@@ -462,6 +522,10 @@ impl Engine {
             }
         }
 
+        if let Some(ref t) = tick {
+            self.check_auto_be_triggers(t);
+        }
+
         if !do_desk {
             return;
         }
@@ -540,10 +604,12 @@ impl Engine {
             }
             *prev = current_map;
 
-            // Check 3-minute scalp hold timer alarm on losing positions
+            // Check 3-minute scalp hold timer alarm on losing positions & prune closed Auto-BE tickets
             let mut warned = self.warned_3m_tickets.lock();
             let open_ids: HashSet<i64> = desk.positions.iter().map(|p| p.ticket).collect();
             warned.retain(|t| open_ids.contains(t));
+            self.auto_be_in_flight.lock().retain(|t| open_ids.contains(t));
+            self.state.write().auto_be_tickets.retain(|t| open_ids.contains(t));
             for p in &desk.positions {
                 let held = now - p.time_utc;
                 let pl = p.profit.unwrap_or(0.0) + p.swap;
@@ -792,6 +858,7 @@ impl Engine {
     pub fn save_new_config(self: &Arc<Self>, mut new_cfg: AppConfig) -> Result<(), String> {
         self.ensure_live()?;
         new_cfg.discipline = new_cfg.discipline.sanitized();
+        new_cfg.auto_be = new_cfg.auto_be.sanitized();
         let (sym_changed, limits_changed) = {
             let st = self.state.read();
             let sym_c = st.config.symbol != new_cfg.symbol;
@@ -864,6 +931,66 @@ impl Engine {
         Ok(())
     }
 
+    /// Toggles per-trade Auto-BE arming for an open position ticket.
+    pub fn toggle_auto_be(&self, ticket: i64) -> bool {
+        let mut st = self.state.write();
+        if st.auto_be_tickets.contains(&ticket) {
+            st.auto_be_tickets.remove(&ticket);
+            false
+        } else {
+            st.auto_be_tickets.insert(ticket);
+            true
+        }
+    }
+
+    fn check_auto_be_triggers(&self, tick: &Tick) {
+        if self.demo {
+            return;
+        }
+        let to_fire: Vec<(i64, Price, String)> = {
+            let mut st = self.state.write();
+            if st.auto_be_tickets.is_empty() {
+                return;
+            }
+            let cfg = st.config.auto_be.clone();
+            let mut inflight = self.auto_be_in_flight.lock();
+            let mut hits = Vec::new();
+            if let Some(ref desk) = st.desk {
+                for pos in &desk.positions {
+                    if !st.auto_be_tickets.contains(&pos.ticket) || inflight.contains(&pos.ticket) {
+                        continue;
+                    }
+                    if should_fire_auto_be(pos, tick, &cfg) {
+                        inflight.insert(pos.ticket);
+                        hits.push((pos.ticket, pos.price, pos.side.clone()));
+                    }
+                }
+            }
+            for (tkt, _, _) in &hits {
+                st.auto_be_tickets.remove(tkt);
+            }
+            hits
+        };
+        for (ticket, entry, side) in to_fire {
+            let bridge = self.bridge.clone();
+            let entry_val = entry.get();
+            let be_sl = if side.starts_with("sell") {
+                ((entry_val - 0.05) * 1000.0).round() / 1000.0
+            } else {
+                ((entry_val + 0.05) * 1000.0).round() / 1000.0
+            };
+            match bridge.modify_sltp(ticket, Some(be_sl), None) {
+                Ok(_) => {
+                    self.set_notice(format!("Auto-BE locked #{ticket} stop at breakeven ({be_sl:.3})."), false);
+                }
+                Err(e) => {
+                    self.auto_be_in_flight.lock().remove(&ticket);
+                    self.set_notice(format!("Auto-BE failed on #{ticket}: {e}"), true);
+                }
+            }
+        }
+    }
+
     pub fn place_orders(
         self: &Arc<Self>,
         side: String,
@@ -871,6 +998,7 @@ impl Engine {
         profit: Option<Dollars>,
         loss: Option<Dollars>,
         count: usize,
+        auto_be: bool,
     ) -> Result<(), String> {
         self.ensure_live()?;
         // Hard Iron Guard enforcement in Rust using TODAY'S FROZEN rules BEFORE touching MT5!
@@ -940,6 +1068,15 @@ impl Engine {
             {
                 let mut st = me.state.write();
                 st.busy_trade = false;
+                if auto_be && use_profit {
+                    if let Ok(ref done) = res {
+                        for f in &done.filled {
+                            if f.ticket > 0 && f.tp > 0.0 {
+                                st.auto_be_tickets.insert(f.ticket);
+                            }
+                        }
+                    }
+                }
                 st.last_order = Some(match &res {
                     Ok(done) => outcome(
                         done.filled
@@ -1210,10 +1347,9 @@ pub fn close_notice(job: &CloseJob, wanted: usize, done: &crate::mt5::CloseTrade
 
 #[cfg(test)]
 mod tests {
-    use super::sltp_notice;
-    use super::{close_notice, CloseJob};
-    use crate::mt5::{CloseTradesResult, ClosedOrderResult};
-    use super::HistoryStatus;
+    use super::{auto_be_trigger_price, close_notice, should_fire_auto_be, sltp_notice, CloseJob, Engine, HistoryStatus};
+    use crate::model::{Lots, Price};
+    use crate::mt5::{CloseTradesResult, ClosedOrderResult, Tick};
 
     #[test]
     fn a_failed_refresh_keeps_the_history_shown_but_a_first_failure_says_so() {
@@ -1317,5 +1453,57 @@ mod tests {
             ("Moved TP on 1 of 3 \u{2014} #51000102: Market closed; #51000101: Invalid stops".to_string(), true)
         );
         assert_eq!(sltp_notice(Some(3760.0), tp, &[failed]), ("Could not move SL/TP on #51000101: Invalid stops".to_string(), true));
+    }
+
+    #[test]
+    fn auto_be_trigger_respects_percent_min_move_and_direction() {
+        let cfg = crate::config::AutoBeConfig { default_on: false, trigger_pct: 80.0, min_move: 0.60 };
+        let make_pos = |side: &str, entry: f64, tp: f64, sl: f64| crate::model::AccountTrade {
+            ticket: 42,
+            symbol: "XAUUSD247".into(),
+            side: side.into(),
+            kind: "position".into(),
+            volume: Lots::new(0.05),
+            price: Price::new(entry),
+            sl: Price::new(sl),
+            tp: Price::new(tp),
+            profit: Some(0.0),
+            potential: None,
+            risk: None,
+            swap: 0.0,
+            time_utc: 1_796_000_000,
+            comment: String::new(),
+            magic: 0,
+            source: "aurum".into(),
+            source_name: "Aurum".into(),
+        };
+        let tk = |bid: f64, ask: f64| Tick { symbol: "XAUUSD247".into(), time_utc: 1_796_000_010, time_msc_utc: 1_796_000_010_000, bid, ask };
+
+        // BUY with $1.00 TP -> 80% = $0.80 (>= $0.60 min_move) -> triggers at bid >= 3770.80
+        let buy = make_pos("buy", 3770.0, 3771.0, 3760.0);
+        assert!((auto_be_trigger_price(&buy, &cfg).unwrap() - 3770.80).abs() < 1e-6);
+        assert!(!should_fire_auto_be(&buy, &tk(3770.79, 3770.95), &cfg));
+        assert!(should_fire_auto_be(&buy, &tk(3770.80, 3770.95), &cfg));
+
+        // SELL with $1.00 TP -> triggers at ask <= 3769.20
+        let sell = make_pos("sell", 3770.0, 3769.0, 3780.0);
+        assert!((auto_be_trigger_price(&sell, &cfg).unwrap() - 3769.20).abs() < 1e-6);
+        assert!(!should_fire_auto_be(&sell, &tk(3769.05, 3769.21), &cfg));
+        assert!(should_fire_auto_be(&sell, &tk(3769.05, 3769.20), &cfg));
+
+        // Tiny $0.50 TP (< $0.60 min_move floor) -> refused so small scalps never scratch
+        let tiny = make_pos("buy", 3770.0, 3770.50, 3760.0);
+        assert!(auto_be_trigger_price(&tiny, &cfg).is_err());
+
+        // Already at or past breakeven -> refused
+        let already = make_pos("buy", 3770.0, 3771.0, 3770.05);
+        assert!(auto_be_trigger_price(&already, &cfg).is_err());
+
+        // Toggle arms and disarms cleanly
+        let engine = Engine::demo(crate::demo::snapshot(crate::demo::DemoState::Normal, 1_796_817_600), crate::demo::candle_store(1_796_817_600));
+        assert!(engine.toggle_auto_be(42));
+        assert!(engine.state.read().auto_be_tickets.contains(&42));
+        assert!(!engine.toggle_auto_be(42));
+        assert!(!engine.state.read().auto_be_tickets.contains(&42));
     }
 }
