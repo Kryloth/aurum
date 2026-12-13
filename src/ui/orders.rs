@@ -512,7 +512,6 @@ fn dashed_outline(painter: &Painter, rect: Rect, color: Color32) {
 /// The small icons painted on the row buttons (shapes, never font glyphs).
 #[derive(Clone, Copy)]
 enum Icon {
-    Shield,
     Plus,
 }
 
@@ -543,10 +542,6 @@ fn decorate(painter: &Painter, rect: Rect, label: &str, color: Color32, enabled:
     let s = Stroke::new(1.5_f32, if enabled { color } else { faded(color, 0.45) });
     let v = Vec2::new;
     let lines: [[Vec2; 2]; 2] = match icon {
-        Icon::Shield => {
-            widgets::shield(painter, c, s.color);
-            return;
-        }
         Icon::Plus => [[v(-4.0, 0.0), v(4.0, 0.0)], [v(0.0, -4.0), v(0.0, 4.0)]],
     };
     for [p, q] in lines {
@@ -916,27 +911,6 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
     let close_r = Rect::from_min_size(lr(ax + act_w + 8.0, cy - CLOSE_H / 2.0), Vec2::new(close_w, CLOSE_H));
 
     let be = stop_to_entry(t, f.pl);
-    let auto_w = 44.0_f32;
-    let be_btn_r = Rect::from_min_size(be_r.min, Vec2::new((be_r.width() - auto_w - 4.0).max(60.0), be_r.height()));
-    let auto_r = Rect::from_min_size(Pos2::new(be_btn_r.right() + 4.0, be_r.top()), Vec2::new((be_r.right() - be_btn_r.right() - 4.0).max(40.0), be_r.height()));
-    let be_icon = be_btn_r.width() >= 100.0;
-    // Both stay in place and look disabled when they do not apply; the tooltip says why.
-    // The buttons live in a child of the card, so placing them never moves the list's cursor
-    // (the next card starts ROW_GAP under this one, whatever the buttons' height).
-    let mut inner = centred_child(ui, rect);
-    let resp = put_enabled(&mut inner, be_btn_r, be.is_ok(), outline_button(BREAKEVEN, theme::GOLD, be.is_ok(), false, be_icon).min_size(be_btn_r.size()));
-    decorate(&painter, be_btn_r, BREAKEVEN, theme::GOLD, be.is_ok(), be_icon.then_some(Icon::Shield));
-    let resp = match be {
-        Ok(()) => resp.on_hover_text("Moves the stop just past your entry price (0.05 on the winning side), so this trade can no longer lose."),
-        Err(why) => resp.on_disabled_hover_text(why),
-    };
-    if be.is_ok() && resp.clicked() {
-        if let Err(e) = engine.move_to_breakeven(ticket, t.price, t.side.clone()) {
-            engine.set_notice(e, true);
-        }
-    }
-
-    // Per-trade Auto-BE toggle right next to Breakeven
     let ab_cfg = &snap.config.auto_be;
     let ab_check = if t.symbol != book.symbol {
         Err("Only for chart symbol positions.")
@@ -944,16 +918,99 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
         crate::engine::auto_be_trigger_price(t, ab_cfg)
     };
     let ab_armed = ab_check.is_ok() && snap.auto_be_tickets.contains(&ticket);
-    let ab_color = if ab_armed { theme::GOLD } else { theme::TEXT_SECONDARY };
-    let ab_resp = put_enabled(&mut inner, auto_r, ab_check.is_ok(), outline_button("Auto", ab_color, ab_check.is_ok(), ab_armed, false).min_size(auto_r.size()));
-    decorate(&painter, auto_r, "Auto", ab_color, ab_check.is_ok(), None);
+
+    // Unified Option A split-button: [ Breakeven | Auto ] matching the exact width of Add Stop below.
+    let auto_w = 42.0_f32;
+    let split_x = (be_r.right() - auto_w).max(be_r.left() + 60.0);
+    let left_r = Rect::from_min_max(be_r.min, Pos2::new(split_x, be_r.bottom()));
+    let right_r = Rect::from_min_max(Pos2::new(split_x, be_r.top()), be_r.max);
+
+    // Both halves stay in place inside a child of the card, so placing them never moves the list's cursor.
+    let mut inner = centred_child(ui, rect);
+    let mut be_resp = inner.interact(left_r, ui.id().with(("be_btn", ticket)), if be.is_ok() { Sense::click() } else { Sense::hover() });
+    let mut ab_resp = inner.interact(right_r, ui.id().with(("ab_btn", ticket)), if ab_check.is_ok() { Sense::click() } else { Sense::hover() });
+    if be.is_ok() {
+        be_resp = be_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if ab_check.is_ok() {
+        ab_resp = ab_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+
+    // Half fills clipped to the shared pill's left/right corners.
+    let r_left = CornerRadius { nw: theme::RADIUS_S, sw: theme::RADIUS_S, ne: 0, se: 0 };
+    let r_right = CornerRadius { nw: 0, sw: 0, ne: theme::RADIUS_S, se: theme::RADIUS_S };
+    if be.is_ok() && be_resp.hovered() {
+        painter.rect_filled(left_r, r_left, faded(theme::GOLD, 0.12));
+    }
+    let ab_fill = if ab_armed && ab_resp.hovered() {
+        faded(theme::GOLD, 0.26)
+    } else if ab_armed {
+        faded(theme::GOLD, 0.18)
+    } else if ab_check.is_ok() && ab_resp.hovered() {
+        theme::BG_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    if ab_fill != Color32::TRANSPARENT {
+        painter.rect_filled(right_r, r_right, ab_fill);
+    }
+
+    // Shared outer border + vertical hairline divider.
+    if be.is_ok() || ab_armed {
+        painter.rect_stroke(be_r, CornerRadius::same(theme::RADIUS_S), Stroke::new(1.0_f32, theme::GOLD), StrokeKind::Inside);
+    } else {
+        dashed_outline(&painter, be_r, faded(theme::GOLD, 0.4));
+    }
+    let div_col = if ab_armed || be.is_ok() {
+        faded(theme::GOLD, 0.65)
+    } else if ab_check.is_ok() {
+        theme::BORDER_POPOVER
+    } else {
+        faded(theme::GOLD, 0.28)
+    };
+    painter.vline(split_x, (be_r.top() + 1.0)..=(be_r.bottom() - 1.0), Stroke::new(1.0_f32, div_col));
+
+    // Left half: shield icon (when room allows) + "Breakeven".
+    let be_fg = if be.is_ok() { theme::GOLD } else { faded(theme::GOLD, 0.45) };
+    let be_g = painter.layout_no_wrap(BREAKEVEN.to_string(), small(), be_fg);
+    let show_shield = be_g.size().x + ICON_ROOM + 6.0 <= left_r.width();
+    if show_shield {
+        let total_w = ICON_ROOM + be_g.size().x;
+        let x = left_r.center().x - total_w / 2.0;
+        widgets::shield(&painter, Pos2::new(x + 5.5, left_r.center().y), be_fg);
+        painter.galley(Pos2::new(x + ICON_ROOM, left_r.center().y - be_g.size().y / 2.0), be_g, be_fg);
+    } else {
+        painter.galley(left_r.center() - be_g.size() / 2.0, be_g, be_fg);
+    }
+
+    // Right half: "Auto" toggle cap.
+    let ab_fg = if ab_armed {
+        theme::GOLD
+    } else if ab_check.is_ok() {
+        if ab_resp.hovered() { theme::TEXT } else { theme::TEXT_MUTED }
+    } else {
+        faded(theme::TEXT_MUTED, 0.45)
+    };
+    let ab_font = if ab_armed { theme::font_semibold(theme::FONT_SMALL) } else { small() };
+    text(&painter, right_r.center(), Align2::CENTER_CENTER, "Auto", ab_font, ab_fg);
+
+    let be_resp = match be {
+        Ok(()) => be_resp.on_hover_text("Moves the stop just past your entry price (0.05 on the winning side), so this trade can no longer lose."),
+        Err(why) => be_resp.on_hover_text(why),
+    };
+    if be.is_ok() && be_resp.clicked() {
+        if let Err(e) = engine.move_to_breakeven(ticket, t.price, t.side.clone()) {
+            engine.set_notice(e, true);
+        }
+    }
+
     let ab_resp = match ab_check {
         Ok(trig_px) => ab_resp.on_hover_text(if ab_armed {
-            format!("Auto-BE ON · moves stop to entry at {} ({:.0}% of target, min ${:.2}). Click to turn off.", theme::fmt_level(trig_px), ab_cfg.trigger_pct, ab_cfg.min_move)
+            format!("Auto-BE ON \u{b7} moves stop to entry at {} ({:.0}% of target, min ${:.2}). Click to turn off.", theme::fmt_level(trig_px), ab_cfg.trigger_pct, ab_cfg.min_move)
         } else {
-            format!("Turn Auto-BE on for this trade · moves stop to entry at {} ({:.0}% of target, min ${:.2}).", theme::fmt_level(trig_px), ab_cfg.trigger_pct, ab_cfg.min_move)
+            format!("Turn Auto-BE on for this trade \u{b7} moves stop to entry at {} ({:.0}% of target, min ${:.2}).", theme::fmt_level(trig_px), ab_cfg.trigger_pct, ab_cfg.min_move)
         }),
-        Err(why) => ab_resp.on_disabled_hover_text(why),
+        Err(why) => ab_resp.on_hover_text(why),
     };
     if ab_check.is_ok() && ab_resp.clicked() {
         engine.toggle_auto_be(ticket);

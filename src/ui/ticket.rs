@@ -184,8 +184,8 @@ pub fn band_text(band: Option<&Band>, on: bool, level: Level, buy: bool, count: 
 // ---------------------------------------------------------------------------------------------
 
 /// The ticket's fixed height (the value boxes and quick amounts of Mulla's pick "B", 2026-12-12;
-/// the room came from the account strip moving to the top bar).
-pub const TICKET_H: f32 = 608.0;
+/// the room came from the account strip moving to the top bar, plus the compact Auto-BE toggle).
+pub const TICKET_H: f32 = 642.0;
 /// The note line's fixed room: two lines.
 const NOTE_H: f32 = 32.0;
 const ROW_H: f32 = 30.0;
@@ -216,6 +216,8 @@ const ORDERS_ROW_H: f32 = ROW_H;
 /// its stepper). A band's tile: heading, value box, quick amounts and its line.
 const LOTS_TILE_H: f32 = 6.0 + HEAD_H + widgets::VALUE_BOX_H + CHIPS_H + 36.0 + 3.0 * TILE_GAP;
 const BAND_TILE_H: f32 = 6.0 + HEAD_H + widgets::VALUE_BOX_H + CHIPS_H + 18.0 + 3.0 * TILE_GAP;
+/// The compact Auto-BE toggle tile under Stop loss.
+const AUTOBE_TILE_H: f32 = 28.0;
 
 /// Where the ticket's Go button was drawn (tests click it).
 pub struct TicketOutput {
@@ -248,9 +250,9 @@ pub fn render(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, stat
 }
 
 fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> (egui::Rect, f32) {
-    if !state.auto_be_inited {
+    if state.auto_be_synced_default != Some(snap.config.auto_be.default_on) {
         state.auto_be = snap.config.auto_be.default_on;
-        state.auto_be_inited = true;
+        state.auto_be_synced_default = Some(snap.config.auto_be.default_on);
     }
     let card_bottom = ui.max_rect().bottom();
     let mut overflow = f32::MIN;
@@ -353,9 +355,15 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
         // Take profit and stop loss, each in a tile with its colour edge and its switch inside.
         for level in [Level::Target, Level::Stop] {
             let edge = if state.band_on(level) { band_color(level) } else { theme::BORDER_POPOVER };
-            let ((), over) = edged_tile(ui, BAND_TILE_H, edge, |ui| band_row(ui, snap, state, level, plan.as_ref()));
+            let ((), over) = edged_tile(ui, BAND_TILE_H, edge, |ui| band_row(ui, state, level, plan.as_ref()));
             overflow = overflow.max(over);
         }
+
+        // Per-trade Auto-BE toggle tile (armed when Take profit is on and switched on).
+        let ab_active = state.use_tp && state.auto_be;
+        let ab_edge = if ab_active { theme::GOLD } else { theme::BORDER_POPOVER };
+        let ((), over) = edged_tile(ui, AUTOBE_TILE_H, ab_edge, |ui| auto_be_row(ui, snap, state, plan.as_ref()));
+        overflow = overflow.max(over);
 
         // The basis line (D3.6).
         let basis = plan.map_or_else(
@@ -438,43 +446,55 @@ pub fn band_color(level: Level) -> Color32 {
     }
 }
 
-fn band_row(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, level: Level, plan: Option<&TicketPlan>) {
+fn auto_be_row(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, plan: Option<&TicketPlan>) {
+    let ab_cfg = &snap.config.auto_be;
+    let tp_on = state.use_tp;
+    let active = tp_on && state.auto_be;
+    let subtitle = if !tp_on {
+        "Needs Take profit".to_string()
+    } else if let Some((entry, dist)) = plan.and_then(|p| p.target.map(|b| (p.entry.get(), b.distance))) {
+        let move_needed = (dist * (ab_cfg.trigger_pct / 100.0)).max(ab_cfg.min_move);
+        if move_needed >= dist {
+            format!("Target < ${:.2} min", ab_cfg.min_move)
+        } else if active {
+            let trig = if state.side_buy { entry + move_needed } else { entry - move_needed };
+            format!("At {} ({:.0}%)", theme::fmt_level(trig), ab_cfg.trigger_pct)
+        } else {
+            format!("{:.0}% of target \u{b7} min ${:.2}", ab_cfg.trigger_pct, ab_cfg.min_move)
+        }
+    } else {
+        format!("{:.0}% of target \u{b7} min ${:.2}", ab_cfg.trigger_pct, ab_cfg.min_move)
+    };
+    let tip = format!(
+        "Per-trade Auto-BE: moves stop to entry once price reaches {:.0}% of target and at least ${:.2} gold move. Configure defaults in Guard.",
+        ab_cfg.trigger_pct, ab_cfg.min_move
+    );
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(Vec2::new(w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add_enabled_ui(tp_on, |ui| {
+            widgets::switch(ui, &mut state.auto_be).on_hover_text(&tip);
+        });
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let title_col = if active { theme::GOLD } else if tp_on { theme::TEXT_SECONDARY } else { theme::TEXT_MUTED };
+            let sub_col = if active { theme::TEXT_SECONDARY } else { theme::TEXT_MUTED };
+            ui.label(RichText::new("Auto-BE").size(theme::FONT_SMALL + 1.0).color(title_col)).on_hover_text(&tip);
+            ui.add_space(4.0);
+            ui.label(RichText::new(subtitle).font(theme::font_numbers(theme::FONT_SMALL)).color(sub_col)).on_hover_text(&tip);
+        });
+    });
+}
+
+fn band_row(ui: &mut egui::Ui, state: &mut CockpitState, level: Level, plan: Option<&TicketPlan>) {
     let (name, tip, chips) = match level {
         Level::Target => ("Take profit", "Turn the target on or off.", &TP_CHIPS),
         Level::Stop => ("Stop loss", "Turn the stop on. It starts at the profit amount.", &SL_CHIPS),
     };
     let on = state.band_on(level);
     let color = if on { band_color(level) } else { theme::TEXT_SECONDARY };
-    // Heading: the band's name, optional per-trade Auto-BE toggle (for Take profit), and its switch at the right.
+    // Heading: the band's name, and its switch at the right.
     let mut switched = on;
-    let ab_cfg = &snap.config.auto_be;
     tile_head(ui, name, color, |ui| {
         widgets::switch(ui, &mut switched).on_hover_text(tip);
-        if level == Level::Target {
-            ui.add_space(6.0);
-            let active = on && state.auto_be;
-            ui.scope(|ui| {
-                ui.spacing_mut().button_padding = Vec2::new(6.0, 1.0);
-                let btn = egui::Button::new(
-                    RichText::new("Auto-BE")
-                        .size(theme::FONT_SMALL - 1.0)
-                        .color(if active { theme::GOLD } else { theme::TEXT_MUTED }),
-                )
-                .fill(if active { theme::GOLD.gamma_multiply(0.16) } else { Color32::TRANSPARENT })
-                .stroke(Stroke::new(1.0_f32, if active { theme::GOLD } else { theme::BORDER_POPOVER }))
-                .corner_radius(CornerRadius::same(theme::RADIUS_S))
-                .min_size(Vec2::new(48.0, 16.0));
-                let ab_tip = format!(
-                    "Per-trade Auto-BE ({}): moves stop to entry once price reaches {:.0}% of target and at least ${:.2} in profit.",
-                    if active { "ON" } else { "OFF" },
-                    ab_cfg.trigger_pct,
-                    ab_cfg.min_move
-                );
-                if ui.add_enabled(on, btn).on_hover_text(ab_tip).clicked() {
-                    state.auto_be = !state.auto_be;
-                }
-            });
-        }
         false
     });
     if switched != on {
