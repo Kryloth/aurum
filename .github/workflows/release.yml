@@ -1,0 +1,81 @@
+name: Release Aurum (Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Windows x64 & Publish Release
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $env:INPUT_TAG.Trim()
+          } else {
+            $env:REF_NAME
+          }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag '$tag' — expected semver like v1.0.0"
+          }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run full test suite
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package release artifacts
+        shell: pwsh
+        run: |
+          $tag = $env:RELEASE_TAG
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\Aurum.exe dist\Aurum.exe
+          Compress-Archive -Path dist\Aurum.exe -DestinationPath "dist\Aurum-$tag-windows-x64.zip" -Force
+
+          $exeHash = (Get-FileHash dist\Aurum.exe -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash "dist\Aurum-$tag-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$exeHash  Aurum.exe"
+            "$zipHash  Aurum-$tag-windows-x64.zip"
+          ) | Set-Content -Path dist\SHA256SUMS.txt -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Aurum ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: |
+            dist/Aurum.exe
+            dist/Aurum-${{ env.RELEASE_TAG }}-windows-x64.zip
+            dist/SHA256SUMS.txt
