@@ -7,3 +7,4 @@ data/*.db-*
 .claude/
 backend/.venv/
 **/__pycache__/
+/TRADING_PLAYBOOK.md
