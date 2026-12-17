@@ -118,25 +118,35 @@ impl DisciplineConfig {
     }
 }
 
-/// Optional per-trade Auto-Breakeven settings: moves stop to entry once price reaches `trigger_pct`%
-/// of the take-profit distance AND at least `min_move` gold dollars in profit.
+/// Optional per-trade Auto-Breakeven & Hillclimb Trail settings:
+/// 1. Moves stop to entry once price reaches `trigger_pct`% of TP distance AND at least `min_move` gold dollars.
+/// 2. When `trail_enabled`, continues ratcheting stop forward `trail_distance` behind live price in `trail_step` increments.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutoBeConfig {
     /// Whether the ticket's per-trade Auto-BE toggle starts on for new orders (false = opt-in).
     pub default_on: bool,
-    /// Percentage of the TP distance that triggers Auto-BE (default 80%).
+    /// Percentage of the TP distance that triggers Auto-BE (default 25%).
     pub trigger_pct: f64,
-    /// Minimum favourable gold price move ($) before Auto-BE can fire (default $0.60).
+    /// Minimum favourable gold price move ($) before Auto-BE can fire (default $1.50).
     pub min_move: f64,
+    /// Keep ratcheting SL forward behind price after BE locks (Hillclimb trail).
+    pub trail_enabled: bool,
+    /// Trailing cushion behind live price in gold dollars (default $1.50).
+    pub trail_distance: f64,
+    /// Minimum SL improvement ($) before sending a trail modify to MT5 (default $0.25).
+    pub trail_step: f64,
 }
 
 impl Default for AutoBeConfig {
     fn default() -> Self {
         Self {
             default_on: false,
-            trigger_pct: 80.0,
-            min_move: 0.60,
+            trigger_pct: 25.0,
+            min_move: 1.50,
+            trail_enabled: true,
+            trail_distance: 1.50,
+            trail_step: 0.25,
         }
     }
 }
@@ -151,14 +161,25 @@ impl AutoBeConfig {
         Self {
             default_on: self.default_on,
             trigger_pct: if self.trigger_pct.is_finite() {
-                self.trigger_pct.clamp(35.0, 95.0)
+                self.trigger_pct.clamp(10.0, 95.0)
             } else {
                 def.trigger_pct
             },
             min_move: if self.min_move.is_finite() && self.min_move >= 0.0 {
-                self.min_move.clamp(0.0, 10.0)
+                self.min_move.clamp(0.0, 20.0)
             } else {
                 def.min_move
+            },
+            trail_enabled: self.trail_enabled,
+            trail_distance: if self.trail_distance.is_finite() && self.trail_distance > 0.0 {
+                self.trail_distance.clamp(0.25, 25.0)
+            } else {
+                def.trail_distance
+            },
+            trail_step: if self.trail_step.is_finite() && self.trail_step > 0.0 {
+                self.trail_step.clamp(0.05, 5.0)
+            } else {
+                def.trail_step
             },
         }
     }

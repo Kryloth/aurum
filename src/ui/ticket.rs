@@ -478,8 +478,13 @@ fn auto_be_row(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState,
     } else {
         format!("{:.0}% of target \u{b7} min ${:.2}", ab_cfg.trigger_pct, ab_cfg.min_move)
     };
+    let trail_note = if ab_cfg.trail_enabled {
+        format!(" Then Hillclimb trails ${:.2} behind price (step ${:.2}).", ab_cfg.trail_distance, ab_cfg.trail_step)
+    } else {
+        String::new()
+    };
     let tip = format!(
-        "Per-trade Auto-BE: moves stop to entry once price reaches {:.0}% of target and at least ${:.2} gold move. Configure defaults in Guard.",
+        "Per-trade Auto-BE: moves stop to entry once price reaches {:.0}% of target and at least ${:.2} gold move.{trail_note} Configure in Guard.",
         ab_cfg.trigger_pct, ab_cfg.min_move
     );
     let w = ui.available_width();
@@ -863,7 +868,7 @@ mod tests {
     fn auto_be_eligibility_matches_engine_minimum_headroom() {
         use crate::config::AutoBeConfig;
         use crate::model::{Dollars, Price};
-        let cfg = AutoBeConfig { default_on: true, trigger_pct: 40.0, min_move: 0.50 };
+        let cfg = AutoBeConfig { default_on: true, trigger_pct: 40.0, min_move: 0.50, ..AutoBeConfig::default() };
         let plan_with_dist = |dist: f64| TicketPlan {
             entry: Price::new(3700.0),
             target: Some(Band { price: Price::new(3700.0 + dist), distance: dist, amount: Dollars::new(dist * 5.0) }),

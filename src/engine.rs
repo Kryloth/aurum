@@ -131,8 +131,10 @@ pub struct Engine {
     /// Wakes the candle sync loop immediately on bootstrap completion, TF switch, or symbol switch.
     sync_wake: Arc<tokio::sync::Notify>,
     warned_3m_tickets: parking_lot::Mutex<HashSet<i64>>,
-    /// Tickets whose Auto-BE stop move is currently in flight (prevents duplicate RPCs across 80ms ticks).
+    /// Tickets whose Auto-BE / Hillclimb stop move is currently in flight (prevents duplicate RPCs across 80ms ticks).
     auto_be_in_flight: parking_lot::Mutex<HashSet<i64>>,
+    /// Per-ticket retry backoff after a transient modify_sltp failure (prevents 80ms error spam).
+    auto_be_retry_after: parking_lot::Mutex<HashMap<i64, std::time::Instant>>,
     /// The spreads seen since Aurum started, and the tick time last counted.
     spreads: parking_lot::Mutex<(SpreadTracker, i64)>,
     prev_open_tickets: parking_lot::Mutex<HashMap<i64, f64>>,
@@ -141,7 +143,18 @@ pub struct Engine {
     demo: bool,
 }
 
-/// Computes the exact gold price that will trigger Auto-BE for `pos`, or explains why it cannot arm.
+/// True when `pos`'s current broker SL is already at or past entry on the winning side.
+pub fn is_at_or_past_be(pos: &crate::model::AccountTrade) -> bool {
+    let buy = !pos.side.starts_with("sell");
+    if buy {
+        pos.sl >= pos.price
+    } else {
+        pos.sl > Price::ZERO && pos.sl <= pos.price
+    }
+}
+
+/// Computes the next gold price that will trigger Auto-BE (or the next Hillclimb trail ratchet once
+/// BE is already locked), or explains why Auto-BE cannot arm on `pos`.
 pub fn auto_be_trigger_price(pos: &crate::model::AccountTrade, cfg: &crate::config::AutoBeConfig) -> Result<f64, &'static str> {
     if !pos.kind.is_empty() && pos.kind != "position" {
         return Err("Only for open positions.");
@@ -150,14 +163,6 @@ pub fn auto_be_trigger_price(pos: &crate::model::AccountTrade, cfg: &crate::conf
         return Err("Set a take profit to use Auto-BE.");
     }
     let buy = !pos.side.starts_with("sell");
-    let already_protected = if buy {
-        pos.sl >= pos.price
-    } else {
-        pos.sl > Price::ZERO && pos.sl <= pos.price
-    };
-    if already_protected {
-        return Err("Stop is already at or past entry.");
-    }
     let tp_dist = if buy {
         pos.tp.get() - pos.price.get()
     } else {
@@ -167,6 +172,31 @@ pub fn auto_be_trigger_price(pos: &crate::model::AccountTrade, cfg: &crate::conf
         return Err("Take profit is too close to entry.");
     }
     let clean = cfg.sanitized();
+    if is_at_or_past_be(pos) {
+        if !clean.trail_enabled {
+            return Err("Stop is already at or past entry.");
+        }
+        // Hillclimb stays armable while another trail step can still fit before TP.
+        let next_sl = if buy {
+            pos.sl.get() + clean.trail_step
+        } else {
+            pos.sl.get() - clean.trail_step
+        };
+        let can_climb = if buy {
+            next_sl < pos.tp.get() - 0.02
+        } else {
+            next_sl > pos.tp.get() + 0.02
+        };
+        if !can_climb {
+            return Err("Stop is already near target.");
+        }
+        let next_trig = if buy {
+            next_sl + clean.trail_distance
+        } else {
+            next_sl - clean.trail_distance
+        };
+        return Ok(next_trig);
+    }
     let trig_dist = (tp_dist * (clean.trigger_pct / 100.0)).max(clean.min_move);
     if trig_dist >= tp_dist - 0.02 {
         return Err("Target is smaller than the Auto-BE minimum move.");
@@ -178,19 +208,109 @@ pub fn auto_be_trigger_price(pos: &crate::model::AccountTrade, cfg: &crate::conf
     })
 }
 
-/// True when the live quote has reached or passed `pos`'s Auto-BE trigger level.
-pub fn should_fire_auto_be(pos: &crate::model::AccountTrade, tick: &Tick, cfg: &crate::config::AutoBeConfig) -> bool {
+/// Computes the next snapped stop-loss price to send for an armed Auto-BE / Hillclimb position on
+/// `tick`. Returns `Some((new_sl, is_trail_step, keep_armed))` when a move should fire now.
+pub fn next_auto_be_stop(
+    pos: &crate::model::AccountTrade,
+    tick: &Tick,
+    cfg: &crate::config::AutoBeConfig,
+    tick_size: f64,
+) -> Option<(f64, bool, bool)> {
     if pos.symbol != tick.symbol {
-        return false;
+        return None;
     }
-    let Ok(trigger_px) = auto_be_trigger_price(pos, cfg) else {
-        return false;
-    };
-    if pos.side.starts_with("sell") {
-        tick.ask <= trigger_px
+    if !pos.kind.is_empty() && pos.kind != "position" {
+        return None;
+    }
+    if pos.tp <= Price::ZERO {
+        return None;
+    }
+    let clean = cfg.sanitized();
+    let buy = !pos.side.starts_with("sell");
+    let tp_dist = if buy {
+        pos.tp.get() - pos.price.get()
     } else {
-        tick.bid >= trigger_px
+        pos.price.get() - pos.tp.get()
+    };
+    if tp_dist <= 0.05 {
+        return None;
     }
+    let live_px = if buy { tick.bid } else { tick.ask };
+    let tick_sz = if tick_size.is_finite() && tick_size > 0.0 { tick_size } else { 0.001 };
+    let snap = |p: f64| crate::order_math::snap_to_tick(Price::new(p), tick_sz).get();
+    let offset = 0.05_f64.max(tick_sz);
+    let be_sl = snap(if buy { pos.price.get() + offset } else { pos.price.get() - offset });
+
+    if !is_at_or_past_be(pos) {
+        let trig_dist = (tp_dist * (clean.trigger_pct / 100.0)).max(clean.min_move);
+        if trig_dist >= tp_dist - 0.02 {
+            return None;
+        }
+        let triggered = if buy {
+            live_px >= pos.price.get() + trig_dist - 1e-9
+        } else {
+            live_px <= pos.price.get() - trig_dist + 1e-9
+        };
+        if !triggered {
+            return None;
+        }
+        // If Hillclimb is on and price already surged past entry + trail_distance, lock straight to the trail level.
+        let mut target = be_sl;
+        let mut is_trail = false;
+        if clean.trail_enabled {
+            let trail_sl = snap(if buy { live_px - clean.trail_distance } else { live_px + clean.trail_distance });
+            let trail_better = if buy {
+                trail_sl > be_sl + 1e-9 && trail_sl < pos.tp.get() - 0.02
+            } else {
+                trail_sl < be_sl - 1e-9 && trail_sl > pos.tp.get() + 0.02
+            };
+            if trail_better {
+                target = trail_sl;
+                is_trail = true;
+            }
+        }
+        let safe_from_live = if buy { target <= live_px - 0.05 + 1e-9 } else { target >= live_px + 0.05 - 1e-9 };
+        if !safe_from_live {
+            return None;
+        }
+        let keep_armed = clean.trail_enabled && if buy {
+            target + clean.trail_step < pos.tp.get() - 0.02
+        } else {
+            target - clean.trail_step > pos.tp.get() + 0.02
+        };
+        return Some((target, is_trail, keep_armed));
+    }
+
+    // Stage 2: Hillclimb trail — SL is already at/past entry; only ratchet forward in `trail_step` increments.
+    if !clean.trail_enabled {
+        return None;
+    }
+    let desired = snap(if buy { live_px - clean.trail_distance } else { live_px + clean.trail_distance });
+    let cur_sl = pos.sl.get();
+    let improved = if buy {
+        desired >= cur_sl + clean.trail_step - 1e-9
+            && desired < pos.tp.get() - 0.02
+            && desired <= live_px - 0.05 + 1e-9
+    } else {
+        desired <= cur_sl - clean.trail_step + 1e-9
+            && desired > pos.tp.get() + 0.02
+            && desired >= live_px + 0.05 - 1e-9
+    };
+    if !improved {
+        return None;
+    }
+    let keep_armed = if buy {
+        desired + clean.trail_step < pos.tp.get() - 0.02
+    } else {
+        desired - clean.trail_step > pos.tp.get() + 0.02
+    };
+    Some((desired, true, keep_armed))
+}
+
+/// True when the live quote has reached or passed `pos`'s next Auto-BE / Hillclimb trigger level.
+#[cfg(test)]
+pub fn should_fire_auto_be(pos: &crate::model::AccountTrade, tick: &Tick, cfg: &crate::config::AutoBeConfig) -> bool {
+    next_auto_be_stop(pos, tick, cfg, 0.001).is_some()
 }
 
 impl Engine {
@@ -289,6 +409,7 @@ impl Engine {
             sync_wake: Arc::new(tokio::sync::Notify::new()),
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
             auto_be_in_flight: parking_lot::Mutex::new(HashSet::new()),
+            auto_be_retry_after: parking_lot::Mutex::new(HashMap::new()),
             spreads: parking_lot::Mutex::new((SpreadTracker::default(), 0)),
             prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
             prev_guard_locked: parking_lot::Mutex::new(false),
@@ -318,6 +439,7 @@ impl Engine {
             sync_wake: Arc::new(tokio::sync::Notify::new()),
             warned_3m_tickets: parking_lot::Mutex::new(HashSet::new()),
             auto_be_in_flight: parking_lot::Mutex::new(HashSet::new()),
+            auto_be_retry_after: parking_lot::Mutex::new(HashMap::new()),
             spreads: parking_lot::Mutex::new((SpreadTracker::default(), 0)),
             prev_open_tickets: parking_lot::Mutex::new(HashMap::new()),
             prev_guard_locked: parking_lot::Mutex::new(false),
@@ -631,6 +753,7 @@ impl Engine {
             let open_ids: HashSet<i64> = desk.positions.iter().map(|p| p.ticket).collect();
             warned.retain(|t| open_ids.contains(t));
             self.auto_be_in_flight.lock().retain(|t| open_ids.contains(t));
+            self.auto_be_retry_after.lock().retain(|t, _| open_ids.contains(t));
             if !closed_ids.is_empty() {
                 self.state.write().auto_be_tickets.retain(|t| !closed_ids.contains(t));
             }
@@ -995,57 +1118,68 @@ impl Engine {
         if self.demo {
             return;
         }
-        let to_fire: Vec<(i64, Price, String)> = {
-            let mut st = self.state.write();
+        let now_inst = std::time::Instant::now();
+        let to_fire: Vec<(i64, String, f64, bool, bool)> = {
+            let st = self.state.read();
             if st.auto_be_tickets.is_empty() {
                 return;
             }
+            let tick_size = st
+                .desk
+                .as_ref()
+                .and_then(|d| d.spec.as_ref())
+                .map(|s| s.tick_size)
+                .filter(|t| t.is_finite() && *t > 0.0)
+                .unwrap_or(0.001);
             let cfg = st.config.auto_be.clone();
             let mut inflight = self.auto_be_in_flight.lock();
+            let retry_map = self.auto_be_retry_after.lock();
             let mut hits = Vec::new();
             if let Some(ref desk) = st.desk {
                 for pos in &desk.positions {
                     if !st.auto_be_tickets.contains(&pos.ticket) || inflight.contains(&pos.ticket) {
                         continue;
                     }
-                    if should_fire_auto_be(pos, tick, &cfg) {
+                    if retry_map.get(&pos.ticket).is_some_and(|until| now_inst < *until) {
+                        continue;
+                    }
+                    if let Some((new_sl, is_trail, keep_armed)) = next_auto_be_stop(pos, tick, &cfg, tick_size) {
                         inflight.insert(pos.ticket);
-                        hits.push((pos.ticket, pos.price, pos.side.clone()));
+                        hits.push((pos.ticket, pos.side.clone(), new_sl, is_trail, keep_armed));
                     }
                 }
             }
-            for (tkt, _, _) in &hits {
-                st.auto_be_tickets.remove(tkt);
-            }
             hits
         };
-        let tick_size = self
-            .state
-            .read()
-            .desk
-            .as_ref()
-            .and_then(|d| d.spec.as_ref())
-            .map(|s| s.tick_size)
-            .filter(|t| t.is_finite() && *t > 0.0)
-            .unwrap_or(0.001);
-        for (ticket, entry, side) in to_fire {
+        for (ticket, side, new_sl, is_trail, keep_armed) in to_fire {
             let bridge = self.bridge.clone();
-            let offset = 0.05_f64.max(tick_size);
-            let raw_sl = if side.starts_with("sell") {
-                entry.get() - offset
-            } else {
-                entry.get() + offset
-            };
-            let be_sl = crate::order_math::snap_to_tick(crate::model::Price::new(raw_sl), tick_size).get();
-            match bridge.modify_sltp(ticket, Some(be_sl), None) {
+            match bridge.modify_sltp(ticket, Some(new_sl), None) {
                 Ok(_) => {
                     self.auto_be_in_flight.lock().remove(&ticket);
-                    self.set_notice(format!("Auto-BE locked #{ticket} stop at breakeven ({be_sl:.3})."), false);
+                    self.auto_be_retry_after.lock().remove(&ticket);
+                    {
+                        let mut st = self.state.write();
+                        if !keep_armed {
+                            st.auto_be_tickets.remove(&ticket);
+                        }
+                        // Optimistically update the cached SL so the next 80ms tick sees it before the 320ms desk poll.
+                        if let Some(ref mut desk) = st.desk {
+                            if let Some(pos) = desk.positions.iter_mut().find(|p| p.ticket == ticket) {
+                                pos.sl = Price::new(new_sl);
+                            }
+                        }
+                    }
+                    let msg = if is_trail {
+                        let dir = if side.starts_with("sell") { "lowered" } else { "raised" };
+                        format!("Hillclimb {dir} #{ticket} stop to {new_sl:.3}.")
+                    } else {
+                        format!("Auto-BE locked #{ticket} stop at breakeven ({new_sl:.3}).")
+                    };
+                    self.set_notice(msg, false);
                 }
                 Err(e) => {
-                    // Clear in-flight and restore arming so a transient requote doesn't silently disarm Auto-BE.
                     self.auto_be_in_flight.lock().remove(&ticket);
-                    self.state.write().auto_be_tickets.insert(ticket);
+                    self.auto_be_retry_after.lock().insert(ticket, std::time::Instant::now() + std::time::Duration::from_secs(2));
                     self.set_notice(format!("Auto-BE retry pending on #{ticket}: {e}"), true);
                 }
             }
@@ -1442,7 +1576,7 @@ pub fn close_notice(job: &CloseJob, wanted: usize, done: &crate::mt5::CloseTrade
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_be_trigger_price, close_notice, should_fire_auto_be, sltp_notice, CloseJob, Engine, HistoryStatus};
+    use super::{auto_be_trigger_price, close_notice, next_auto_be_stop, should_fire_auto_be, sltp_notice, CloseJob, Engine, HistoryStatus};
     use crate::model::{Lots, Price};
     use crate::mt5::{CloseTradesResult, ClosedOrderResult, Tick};
 
@@ -1552,7 +1686,7 @@ mod tests {
 
     #[test]
     fn auto_be_trigger_respects_percent_min_move_and_direction() {
-        let cfg = crate::config::AutoBeConfig { default_on: false, trigger_pct: 80.0, min_move: 0.60 };
+        let cfg = crate::config::AutoBeConfig { default_on: false, trigger_pct: 80.0, min_move: 0.60, trail_enabled: false, trail_distance: 1.50, trail_step: 0.25 };
         let make_pos = |side: &str, entry: f64, tp: f64, sl: f64| crate::model::AccountTrade {
             ticket: 42,
             symbol: "XAUUSD247".into(),
@@ -1590,9 +1724,42 @@ mod tests {
         let tiny = make_pos("buy", 3770.0, 3770.50, 3760.0);
         assert!(auto_be_trigger_price(&tiny, &cfg).is_err());
 
-        // Already at or past breakeven -> refused
+        // Already at or past breakeven with trail off -> refused
         let already = make_pos("buy", 3770.0, 3771.0, 3770.05);
         assert!(auto_be_trigger_price(&already, &cfg).is_err());
+
+        // Default Hillclimb config (25% BE, min $1.50, trail $1.50, step $0.25) on a $9 runner (3677 -> 3686):
+        let hc = crate::config::AutoBeConfig::default();
+        let mut runner = make_pos("buy", 3677.0, 3686.0, 3670.0);
+        // 25% of $9 = $2.25 (>= $1.50) -> triggers at 3679.25
+        assert!((auto_be_trigger_price(&runner, &hc).unwrap() - 3679.25).abs() < 1e-6);
+        assert!(next_auto_be_stop(&runner, &tk(3679.20, 3679.40), &hc, 0.001).is_none());
+        // At 3679.25, live - $1.50 = 3677.75 (> BE 3677.05) -> jumps straight to 3677.75 and stays armed
+        let (sl1, is_trail1, keep1) = next_auto_be_stop(&runner, &tk(3679.25, 3679.45), &hc, 0.001).unwrap();
+        assert!((sl1 - 3677.75).abs() < 1e-6 && is_trail1 && keep1);
+        runner.sl = Price::new(sl1);
+        // Small tick +$0.10 (< $0.25 step) -> does NOT spam modify
+        assert!(next_auto_be_stop(&runner, &tk(3679.35, 3679.55), &hc, 0.001).is_none());
+        // Pullback -> NEVER moves SL backward
+        assert!(next_auto_be_stop(&runner, &tk(3678.50, 3678.70), &hc, 0.001).is_none());
+        // Surge to 3682.35 -> ratchets SL up to 3680.85 (+$3.85 locked!)
+        let (sl2, is_trail2, keep2) = next_auto_be_stop(&runner, &tk(3682.35, 3682.55), &hc, 0.001).unwrap();
+        assert!((sl2 - 3680.85).abs() < 1e-6 && is_trail2 && keep2);
+        // Medium $3.00 TP (3677 -> 3680): 25% = $0.75 < min $1.50 -> fires at +$1.50 (3678.50) -> locks BE 3677.05
+        let med = make_pos("buy", 3677.0, 3680.0, 3670.0);
+        let (sl_m, is_trail_m, keep_m) = next_auto_be_stop(&med, &tk(3678.50, 3678.70), &hc, 0.001).unwrap();
+        assert!((sl_m - 3677.05).abs() < 1e-6 && !is_trail_m && keep_m);
+        // Small $1.00 scalp (< $1.50 min_move) -> Auto-BE stays out of the way
+        let scalp = make_pos("buy", 3677.0, 3678.0, 3670.0);
+        assert!(auto_be_trigger_price(&scalp, &hc).is_err());
+
+        // SELL Hillclimb mirrors BUY cleanly
+        let mut s_run = make_pos("sell", 3686.0, 3677.0, 3693.0);
+        let (ssl1, _, skeep1) = next_auto_be_stop(&s_run, &tk(3683.55, 3683.75), &hc, 0.001).unwrap();
+        assert!((ssl1 - 3685.25).abs() < 1e-6 && skeep1);
+        s_run.sl = Price::new(ssl1);
+        let (ssl2, _, _) = next_auto_be_stop(&s_run, &tk(3680.45, 3680.65), &hc, 0.001).unwrap();
+        assert!((ssl2 - 3682.15).abs() < 1e-6);
 
         // Toggle arms and disarms cleanly
         let engine = Engine::demo(crate::demo::snapshot(crate::demo::DemoState::Normal, 1_796_817_600), crate::demo::candle_store(1_796_817_600));

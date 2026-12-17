@@ -20,9 +20,9 @@ pub const STATUS_H: f32 = 96.0;
 /// rules in force moved to the Active Rules card).
 pub const CURVE_H: f32 = 264.0;
 /// A tile of the Active Rules card, and the card: its title, two headings, seven rows of today's
-/// rules and three of the live ones, the pending line and the padding.
+/// rules and four of the live ones, the pending line and the padding.
 const RULE_TILE_H: f32 = 42.0;
-pub const ACTIVE_H: f32 = 22.0 + 2.0 * 22.0 + 10.0 * (RULE_TILE_H + 4.0) + 20.0 + 16.0;
+pub const ACTIVE_H: f32 = 22.0 + 2.0 * 22.0 + 11.0 * (RULE_TILE_H + 4.0) + 20.0 + 16.0;
 /// The lock button alone.
 pub const ACTIONS_H: f32 = 40.0;
 /// A rule's row, a group's header, and the card's fixed parts (title, padding, Save).
@@ -181,6 +181,15 @@ pub fn active_rules(frozen: &DisciplineConfig, live: &DisciplineConfig, auto_be:
         t("Spread warning above", format!("${:.2}", l.max_spread_warn), n),
         t("Auto-BE default", on(auto_be.default_on), theme::GOLD),
         t("Auto-BE trigger", format!("{:.0}% \u{b7} min ${:.2}", auto_be.trigger_pct, auto_be.min_move), theme::GOLD),
+        t(
+            "Hillclimb trail",
+            if auto_be.trail_enabled {
+                format!("${:.2} (step ${:.2})", auto_be.trail_distance, auto_be.trail_step)
+            } else {
+                "Off".into()
+            },
+            theme::GOLD,
+        ),
     ];
     (frozen_tiles, live_tiles)
 }
@@ -348,7 +357,7 @@ pub struct Rule {
 
 /// Every rule, in the card's order. `next_day` must match the engine's frozen limits
 /// (`DisciplineConfig::daily_limits_differ`); a test checks each one.
-pub const RULES: [Rule; 20] = [
+pub const RULES: [Rule; 23] = [
     Rule { label: "Daily profit target ($)", next_day: true, draw: |ui, c| { ui.add(drag_typed(&mut c.discipline.daily_profit_target, Dollars::get, Dollars::new).speed(5.0).range(1.0..=50000.0)); }, bump: |c| c.discipline.daily_profit_target = Dollars::new(c.discipline.daily_profit_target.get() + 1.0) },
     Rule { label: "Hard daily ceiling ($)", next_day: true, draw: |ui, c| { ui.add(drag_typed(&mut c.discipline.daily_profit_ceiling, Dollars::get, Dollars::new).speed(10.0).range(1.0..=50000.0)); }, bump: |c| c.discipline.daily_profit_ceiling = Dollars::new(c.discipline.daily_profit_ceiling.get() + 1.0) },
     Rule { label: "Peak lock arms at (+$)", next_day: true, draw: |ui, c| { ui.add(drag_typed(&mut c.discipline.peak_lock_arm_at, Dollars::get, Dollars::new).speed(5.0).range(1.0..=10000.0)); }, bump: |c| c.discipline.peak_lock_arm_at = Dollars::new(c.discipline.peak_lock_arm_at.get() + 1.0) },
@@ -369,9 +378,12 @@ pub const RULES: [Rule; 20] = [
     Rule { label: "Warn on entries against the 15m trend", next_day: false, draw: |ui, c| { ui.checkbox(&mut c.discipline.warn_counter_trend, ""); }, bump: |c| c.discipline.warn_counter_trend = !c.discipline.warn_counter_trend },
     Rule { label: "Emergency stop, +SL ($)", next_day: false, draw: |ui, c| { ui.add(drag_typed(&mut c.discipline.default_emergency_sl, Dollars::get, Dollars::new).speed(1.0).range(1.0..=f64::MAX)).on_hover_text("The stop +SL sets on a position without one, in dollars from its entry."); }, bump: |c| c.discipline.default_emergency_sl = Dollars::new(c.discipline.default_emergency_sl.get() + 1.0) },
     Rule { label: "Spread warning above ($)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.discipline.max_spread_warn).speed(0.01).range(0.01..=f64::MAX).fixed_decimals(2)).on_hover_text("The setup radar warns when the spread is wider than this."); }, bump: |c| c.discipline.max_spread_warn += 0.01 },
-    Rule { label: "Auto-BE on new orders", next_day: false, draw: |ui, c| { ui.checkbox(&mut c.auto_be.default_on, "").on_hover_text("Default new orders to Auto-BE on (still toggleable per trade in New order and Orders)."); }, bump: |c| c.auto_be.default_on = !c.auto_be.default_on },
-    Rule { label: "Auto-BE trigger (% of TP)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.auto_be.trigger_pct).speed(1.0).range(35.0..=95.0).fixed_decimals(0).suffix("%")).on_hover_text("Moves the stop to entry once price reaches this % of the take-profit distance."); }, bump: |c| c.auto_be.trigger_pct += 1.0 },
-    Rule { label: "Auto-BE min gold move ($)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.auto_be.min_move).speed(0.05).range(0.0..=10.0).fixed_decimals(2)).on_hover_text("Minimum favourable gold price move ($) before Auto-BE can fire."); }, bump: |c| c.auto_be.min_move += 0.1 },
+    Rule { label: "Auto-BE on new orders", next_day: false, draw: |ui, c| { ui.checkbox(&mut c.auto_be.default_on, "").on_hover_text("Default new orders to Auto-BE / Hillclimb on (still toggleable per trade in New order and Orders)."); }, bump: |c| c.auto_be.default_on = !c.auto_be.default_on },
+    Rule { label: "Auto-BE trigger (% of TP)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.auto_be.trigger_pct).speed(1.0).range(10.0..=95.0).fixed_decimals(0).suffix("%")).on_hover_text("Moves the stop to entry once price reaches this % of the take-profit distance."); }, bump: |c| c.auto_be.trigger_pct += 1.0 },
+    Rule { label: "Auto-BE min gold move ($)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.auto_be.min_move).speed(0.05).range(0.0..=20.0).fixed_decimals(2)).on_hover_text("Minimum favourable gold price move ($) before Auto-BE can fire."); }, bump: |c| c.auto_be.min_move += 0.1 },
+    Rule { label: "Hillclimb trail after BE", next_day: false, draw: |ui, c| { ui.checkbox(&mut c.auto_be.trail_enabled, "").on_hover_text("After breakeven locks, keep ratcheting SL forward behind price on larger moves (never moves SL backward)."); }, bump: |c| c.auto_be.trail_enabled = !c.auto_be.trail_enabled },
+    Rule { label: "Hillclimb trail distance ($)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.auto_be.trail_distance).speed(0.1).range(0.25..=25.0).fixed_decimals(2)).on_hover_text("Gold price cushion ($) behind live price for Hillclimb trailing stops."); }, bump: |c| c.auto_be.trail_distance += 0.25 },
+    Rule { label: "Hillclimb trail step ($)", next_day: false, draw: |ui, c| { ui.add(egui::DragValue::new(&mut c.auto_be.trail_step).speed(0.05).range(0.05..=5.0).fixed_decimals(2)).on_hover_text("Minimum gold ($) improvement before Hillclimb moves your stop higher."); }, bump: |c| c.auto_be.trail_step += 0.05 },
 ];
 
 fn rules_card(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, state: &mut CockpitState) -> f32 {
@@ -476,6 +488,9 @@ mod tests {
                 "Auto-BE on new orders",
                 "Auto-BE trigger (% of TP)",
                 "Auto-BE min gold move ($)",
+                "Hillclimb trail after BE",
+                "Hillclimb trail distance ($)",
+                "Hillclimb trail step ($)",
             ]
         );
     }
@@ -506,7 +521,7 @@ mod tests {
         let d = DisciplineConfig::default();
         let ab = AutoBeConfig::default();
         let (frozen, live) = active_rules(&d, &d, &ab);
-        assert_eq!((frozen.len(), live.len()), (13, 6));
+        assert_eq!((frozen.len(), live.len()), (13, 7));
         let get = |v: &[RuleTile], l: &str| v.iter().find(|t| t.label == l).map(|t| (t.value.clone(), t.edge)).unwrap();
         assert_eq!(get(&frozen, "Daily profit target"), ("+$150".into(), theme::UP));
         assert_eq!(get(&frozen, "Daily loss limit"), ("\u{2212}$100".into(), theme::DOWN));
@@ -519,14 +534,15 @@ mod tests {
         assert_eq!(get(&live, "Spread warning above").0, "$0.45");
         assert_eq!(get(&live, "Counter-trend warning").0, "On");
         assert_eq!(get(&live, "Auto-BE default"), ("Off".into(), theme::GOLD));
-        assert_eq!(get(&live, "Auto-BE trigger"), ("80% \u{b7} min $0.60".into(), theme::GOLD));
+        assert_eq!(get(&live, "Auto-BE trigger"), ("25% \u{b7} min $1.50".into(), theme::GOLD));
+        assert_eq!(get(&live, "Hillclimb trail"), ("$1.50 (step $0.25)".into(), theme::GOLD));
         // The frozen ones come from today's rules, the live ones from the saved settings.
         let mut saved = d.clone();
         (saved.daily_loss_limit, saved.max_spread_warn) = (Dollars::new(50.0), 0.6);
-        let ab_on = AutoBeConfig { default_on: true, trigger_pct: 75.0, min_move: 0.80 };
+        let ab_on = AutoBeConfig { default_on: true, trigger_pct: 75.0, min_move: 0.80, trail_enabled: false, trail_distance: 2.0, trail_step: 0.50 };
         let (frozen, live) = active_rules(&d, &saved, &ab_on);
         assert_eq!((get(&frozen, "Daily loss limit").0, get(&live, "Spread warning above").0), ("\u{2212}$100".into(), "$0.60".into()));
-        assert_eq!((get(&live, "Auto-BE default").0, get(&live, "Auto-BE trigger").0), ("On".into(), "75% \u{b7} min $0.80".into()));
+        assert_eq!((get(&live, "Auto-BE default").0, get(&live, "Auto-BE trigger").0, get(&live, "Hillclimb trail").0), ("On".into(), "75% \u{b7} min $0.80".into(), "Off".into()));
     }
 
     #[test]

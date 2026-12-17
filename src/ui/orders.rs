@@ -1008,11 +1008,47 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
         }
     }
 
+    let ab_clean = ab_cfg.sanitized();
+    let climbing = crate::engine::is_at_or_past_be(t) && ab_clean.trail_enabled;
     let ab_resp = match ab_check {
-        Ok(trig_px) => ab_resp.on_hover_text(if ab_armed {
-            format!("Auto-BE ON \u{b7} moves stop to entry at {} ({:.0}% of target, min ${:.2}). Click to turn off.", theme::fmt_level(trig_px), ab_cfg.trigger_pct, ab_cfg.min_move)
+        Ok(trig_px) => ab_resp.on_hover_text(if ab_armed && climbing {
+            format!(
+                "Hillclimb ON \u{b7} next trail step at {} (trails ${:.2} behind price, step ${:.2}). Click to turn off.",
+                theme::fmt_level(trig_px),
+                ab_clean.trail_distance,
+                ab_clean.trail_step
+            )
+        } else if ab_armed {
+            let trail_note = if ab_clean.trail_enabled {
+                format!(", then trails ${:.2} behind", ab_clean.trail_distance)
+            } else {
+                String::new()
+            };
+            format!(
+                "Auto-BE ON \u{b7} locks stop at {} ({:.0}% of target, min ${:.2}{trail_note}). Click to turn off.",
+                theme::fmt_level(trig_px),
+                ab_clean.trigger_pct,
+                ab_clean.min_move
+            )
+        } else if climbing {
+            format!(
+                "Turn Hillclimb trail on \u{b7} next step at {} (trails ${:.2} behind price, step ${:.2}).",
+                theme::fmt_level(trig_px),
+                ab_clean.trail_distance,
+                ab_clean.trail_step
+            )
         } else {
-            format!("Turn Auto-BE on for this trade \u{b7} moves stop to entry at {} ({:.0}% of target, min ${:.2}).", theme::fmt_level(trig_px), ab_cfg.trigger_pct, ab_cfg.min_move)
+            let trail_note = if ab_clean.trail_enabled {
+                format!(", then trails ${:.2} behind", ab_clean.trail_distance)
+            } else {
+                String::new()
+            };
+            format!(
+                "Turn Auto-BE on for this trade \u{b7} locks stop at {} ({:.0}% of target, min ${:.2}{trail_note}).",
+                theme::fmt_level(trig_px),
+                ab_clean.trigger_pct,
+                ab_clean.min_move
+            )
         }),
         Err(why) => ab_resp.on_hover_text(why),
     };

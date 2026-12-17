@@ -190,17 +190,15 @@ pub fn update_and_snapshot(
         let until = last_loss_utc + eff.loss_cooldown_secs;
         if until > row.cooldown_until_utc {
             row.cooldown_until_utc = until;
-            row.cooldown_reason = Some(if consecutive_losses >= 2 {
-                format!(
-                    "{} consecutive losses — {}m anti-tilt cooldown active",
-                    consecutive_losses,
-                    eff.loss_cooldown_secs / 60
-                )
+            let dur = if eff.loss_cooldown_secs >= 60 {
+                format!("{}m", eff.loss_cooldown_secs / 60)
             } else {
-                format!(
-                    "Loss closed — {}m cooldown to prevent revenge-flipping",
-                    eff.loss_cooldown_secs / 60
-                )
+                format!("{}s", eff.loss_cooldown_secs)
+            };
+            row.cooldown_reason = Some(if consecutive_losses >= 2 {
+                format!("{consecutive_losses} consecutive losses — {dur} anti-tilt cooldown active")
+            } else {
+                format!("Loss closed — {dur} cooldown to prevent revenge-flipping")
             });
             dirty = true;
         }
