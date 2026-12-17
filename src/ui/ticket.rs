@@ -360,9 +360,9 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
             overflow = overflow.max(over);
         }
 
-        // Per-trade Auto-BE toggle tile (armed when Take profit is on, switched on, and eligible).
-        let ab_eligible = auto_be_is_eligible(&snap.config.auto_be, plan.as_ref());
-        let ab_active = state.use_tp && state.auto_be && ab_eligible;
+        // Per-trade Auto-BE toggle tile (armed when switched on and eligible).
+        let ab_eligible = auto_be_is_eligible(&snap.config.auto_be, plan.as_ref(), state.use_tp);
+        let ab_active = state.auto_be && ab_eligible;
         let ab_edge = if ab_active { theme::GOLD } else { theme::BORDER_POPOVER };
         let ((), over) = edged_tile(ui, AUTOBE_TILE_H, ab_edge, |ui| auto_be_row(ui, snap, state, plan.as_ref()));
         overflow = overflow.max(over);
@@ -414,7 +414,8 @@ fn ticket_body(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, sta
                 state.sent_at = Some(chrono::Utc::now().timestamp_millis());
                 // A refusal before sending (the guard, demo mode) comes back here; a send's fills
                 // or error come back as the engine's `last_order`.
-                state.send_error = engine.place_orders(side, l, target, stop, count, state.use_tp && state.auto_be).err();
+                let ab_eligible = auto_be_is_eligible(&snap.config.auto_be, plan.as_ref(), state.use_tp);
+                state.send_error = engine.place_orders(side, l, target, stop, count, state.auto_be && ab_eligible).err();
             }
         }
         has_plan = plan.is_some() && bands_ok;
@@ -449,11 +450,14 @@ pub fn band_color(level: Level) -> Color32 {
     }
 }
 
-fn auto_be_is_eligible(ab_cfg: &crate::config::AutoBeConfig, plan: Option<&TicketPlan>) -> bool {
+fn auto_be_is_eligible(ab_cfg: &crate::config::AutoBeConfig, plan: Option<&TicketPlan>, tp_on: bool) -> bool {
+    let clean = ab_cfg.sanitized();
+    if !tp_on {
+        return clean.min_move > 0.05;
+    }
     let Some(dist) = plan.and_then(|p| p.target.map(|b| b.distance)) else {
         return true;
     };
-    let clean = ab_cfg.sanitized();
     let move_needed = (dist * (clean.trigger_pct / 100.0)).max(clean.min_move);
     dist > 0.05 && move_needed < dist - 0.02
 }
@@ -461,10 +465,22 @@ fn auto_be_is_eligible(ab_cfg: &crate::config::AutoBeConfig, plan: Option<&Ticke
 fn auto_be_row(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState, plan: Option<&TicketPlan>) {
     let ab_cfg = snap.config.auto_be.sanitized();
     let tp_on = state.use_tp;
-    let eligible = auto_be_is_eligible(&ab_cfg, plan);
-    let active = tp_on && state.auto_be && eligible;
+    let can_toggle = tp_on || ab_cfg.min_move > 0.05;
+    let eligible = auto_be_is_eligible(&ab_cfg, plan, tp_on);
+    let active = state.auto_be && eligible;
     let subtitle = if !tp_on {
-        "Needs Take profit".to_string()
+        if ab_cfg.min_move <= 0.05 {
+            "Needs TP or min move".to_string()
+        } else if active {
+            if let Some(entry) = plan.map(|p| p.entry.get()) {
+                let trig = if state.side_buy { entry + ab_cfg.min_move } else { entry - ab_cfg.min_move };
+                format!("At {} (+${:.2})", theme::fmt_level(trig), ab_cfg.min_move)
+            } else {
+                format!("At +${:.2} move", ab_cfg.min_move)
+            }
+        } else {
+            format!("At +${:.2} move", ab_cfg.min_move)
+        }
     } else if let Some((entry, dist)) = plan.and_then(|p| p.target.map(|b| (p.entry.get(), b.distance))) {
         let move_needed = (dist * (ab_cfg.trigger_pct / 100.0)).max(ab_cfg.min_move);
         if dist <= 0.05 || move_needed >= dist - 0.02 {
@@ -483,17 +499,24 @@ fn auto_be_row(ui: &mut egui::Ui, snap: &LiveSnapshot, state: &mut CockpitState,
     } else {
         String::new()
     };
-    let tip = format!(
-        "Per-trade Auto-BE: moves stop to entry once price reaches {:.0}% of target and at least ${:.2} gold move.{trail_note} Configure in Guard.",
-        ab_cfg.trigger_pct, ab_cfg.min_move
-    );
+    let tip = if tp_on {
+        format!(
+            "Per-trade Auto-BE: moves stop to entry once price reaches {:.0}% of target and at least ${:.2} gold move.{trail_note} Configure in Guard.",
+            ab_cfg.trigger_pct, ab_cfg.min_move
+        )
+    } else {
+        format!(
+            "Per-trade Auto-BE (no TP): moves stop to entry once price moves ${:.2} in your favour.{trail_note} Configure in Guard.",
+            ab_cfg.min_move
+        )
+    };
     let w = ui.available_width();
     ui.allocate_ui_with_layout(Vec2::new(w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.add_enabled_ui(tp_on, |ui| {
+        ui.add_enabled_ui(can_toggle, |ui| {
             widgets::switch(ui, &mut state.auto_be).on_hover_text(&tip);
         });
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let title_col = if active { theme::GOLD } else if tp_on { theme::TEXT_SECONDARY } else { theme::TEXT_MUTED };
+            let title_col = if active { theme::GOLD } else if can_toggle { theme::TEXT_SECONDARY } else { theme::TEXT_MUTED };
             let sub_col = if active { theme::TEXT_SECONDARY } else { theme::TEXT_MUTED };
             ui.label(RichText::new("Auto-BE").size(theme::FONT_SMALL + 1.0).color(title_col)).on_hover_text(&tip);
             ui.add_space(4.0);
@@ -877,8 +900,12 @@ mod tests {
             per_dollar: Dollars::new(5.0),
         };
         // Distance $0.51 -> move_needed = max(0.204, 0.50) = 0.50 >= 0.51 - 0.02 (0.49) -> NOT eligible
-        assert!(!auto_be_is_eligible(&cfg, Some(&plan_with_dist(0.51))));
+        assert!(!auto_be_is_eligible(&cfg, Some(&plan_with_dist(0.51)), true));
         // Distance $0.60 -> move_needed = 0.50 < 0.58 -> eligible
-        assert!(auto_be_is_eligible(&cfg, Some(&plan_with_dist(0.60))));
+        assert!(auto_be_is_eligible(&cfg, Some(&plan_with_dist(0.60)), true));
+        // No-TP mode: eligible when min_move > 0.05, refused when min_move == 0
+        assert!(auto_be_is_eligible(&cfg, None, false));
+        let zero_min = AutoBeConfig { min_move: 0.0, ..cfg };
+        assert!(!auto_be_is_eligible(&zero_min, None, false));
     }
 }

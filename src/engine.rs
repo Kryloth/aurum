@@ -159,33 +159,31 @@ pub fn auto_be_trigger_price(pos: &crate::model::AccountTrade, cfg: &crate::conf
     if !pos.kind.is_empty() && pos.kind != "position" {
         return Err("Only for open positions.");
     }
-    if pos.tp <= Price::ZERO {
-        return Err("Set a take profit to use Auto-BE.");
-    }
     let buy = !pos.side.starts_with("sell");
-    let tp_dist = if buy {
-        pos.tp.get() - pos.price.get()
+    let has_tp = pos.tp > Price::ZERO;
+    let tp_dist = if has_tp {
+        let d = if buy { pos.tp.get() - pos.price.get() } else { pos.price.get() - pos.tp.get() };
+        if d <= 0.05 {
+            return Err("Take profit is too close to entry.");
+        }
+        Some(d)
     } else {
-        pos.price.get() - pos.tp.get()
+        None
     };
-    if tp_dist <= 0.05 {
-        return Err("Take profit is too close to entry.");
-    }
     let clean = cfg.sanitized();
     if is_at_or_past_be(pos) {
         if !clean.trail_enabled {
             return Err("Stop is already at or past entry.");
         }
-        // Hillclimb stays armable while another trail step can still fit before TP.
+        // Hillclimb stays armable while another trail step can still fit before TP (or forever with no TP).
         let next_sl = if buy {
             pos.sl.get() + clean.trail_step
         } else {
             pos.sl.get() - clean.trail_step
         };
-        let can_climb = if buy {
-            next_sl < pos.tp.get() - 0.02
-        } else {
-            next_sl > pos.tp.get() + 0.02
+        let can_climb = match tp_dist {
+            Some(_) => if buy { next_sl < pos.tp.get() - 0.02 } else { next_sl > pos.tp.get() + 0.02 },
+            None => true,
         };
         if !can_climb {
             return Err("Stop is already near target.");
@@ -197,10 +195,21 @@ pub fn auto_be_trigger_price(pos: &crate::model::AccountTrade, cfg: &crate::conf
         };
         return Ok(next_trig);
     }
-    let trig_dist = (tp_dist * (clean.trigger_pct / 100.0)).max(clean.min_move);
-    if trig_dist >= tp_dist - 0.02 {
-        return Err("Target is smaller than the Auto-BE minimum move.");
-    }
+    let trig_dist = match tp_dist {
+        Some(d) => {
+            let td = (d * (clean.trigger_pct / 100.0)).max(clean.min_move);
+            if td >= d - 0.02 {
+                return Err("Target is smaller than the Auto-BE minimum move.");
+            }
+            td
+        }
+        None => {
+            if clean.min_move <= 0.05 {
+                return Err("Set a take profit or Auto-BE min move.");
+            }
+            clean.min_move
+        }
+    };
     Ok(if buy {
         pos.price.get() + trig_dist
     } else {
@@ -222,30 +231,44 @@ pub fn next_auto_be_stop(
     if !pos.kind.is_empty() && pos.kind != "position" {
         return None;
     }
-    if pos.tp <= Price::ZERO {
-        return None;
-    }
     let clean = cfg.sanitized();
     let buy = !pos.side.starts_with("sell");
-    let tp_dist = if buy {
-        pos.tp.get() - pos.price.get()
+    let has_tp = pos.tp > Price::ZERO;
+    let tp_dist = if has_tp {
+        let d = if buy { pos.tp.get() - pos.price.get() } else { pos.price.get() - pos.tp.get() };
+        if d <= 0.05 {
+            return None;
+        }
+        Some(d)
     } else {
-        pos.price.get() - pos.tp.get()
+        None
     };
-    if tp_dist <= 0.05 {
-        return None;
-    }
     let live_px = if buy { tick.bid } else { tick.ask };
     let tick_sz = if tick_size.is_finite() && tick_size > 0.0 { tick_size } else { 0.001 };
     let snap = |p: f64| crate::order_math::snap_to_tick(Price::new(p), tick_sz).get();
     let offset = 0.05_f64.max(tick_sz);
     let be_sl = snap(if buy { pos.price.get() + offset } else { pos.price.get() - offset });
+    let within_tp = |sl: f64| match tp_dist {
+        Some(_) => if buy { sl < pos.tp.get() - 0.02 } else { sl > pos.tp.get() + 0.02 },
+        None => true,
+    };
 
     if !is_at_or_past_be(pos) {
-        let trig_dist = (tp_dist * (clean.trigger_pct / 100.0)).max(clean.min_move);
-        if trig_dist >= tp_dist - 0.02 {
-            return None;
-        }
+        let trig_dist = match tp_dist {
+            Some(d) => {
+                let td = (d * (clean.trigger_pct / 100.0)).max(clean.min_move);
+                if td >= d - 0.02 {
+                    return None;
+                }
+                td
+            }
+            None => {
+                if clean.min_move <= 0.05 {
+                    return None;
+                }
+                clean.min_move
+            }
+        };
         let triggered = if buy {
             live_px >= pos.price.get() + trig_dist - 1e-9
         } else {
@@ -259,10 +282,10 @@ pub fn next_auto_be_stop(
         let mut is_trail = false;
         if clean.trail_enabled {
             let trail_sl = snap(if buy { live_px - clean.trail_distance } else { live_px + clean.trail_distance });
-            let trail_better = if buy {
-                trail_sl > be_sl + 1e-9 && trail_sl < pos.tp.get() - 0.02
+            let trail_better = within_tp(trail_sl) && if buy {
+                trail_sl > be_sl + 1e-9
             } else {
-                trail_sl < be_sl - 1e-9 && trail_sl > pos.tp.get() + 0.02
+                trail_sl < be_sl - 1e-9
             };
             if trail_better {
                 target = trail_sl;
@@ -273,11 +296,8 @@ pub fn next_auto_be_stop(
         if !safe_from_live {
             return None;
         }
-        let keep_armed = clean.trail_enabled && if buy {
-            target + clean.trail_step < pos.tp.get() - 0.02
-        } else {
-            target - clean.trail_step > pos.tp.get() + 0.02
-        };
+        let next_after = if buy { target + clean.trail_step } else { target - clean.trail_step };
+        let keep_armed = clean.trail_enabled && within_tp(next_after);
         return Some((target, is_trail, keep_armed));
     }
 
@@ -287,23 +307,16 @@ pub fn next_auto_be_stop(
     }
     let desired = snap(if buy { live_px - clean.trail_distance } else { live_px + clean.trail_distance });
     let cur_sl = pos.sl.get();
-    let improved = if buy {
-        desired >= cur_sl + clean.trail_step - 1e-9
-            && desired < pos.tp.get() - 0.02
-            && desired <= live_px - 0.05 + 1e-9
+    let improved = within_tp(desired) && if buy {
+        desired >= cur_sl + clean.trail_step - 1e-9 && desired <= live_px - 0.05 + 1e-9
     } else {
-        desired <= cur_sl - clean.trail_step + 1e-9
-            && desired > pos.tp.get() + 0.02
-            && desired >= live_px + 0.05 - 1e-9
+        desired <= cur_sl - clean.trail_step + 1e-9 && desired >= live_px + 0.05 - 1e-9
     };
     if !improved {
         return None;
     }
-    let keep_armed = if buy {
-        desired + clean.trail_step < pos.tp.get() - 0.02
-    } else {
-        desired - clean.trail_step > pos.tp.get() + 0.02
-    };
+    let next_after = if buy { desired + clean.trail_step } else { desired - clean.trail_step };
+    let keep_armed = within_tp(next_after);
     Some((desired, true, keep_armed))
 }
 
@@ -1277,10 +1290,11 @@ impl Engine {
             let outcome = |fills: Vec<Fill>, error: Option<String>| OrderOutcome { fills, error, want: count, use_profit, use_loss, at_ms: Utc::now().timestamp_millis() };
             {
                 let mut st = me.state.write();
-                if auto_be && use_profit {
+                let ab_min_move = st.config.auto_be.sanitized().min_move;
+                if auto_be && (use_profit || ab_min_move > 0.05) {
                     if let Ok(ref done) = res {
                         for f in &done.filled {
-                            if f.ticket > 0 && f.tp > 0.0 {
+                            if f.ticket > 0 && (f.tp > 0.0 || ab_min_move > 0.05) {
                                 st.auto_be_tickets.insert(f.ticket);
                             }
                         }
@@ -1760,6 +1774,32 @@ mod tests {
         s_run.sl = Price::new(ssl1);
         let (ssl2, _, _) = next_auto_be_stop(&s_run, &tk(3680.45, 3680.65), &hc, 0.001).unwrap();
         assert!((ssl2 - 3682.15).abs() < 1e-6);
+
+        // No-TP runner: Auto-BE triggers at min_move ($1.50) and Hillclimb trails indefinitely with no TP ceiling
+        let mut no_tp_buy = make_pos("buy", 3678.0, 0.0, 3670.0);
+        assert!((auto_be_trigger_price(&no_tp_buy, &hc).unwrap() - 3679.50).abs() < 1e-6);
+        assert!(next_auto_be_stop(&no_tp_buy, &tk(3679.40, 3679.60), &hc, 0.001).is_none());
+        let (nb1, nb_trail1, nb_keep1) = next_auto_be_stop(&no_tp_buy, &tk(3679.50, 3679.70), &hc, 0.001).unwrap();
+        assert!((nb1 - 3678.05).abs() < 1e-6 && !nb_trail1 && nb_keep1);
+        no_tp_buy.sl = Price::new(nb1);
+        // Next trigger while already at BE with no TP -> cur_sl + step ($0.25) + trail_distance ($1.50) = 3679.80
+        assert!((auto_be_trigger_price(&no_tp_buy, &hc).unwrap() - 3679.80).abs() < 1e-6);
+        let (nb2, nb_trail2, nb_keep2) = next_auto_be_stop(&no_tp_buy, &tk(3690.00, 3690.20), &hc, 0.001).unwrap();
+        assert!((nb2 - 3688.50).abs() < 1e-6 && nb_trail2 && nb_keep2);
+
+        // No-TP SELL mirrors BUY
+        let mut no_tp_sell = make_pos("sell", 3680.0, 0.0, 0.0);
+        assert!((auto_be_trigger_price(&no_tp_sell, &hc).unwrap() - 3678.50).abs() < 1e-6);
+        let (ns1, ns_trail1, ns_keep1) = next_auto_be_stop(&no_tp_sell, &tk(3675.80, 3676.00), &hc, 0.001).unwrap();
+        assert!((ns1 - 3677.50).abs() < 1e-6 && ns_trail1 && ns_keep1);
+        no_tp_sell.sl = Price::new(ns1);
+        let (ns2, _, ns_keep2) = next_auto_be_stop(&no_tp_sell, &tk(3670.00, 3670.20), &hc, 0.001).unwrap();
+        assert!((ns2 - 3671.70).abs() < 1e-6 && ns_keep2);
+
+        // No-TP with min_move <= 0.05 is refused before BE
+        let zero_min = crate::config::AutoBeConfig { min_move: 0.0, ..hc.clone() };
+        let no_tp_unarmed = make_pos("buy", 3678.0, 0.0, 3670.0);
+        assert!(auto_be_trigger_price(&no_tp_unarmed, &zero_min).is_err());
 
         // Toggle arms and disarms cleanly
         let engine = Engine::demo(crate::demo::snapshot(crate::demo::DemoState::Normal, 1_796_817_600), crate::demo::candle_store(1_796_817_600));

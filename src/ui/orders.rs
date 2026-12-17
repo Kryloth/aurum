@@ -1010,6 +1010,11 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
 
     let ab_clean = ab_cfg.sanitized();
     let climbing = crate::engine::is_at_or_past_be(t) && ab_clean.trail_enabled;
+    let trigger_basis = if t.tp > Price::ZERO {
+        format!("{:.0}% of target, min ${:.2}", ab_clean.trigger_pct, ab_clean.min_move)
+    } else {
+        format!("+${:.2} move, no TP", ab_clean.min_move)
+    };
     let ab_resp = match ab_check {
         Ok(trig_px) => ab_resp.on_hover_text(if ab_armed && climbing {
             format!(
@@ -1025,10 +1030,8 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
                 String::new()
             };
             format!(
-                "Auto-BE ON \u{b7} locks stop at {} ({:.0}% of target, min ${:.2}{trail_note}). Click to turn off.",
-                theme::fmt_level(trig_px),
-                ab_clean.trigger_pct,
-                ab_clean.min_move
+                "Auto-BE ON \u{b7} locks stop at {} ({trigger_basis}{trail_note}). Click to turn off.",
+                theme::fmt_level(trig_px)
             )
         } else if climbing {
             format!(
@@ -1044,10 +1047,8 @@ fn row(ui: &mut egui::Ui, engine: &Arc<Engine>, snap: &LiveSnapshot, book: &Book
                 String::new()
             };
             format!(
-                "Turn Auto-BE on for this trade \u{b7} locks stop at {} ({:.0}% of target, min ${:.2}{trail_note}).",
-                theme::fmt_level(trig_px),
-                ab_clean.trigger_pct,
-                ab_clean.min_move
+                "Turn Auto-BE on for this trade \u{b7} locks stop at {} ({trigger_basis}{trail_note}).",
+                theme::fmt_level(trig_px)
             )
         }),
         Err(why) => ab_resp.on_hover_text(why),
