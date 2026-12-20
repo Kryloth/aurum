@@ -13,7 +13,7 @@
   <img alt="egui" src="https://img.shields.io/badge/UI-egui%200.31-4a5568">
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-0078d6?logo=windows&logoColor=white">
   <img alt="MetaTrader 5" src="https://img.shields.io/badge/broker-MetaTrader%205-2c6fb7">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
+  <a href="LICENSE"><img alt="License: MITNC-1.0" src="https://img.shields.io/badge/License-MITNC--1.0-red.svg"></a>
 </p>
 
 ![Aurum: chart, order ticket, account and open orders](docs/screenshots/hero.png)
@@ -211,4 +211,4 @@ The software is provided as is, with no warranty (see the license).
 
 ## License
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)

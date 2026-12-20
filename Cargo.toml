@@ -3,6 +3,7 @@ name = "aurum"
 version = "1.0.0"
 description = "Native GPU-Accelerated Gold (XAUUSD) Trading Desk & Iron Guard for MetaTrader 5"
 edition = "2021"
+license-file = "LICENSE"
 
 [[bin]]
 name = "Aurum"
